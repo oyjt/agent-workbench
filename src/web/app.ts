@@ -1,0 +1,49 @@
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import type { AgentRuntime } from '../runtime/index.ts'
+import { page } from './page.ts'
+
+const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000) })
+
+// 只接受本地同源请求；不向浏览器传递任何模型凭据。
+export function createApp(runtime: AgentRuntime, port: number) {
+  const app = new Hono()
+  const origin = `http://127.0.0.1:${port}`
+  app.use('*', async (c, next) => {
+    if (c.req.header('host') !== `127.0.0.1:${port}`) return c.text('禁止访问', 403)
+    if (c.req.method !== 'GET' && c.req.header('origin') !== origin) return c.text('禁止跨域访问', 403)
+    await next()
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    c.header('Cache-Control', 'no-store')
+  })
+  app.get('/', c => c.html(page.html))
+  app.get('/app.js', c => c.body(page.js, 200, { 'Content-Type': 'text/javascript; charset=utf-8' }))
+  app.get('/app.css', c => c.body(page.css, 200, { 'Content-Type': 'text/css; charset=utf-8' }))
+  app.post('/api/chat', bodyLimit({ maxSize: 200_000 }), async c => {
+    if (!c.req.header('content-type')?.startsWith('application/json')) return c.text('请求必须为 JSON', 415)
+    if (Number(c.req.header('content-length') ?? 0) > 200_000) return c.text('请求过大', 413)
+    const input = inputSchema.safeParse(await c.req.json().catch(() => null))
+    if (!input.success) return c.text('输入不合法', 400)
+    const abort = new AbortController()
+    c.req.raw.signal.addEventListener('abort', () => abort.abort(), { once: true })
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const encoder = new TextEncoder()
+        try {
+          await runtime.run(input.data.input, event => {
+            if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'))
+          }, abort.signal)
+        } catch {
+          if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', message: '会话正在运行或请求无效' }) + '\n'))
+        } finally {
+          if (!abort.signal.aborted) controller.close()
+        }
+      },
+      cancel() { abort.abort() },
+    })
+    return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } })
+  })
+  return app
+}

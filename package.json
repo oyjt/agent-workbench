@@ -1,37 +1,34 @@
 {
   "name": "agent-workbench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@9.15.4",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "api": "node --disable-warning=ExperimentalWarning server/index.mjs",
-    "web": "node --disable-warning=ExperimentalWarning server/web.mjs",
-    "start": "pnpm web --no-open",
-    "db:init": "node --disable-warning=ExperimentalWarning server/index.mjs --init",
-    "db:reset": "node --disable-warning=ExperimentalWarning server/index.mjs --init --reset",
-    "build": "tsc -b && vite build",
-    "build:pages": "GITHUB_PAGES=true pnpm build",
-    "package": "pnpm build && node scripts/package.mjs",
-    "preview": "vite preview --host 127.0.0.1",
-    "lint": "tsc -b --pretty false",
-    "test": "node --experimental-strip-types --test server/*.test.mjs server/**/*.test.mjs src/**/*.test.ts",
-    "verify": "pnpm lint && pnpm test && pnpm build"
+    "dev": "pnpm chat",
+    "chat": "node --env-file-if-exists=.env src/cli/index.ts",
+    "web": "node --env-file-if-exists=.env src/web/index.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "check": "pnpm typecheck && pnpm build && pnpm test"
   },
   "dependencies": {
-    "@ant-design/icons": "^6.3.2",
-    "@ant-design/x": "^2.5.0",
-    "@ant-design/x-markdown": "^2.5.0",
-    "antd": "^6.5.0",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7"
+    "@ai-sdk/anthropic": "^3.0.150",
+    "@ai-sdk/google": "^3.0.156",
+    "@ai-sdk/openai": "^3.0.150",
+    "@ai-sdk/openai-compatible": "^2.0.96",
+    "@hono/node-server": "^2.1.13",
+    "ai": "^6.0.352",
+    "hono": "^5.0.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.3",
+    "@types/node": "^24.19.5",
     "typescript": "^6.0.3",
-    "vite": "^8.1.3"
+    "vitest": "^4.1.12"
   }
 }
