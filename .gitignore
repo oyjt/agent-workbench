@@ -4,5 +4,9 @@ dist/
 .env.*
 !.env.example
 .workbench/
+.workflow-data/
+.well-known/
+.swc/
+audit-workflow-manifest.json
 coverage/
 *.sqlite*

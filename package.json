@@ -1,6 +1,5 @@
 {
   "name": "agent-workbench",
-  "version": "0.6.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -8,30 +7,36 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "pnpm chat",
-    "chat": "node --env-file-if-exists=.env src/cli/index.ts",
-    "web": "node --env-file-if-exists=.env src/web/index.ts",
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint src tests workflows --ignore-pattern tests/fixtures/workflow-server.mjs",
+    "test": "workflow build --workflow-manifest audit-workflow-manifest.json && vitest run tests",
     "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run tests",
-    "check": "pnpm typecheck && pnpm build && pnpm test && pnpm eval",
-    "eval": "vitest run evals"
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^3.0.150",
-    "@ai-sdk/google": "^3.0.156",
-    "@ai-sdk/openai": "^3.0.150",
-    "@ai-sdk/openai-compatible": "^2.0.96",
-    "@hono/node-server": "^2.1.13",
-    "@modelcontextprotocol/sdk": "^1.32.3",
-    "ai": "^6.0.352",
-    "ajv": "^8.20.0",
-    "hono": "^5.0.5",
-    "zod": "^4.6.7"
+    "@ai-sdk/anthropic": "4.0.128",
+    "@ai-sdk/mcp": "2.0.122",
+    "@ai-sdk/openai": "4.0.144",
+    "@ai-sdk/openai-compatible": "3.0.112",
+    "@ai-sdk/sandbox-just-bash": "1.0.226",
+    "@ai-sdk/tool-bash": "2.0.20",
+    "@ai-sdk/workflow": "2.0.142",
+    "@hono/node-server": "2.1.13",
+    "@workflow/world-local": "5.7.3",
+    "ai": "7.1.20",
+    "hono": "5.0.5",
+    "workflow": "5.13.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@swc/core": "1.16.30",
     "@types/node": "^24.19.5",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
-  }
+    "oxlint": "1.99.0",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12",
+    "@ai-sdk/harness": "2.0.14",
+    "@ai-sdk/harness-ai-sdk": "1.0.14",
+    "@modelcontextprotocol/sdk": "1.32.3"
+  },
+  "version": "0.0.1"
 }
