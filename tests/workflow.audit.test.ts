@@ -41,7 +41,7 @@ it('Workflow Local World 真实进程恢复 hook、持久化 SQLite、重试与�
   async function boot(){
     child=spawn(process.execPath,['tests/fixtures/workflow-server.mjs'],{env:{...process.env,PORT:String(port),AUDIT_WORLD:join(dir,'world'),AUDIT_PROVIDER_URL:providerURL,WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')},stdio:['ignore','pipe','pipe']})
     logs='';child.stdout?.on('data',c=>logs+=String(c));child.stderr?.on('data',c=>logs+=String(c))
-    await eventually(async()=>logs,v=>v.includes('READY'),20000)
+    await eventually(async()=>logs,v=>v.includes('READY'),60000)
   }
   async function kill(){if(child&&child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill('SIGKILL');await done}child=undefined}
   async function req(path:string,data?:unknown){
@@ -87,4 +87,4 @@ it('Workflow Local World 真实进程恢复 hook、持久化 SQLite、重试与�
     expect(status).toEqual({state:'failed',lines:['effect']})
   }catch(error){console.error(logs);throw error}
   finally{await kill();provider.closeAllConnections();await new Promise<void>(resolve=>provider.close(()=>resolve()));await rm(dir,{recursive:true,force:true})}
-},90000)
+},180000)

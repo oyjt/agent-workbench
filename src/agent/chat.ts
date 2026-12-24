@@ -1,3 +1,6 @@
+import {cacheHistory} from './cache.ts'
+import {discoveryTools} from './deferred.ts'
+import {contextDelta} from './prompt.ts'
 import {tool,type LanguageModel,type TextStreamPart,type ToolSet} from 'ai'
 import {z} from 'zod'
 import type { AppStore, ChatRun, ApprovalRequest } from '../storage/index.ts'
@@ -8,7 +11,9 @@ import { prepareContext,contextChange } from './context-snapshot.ts'
 import { metricConfig,normalizeUsage } from './metrics.ts'
 import { createAgent } from './index.ts'
 
-export type Environment=Awaited<ReturnType<typeof openEnvironment>>
+type Opened=Awaited<ReturnType<typeof openEnvironment>>
+export type Environment=Omit<Opened,'harness'>&{harness?:Opened['harness']}
+export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),await env.harness.extensions.collectContext(session)):undefined}
 export type ChatResult={status:'completed'|'awaiting'|'paused'|'reconcile';message?:string}
 export function contextArchiveTool(store:AppStore,session:string){
  return tool({description:'只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',inputSchema:z.object({id:z.string().regex(/^[a-f0-9]{64}$/),offset:z.int().min(0).max(1_000_000).default(0)}).strict(),execute:({id,offset})=>store.readContextArchive(session,id,offset)})
@@ -21,25 +26,31 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
  const active=AbortSignal.any([abort.signal,AbortSignal.timeout(180_000),...(signal?[signal]:[])])
  try{
   store.attempt(run)
-  const config=metricConfig()
+  await env.harness?.extensions.emit('run:start',{session:run.session,run:run.id,attempt:run.attempts})
+  const config=metricConfig(env.harness?.env)
   let lastInput=store.usage(run.session).session.last?.inputTokens??null
-  const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*config.trigger
-  const tools=guardedTools({...env.tools,read_context:contextArchiveTool(store,run.session)},store,run.id,env.policy,abort)
-  const initial=prepareContext(store,run,budget,overWindow())
-  let lastCompactAt=-1
-  const agent=createAgent(model,tools,{policy:env.policy,
+  const trigger=env.harness?.preset.contextStrategy==='conservative'?Math.min(.7,config.trigger):config.trigger
+  const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*trigger
+  const guarded=guardedTools({...env.tools,read_context:contextArchiveTool(store,run.session)},store,run.id,env.policy,abort)
+  const discovery=discoveryTools(guarded,env.policy,env.harness?.env)
+  const tools=discovery.tools
+  const initial=cacheHistory(prepareContext(store,run,budget,overWindow()),model,env.harness?.env)
+  let lastCompactAt=-3
+  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,
    prepareStep:({messages,stepNumber})=>{
     const over=contextChars(messages)>budget
     const pressure=overWindow()&&lastCompactAt<stepNumber-2
     if(!over&&!pressure)return {}
+    if(pressure)lastCompactAt=stepNumber
     const compacted=compactContext(messages,budget,value=>store.archiveContext(run.session,value),pressure)
     if(compacted!==messages){lastCompactAt=stepNumber;store.recordContextChange(run.session,contextChange(messages,compacted,'step'));return {messages:compacted}}
     return {}
    },
-   onLanguageModelCallStart:event=>store.beginModelCall(run,{callId:event.callId,provider:event.provider,modelId:event.modelId,toolCount:event.tools?.length??0}),
-   onLanguageModelCallEnd:event=>{
+   onLanguageModelCallStart:event=>store.beginModelCall(run,{callId:event.callId,provider:event.provider,modelId:event.modelId,toolCount:event.tools?.length??0,tools:event.tools}),
+   onLanguageModelCallEnd:async event=>{
     const usage=normalizeUsage(event.usage,event.performance,config.window,config.prices)
     store.finishModelCall(run,event.callId,usage);lastInput=usage.inputTokens
+    await env.harness?.extensions.emit('run:step',{session:run.session,run:run.id,attempt:run.attempts})
    },
   })
   const result=await agent.stream({messages:initial,abortSignal:active,experimental_sandbox:env.sandbox})
@@ -60,5 +71,5 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   store.pause(run)
   if(store.hasUnknown(run.id))return {status:'reconcile',message:'外部工具结果不确定，不会自动重试，请人工核实后放弃。'}
   return {status:'paused',message:error instanceof ContextLimitError?error.message:active.aborted?'运行已取消或超时，可恢复或放弃。':'运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。'}
- }
+ }finally{try{await env.harness?.extensions.emit('run:end',{session:run.session,run:run.id,attempt:run.attempts,status:store.state(run.session).status})}catch{/* hook 错误不改变已经持久化的运行结果 */}}
 }

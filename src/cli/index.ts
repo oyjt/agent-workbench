@@ -7,7 +7,7 @@ import type { TextStreamPart, ToolSet } from 'ai'
 import { loadConfig } from '../config/index.ts'
 import { createModel } from '../providers/index.ts'
 import { openEnvironment } from '../agent/environment.ts'
-import { streamChat } from '../agent/chat.ts'
+import { streamChat,contextForTurn } from '../agent/chat.ts'
 import { contextBudget } from '../agent/context.ts'
 import { openStore, type Approval } from '../storage/index.ts'
 import { sessionScope } from '../storage/scope.ts'
@@ -28,7 +28,7 @@ async function main(){
   let environment=await openEnvironment()
   const store=openStore()
   let session=values.session||process.env.AGENT_SESSION||'default'
-  let scope=await sessionScope(config,environment.tools)
+  let scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
   store.ensureSession(session,scope)
   let active:AbortController|undefined
   async function drive(input:string|undefined,ask?:Decision){
@@ -37,7 +37,7 @@ async function main(){
     const signal=AbortSignal.any([active.signal,AbortSignal.timeout(180_000)])
     stdout.write('助手：')
     try{
-      let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId)
+      let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId,await contextForTurn(store,session,environment))
       while(true){
         const result=await streamChat(store,run,model,environment,budget,emit,signal)
         if(result.status==='completed'){stdout.write('\n');return true}
@@ -94,9 +94,10 @@ async function main(){
           try{store.abandon(session);console.log('已放弃。已执行的外部操作不会撤销。')}catch{console.log('任务正在运行，不能放弃。')}
         }else if(input==='/new'){
           if(store.state(session).status!=='idle'){console.log('请先恢复或放弃未完成任务。');continue}
-          await environment.close();environment=await openEnvironment();scope=await sessionScope(config,environment.tools)
+          await environment.close();environment=await openEnvironment();scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
           session=randomUUID();store.ensureSession(session,scope);console.log('新会话：'+session)
         }else if(input==='/resume')await drive(undefined,ask)
+        else if(input.startsWith('/')&&environment.harness?.extensions.commands.has(input.split(/\s+/)[0].slice(1))){const [command,...args]=input.split(/\s+/);try{console.log(await environment.harness.extensions.commands.get(command.slice(1))!(args.join(' '),{session}))}catch{console.log('扩展命令执行失败')}}
         else if(input)await drive(input,ask)
       }
     }finally{rl.close()}

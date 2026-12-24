@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import {describe,it,expect} from 'vitest'
 import {MockLanguageModelV4} from 'ai/test'
 import {simulateReadableStream,type ModelMessage,type LanguageModelUsage} from 'ai'
@@ -69,3 +70,27 @@ describe('缓存感知核心',()=>{
   }finally{store.close()}
  })
 })
+
+it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cache_key，不调用付费模型',async()=>{
+ const {createServer}=await import('node:http')
+ const {createModel}=await import('../src/providers/index.ts'),{createAgent}=await import('../src/agent/index.ts')
+ const requests:Record<string,unknown>[]=[]
+ const server=createServer(async(req,res)=>{
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk))
+  requests.push(JSON.parse(Buffer.concat(chunks).toString()))
+  res.setHeader('content-type','application/json')
+  if(req.url?.endsWith('/messages'))res.end(JSON.stringify({id:'m',type:'message',role:'assistant',model:'mock',content:[{type:'text',text:'ok'}],stop_reason:'end_turn',stop_sequence:null,usage:{input_tokens:20,cache_read_input_tokens:70,cache_creation_input_tokens:10,output_tokens:4}}))
+  else res.end(JSON.stringify({id:'mock',object:'chat.completion',created:1,model:'mock',choices:[{index:0,message:{role:'assistant',content:'ok'},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:4,total_tokens:104,prompt_tokens_details:{cached_tokens:70}}}))
+ }).listen(0,'127.0.0.1')
+ await once(server,'listening')
+ const port=(server.address() as import('node:net').AddressInfo).port,baseURL='http://127.0.0.1:'+port+'/v1'
+ try{
+  const a=await createAgent(createModel({provider:'anthropic',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_MODE:'auto'}}).generate({prompt:'hi'})
+  expect(JSON.stringify(requests[0]?.system)).toContain('cache_control')
+  expect(a.usage.inputTokenDetails.cacheReadTokens).toBe(70);expect(a.usage.inputTokenDetails.cacheWriteTokens).toBe(10)
+  await createAgent(createModel({provider:'openai',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_KEY:'stable'}}).generate({prompt:'hi'})
+  expect(requests[1]?.prompt_cache_key).toMatch(/^aw-/)
+  await createAgent(createModel({provider:'compatible',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_KEY:'stable'}}).generate({prompt:'hi'})
+  expect(requests[2]?.prompt_cache_key).toBeUndefined()
+ }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()))}
+},20_000)
