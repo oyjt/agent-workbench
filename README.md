@@ -26,6 +26,10 @@ CLI 内置 `sum` 与 `current_time`；模型调用 SDK 负责工具执行/终止
 
 ```bash
 pnpm check
+# 真实浏览器集成（只请求本地 Mock）
+pnpm exec playwright install chromium
+pnpm test:e2e
+pnpm benchmark
 ```
 
 类型检查、Lint、单元与集成测试、Agent Eval、官方 Workflow 编译及 Web 构建。测试使用本地 Mock 服务、临时文件及 SQLite，不需要真实密钥、不消耗模型额度。
@@ -57,7 +61,7 @@ MCP 示例运行仓库内回显 fixture；远程 HTTP transport 示例：`{"serv
 
 同会话只允许一个执行 owner。模型配置、工作区、MCP 配置及官方工具指纹不匹配时要求选择其他会话 ID。审批和官方消息历史由本地服务保存，不重新询问已记录决定。外部工具实际执行前记录 call ID 和输入指纹，成功后落盘结果；同一调用的重放复用结果、不再次调用。执行中崩溃、连接失败或结果不确定时进入待核实状态，禁止自动重试。虚拟 Bash 的内存文件无法跨进程恢复，若已执行 Bash 且沙箱实例丢失，停止恢复并提示核实。用户须明确放弃才开始新任务。不能保证任意第三方服务实现 exactly-once。
 
-AGENT_CONTEXT_CHARS 默认为 64000（近似消息 JSON 字符数，4096–1000000），通过 AI SDK 官方 splitMessages / validateModelMessages 进行上下文裁剪，不拆分当前工具和审批链，保留原始 SQLite 历史。当前轮次超过预算时暂停并提示调整。此预算并非真实 provider token 数。
+AGENT_CONTEXT_CHARS 默认为 64000（近似消息 JSON 字符数，4096–1000000）。通过官方 splitMessages / mapToolResults / validateModelMessages 生成安全压缩投影，旧输出可由 read_context 查看，当前轮、用户约束与工具审批链保留。/compact、/usage 分别查看压缩与真实用量统计，窗口占用仅在显式配置后计算。压缩无法满足预算时暂停并提示调整。
 
 ## 持久任务（Phase 3b）
 
@@ -85,9 +89,20 @@ pnpm web       # 等同 pnpm serve
 # 浏览器打开 http://127.0.0.1:3210
 ```
 
-无需 React、Vite 或 UI 组件库。Hono 提供原生 HTML、编译后的 Tailwind CSS 与由 esbuild 打包的原生 TypeScript；使用 AI SDK 官方 UI transport / SSE / 消息解析。左侧切换或创建会话，中间流式对话、工具详情及审批，持久任务页面查看计划/进度/产物并进行审批和暂停、恢复、取消。浏览器刷新读取 SQLite 权威历史；CLI 和 Web 使用相同会话 ID 和配置时共用历史。Web 默认只监听环回；不应暴露到公网或共享代理，尚未实现远程认证。客户端断开不会自动重放工具；使用恢复/放弃操作处理未完成请求。每次服务最多保留 32 个独立执行环境，重启服务会清除虚拟 Bash 内存状态，但不删除持久会话。模型与 MCP 凭据只从服务端读取。
+基于 React 19、Tailwind CSS v4、shadcn/ui 与按需 AI Elements registry 源码组件；继续使用轻量 esbuild 构建与 Hono 静态服务，无需 Vite。使用 AI SDK 官方 UI transport / SSE / 消息解析。支持预设、主题即时预览/导入导出、语义代码颜色，以及真实 Token 与缓存统计。左侧切换或创建会话，中间流式对话、工具详情及审批，持久任务页面查看计划/进度/产物并进行审批和暂停、恢复、取消。浏览器刷新读取 SQLite 权威历史；CLI 和 Web 使用相同会话 ID 和配置时共用历史。Web 默认只监听环回；不应暴露到公网或共享代理，尚未实现远程认证。客户端断开不会自动重放工具；使用恢复/放弃操作处理未完成请求。每次服务最多保留 32 个独立执行环境，重启服务会清除虚拟 Bash 内存状态，但不删除持久会话。模型与 MCP 凭据只从服务端读取。
 
 真实 Hono HTTP 集成测试覆盖官方流解析、批准/拒绝及恢复、CLI 共享持久历史、跨源拒绝和拒绝伪造客户端历史。桌面 1440×900 与移动 390×844 的 Chromium 实测通过对话审批、刷新历史、任务进度及响应式无横向溢出。
+
+## Harness 优化
+
+- [源码调研与 SDK Capability Audit](docs/harness-research.md)
+- [Harness 架构与执行边界](docs/harness-architecture.md)
+- [扩展开发与 Agent Preset](docs/extension-development.md)
+- [主题开发](docs/theme-development.md)
+- [Prompt Cache、Tool Delta、上下文与统计](docs/cache-optimization.md)
+- [可复现 Benchmark](docs/cache-benchmark.md)
+
+扩展仅显式受信任本地加载（非沙箱），默认不安装远程插件。四个 Agent Preset 共享核心引擎；不引入额外 Agent Harness 或 AI Gateway 强制依赖。缓存指标如供应商未返回则显示未知，不虚构命中率。
 
 ## 开发与发布
 

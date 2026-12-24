@@ -1,5 +1,7 @@
 # Agent Workbench 重建架构
 
+> 本文记录最初重建方案。后续 Harness 专项的 React UI、缓存、扩展和主题决策见 [Harness 架构](harness-architecture.md)，以实际代码与新文档为准。
+
 不复用旧仓库模块、不迁移旧数据库。Phase 0 的实际审计决定：**Core + ToolLoopAgent + 最小 Harness 组合 + 官方 WorkflowAgent/Local World**。官方 AI SDK Harness V2 当前 AI SDK 适配器强制 Gateway，与自定义 Provider 要求冲突。使用官方 SDK 组件而不是重新实现 SDK。
 
 ## 模块边界

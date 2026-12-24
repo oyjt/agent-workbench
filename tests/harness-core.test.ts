@@ -94,3 +94,30 @@ it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cach
   expect(requests[2]?.prompt_cache_key).toBeUndefined()
  }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()))}
 },20_000)
+
+it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约束',async()=>{
+ const {mkdtemp,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os')
+ const {execFileSync}=await import('node:child_process')
+ const dir=await mkdtemp(join(tmpdir(),'aw-context-restart-')),db=join(dir,'workbench.sqlite')
+ try{
+  execFileSync(process.execPath,['--input-type=module','-e',`
+   import {AppStore} from './src/storage/index.ts';
+   import {compactSession} from './src/agent/context-snapshot.ts';
+   const store=new AppStore(process.argv[1]);
+   store.ensureSession('restart','scope');
+   const run=store.start('restart','用户约束：禁止写入宿主文件');
+   store.complete(run,[...run.messages,{role:'assistant',content:'旧结果'.repeat(5000)}]);
+   compactSession(store,'restart',4000,'manual');
+   store.close();
+  `,db],{timeout:20_000})
+  const store=new AppStore(db)
+  try{
+   const snapshot=store.contextSnapshot('restart')!
+   expect(store.history('restart').at(-1)?.content).toBe('旧结果'.repeat(5000))
+   expect(JSON.stringify(snapshot.messages)).toContain('禁止写入宿主文件')
+   const run=store.start('restart','继续任务')
+   expect(restoreContext(store,'restart',run.messages).slice(0,snapshot.messages.length)).toEqual(snapshot.messages)
+   expect(store.usage('restart').compactions).toHaveLength(1)
+  }finally{store.close()}
+ }finally{await rm(dir,{recursive:true,force:true})}
+},30_000)

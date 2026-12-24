@@ -87,3 +87,19 @@ AI Elements [3f8282d135ca36a51120a3400c9ff5e12bc1dc51](https://github.com/vercel
 **缓存效率边界**：稳定前缀是条件，不是实测命中率。供应商实际缓存读取取决于模型、缓存协议、TTL、阈值、并发、序列化和工具声明。所有 Mock benchmark 只报告模拟数据、真实本地耗时与前缀稳定性，不声称真实模型省钱。真实付费测试另行确认。
 
 基线实测：Node 24 + pnpm frozen lockfile 成功，npm registry 正式 latest ai 7.1.20 与现有锁定一致；`pnpm check` typecheck/lint、完整 9 文件/32 测试（含 Workflow 真中断测试）与 build 全部通过。已安装 OpenAI Chat 源码明确序列化 prompt_cache_key，GPT-6 后 retention 选项不同；Anthropic 源码存在 cacheControl 断点。不会自动传不受模型支持的 retention。
+
+## Phase 5 复用结论（实际代码）
+
+| 组件/能力 | 策略 | 原因 |
+| --- | --- | --- |
+| shadcn Button、Dialog、Collapsible | 官方 new-york-v4 registry 源码 | 基础交互及无障碍语义；按需保留，Radix 依赖，不安装所有组件 |
+| AI Elements Task | 官方 task registry 源码 | 持久任务实际计划、步骤与产物，直接映射现有 API，不参与调度 |
+| Message、Conversation | 轻量 React 页面 | 既有历史/流式状态由 Hono 权威管理；不复制 useChat 状态、不强制加 Streamdown |
+| Tool | 现有官方 UIMessage stream + Collapsible | 实际工具名、参数、结果和审批，兼容后端既有批准记录；不重复 AI SDK 流解析 |
+| Reasoning | 暂不启用 | 后端默认不下发内部推理，无真实数据就不能生成输出 |
+| Prompt Input | 原生 textarea + Button | 单文本输入、Enter/Shift+Enter、流式停止；不预引入上传、音频等依赖 |
+| Code Block | 轻量 CodeOutput | JSON/unified diff 语义色；Shiki 全语言高亮暂未引入 |
+| Plan | Task + 真实 Workflow 计划 | 当前已有有限结构化计划，不需要另一个编排/状态层 |
+| Canvas、Node、Edge | 暂不启用 | 本专项非 DAG 编辑器，不引入 React Flow 或图编辑能力 |
+
+实际复用源、许可证及下载来源见 [第三方组件说明](../web/THIRD_PARTY.md)。本次 Web 新增依赖为 React/DOM 19.3.1、Radix UI 1.9.1、Lucide React 1.96.0、class-variance-authority 0.7.1、clsx 2.1.1、tailwind-merge 3.7.3，Tailwind 4.3.5 保持不变；开发依赖 Playwright 1.66.1。没有 Vite、React Router、状态库或额外构建器。
