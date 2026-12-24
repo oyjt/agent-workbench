@@ -14,6 +14,7 @@ export async function startWebModel(){
       res.writeHead(200,{'Content-Type':'text/event-stream'})
       const rounds=wantsTool?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],[{content:text},null],[{},'stop']]
       for(const [delta,finish] of rounds)res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n')
+      res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120,prompt_tokens_details:{cached_tokens:60},completion_tokens_details:{reasoning_tokens:5}}})+'\n\n')
       res.end('data: [DONE]\n\n')
     }else{
       res.writeHead(200,{'Content-Type':'application/json'})

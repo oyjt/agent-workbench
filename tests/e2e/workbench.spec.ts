@@ -1,0 +1,66 @@
+import {test,expect,type Page} from '@playwright/test'
+import {builtInThemes} from '../../src/preferences/theme.ts'
+import {mkdirSync} from 'node:fs'
+async function screen(page:Page,name:string){
+ if(process.env.AW_SCREENSHOTS){mkdirSync(process.env.AW_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.AW_SCREENSHOTS+'/'+name+'.png'})}
+}
+async function start(page:Page){
+ await page.goto('/')
+ await expect(page.getByRole('textbox',{name:'输入消息'})).toBeEnabled({timeout:30_000})
+}
+async function askTool(page:Page){
+ await page.getByRole('textbox',{name:'输入消息'}).fill('使用工具求和')
+ await page.getByRole('button',{name:'发送消息'}).click()
+ await expect(page.getByText('工具审批：sum')).toBeVisible({timeout:15000})
+}
+test('真实流式审批、切换主题不中断会话、持久用量与刷新',async({page})=>{
+ const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message))
+ await start(page);await askTool(page)
+ const id=await page.evaluate(()=>localStorage.getItem('aw-session'))
+ await page.getByRole('button',{name:'主题设置'}).click()
+ await page.getByRole('button',{name:'Dracula',exact:true}).click()
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dracula')
+ await page.getByRole('button',{name:'应用主题'}).click()
+ await expect(page.getByText('工具审批：sum')).toBeVisible()
+ expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(id)
+ await screen(page,'01-approval-dark')
+ await page.getByRole('button',{name:'批准',exact:true}).click()
+ await expect(page.getByText('任务完成：61',{exact:true})).toBeVisible({timeout:15000})
+ await page.getByRole('button',{name:'Token 用量'}).click()
+ await expect(page.getByRole('heading',{name:'Token 与缓存'})).toBeVisible()
+ await expect(page.getByText('已返回用量 2/2 次',{exact:false})).toBeVisible()
+ await expect(page.getByText('60.0%',{exact:true})).toBeVisible()
+ await screen(page,'02-usage-metrics')
+ await page.reload();await expect(page.getByText('任务完成：61',{exact:true})).toBeVisible()
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dracula')
+ expect(errors).toEqual([])
+})
+test('自定义主题预览、JSON 导入导出、非法 CSS 拒绝与持久化',async({page})=>{
+ await start(page)
+ const id=await page.evaluate(()=>localStorage.getItem('aw-session'))
+ await page.getByRole('button',{name:'主题设置'}).click()
+ const valid={...builtInThemes[0],id:'custom-e2e',name:'E2E 自定义',tokens:{...builtInThemes[0].tokens,primary:'#123456'}}
+ const input=page.getByLabel('导入主题文件')
+ await input.setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({...valid,tokens:{...valid.tokens,primary:'url(https://evil.test)'}}))})
+ await expect(page.getByRole('alert')).toBeVisible()
+ await input.setInputFiles({name:'theme.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(valid))})
+ await expect(page.getByRole('textbox',{name:'自定义主题名称'})).toHaveValue(valid.name)
+ await expect(page.locator('html')).toHaveAttribute('data-theme','custom-e2e')
+ await page.getByRole('button',{name:'保存自定义主题'}).click()
+ const download=page.waitForEvent('download');await page.getByRole('button',{name:'导出当前'}).click()
+ expect((await download).suggestedFilename()).toBe('custom-e2e.json')
+ await screen(page,'03-theme-manager')
+ await page.keyboard.press('Escape')
+ await page.reload();await expect(page.locator('html')).toHaveAttribute('data-theme','custom-e2e')
+ expect(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--primary').trim())).toBe('#123456')
+ expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(id)
+})
+test('移动端侧栏与真实持久任务入口，无横向溢出',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await start(page)
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+ await page.getByRole('button',{name:'打开侧栏'}).click()
+ await page.getByRole('button',{name:'持久任务'}).click()
+ await expect(page.getByRole('heading',{name:'持久任务'})).toBeVisible()
+ await expect(page.getByRole('textbox',{name:'任务目标'})).toBeVisible()
+ await screen(page,'04-mobile-tasks')
+})

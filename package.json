@@ -8,8 +8,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json",
-    "lint": "oxlint src tests workflows web/app.tsx web/components web/lib extensions --ignore-pattern tests/fixtures/workflow-server.mjs",
-    "test": "pnpm build:web && workflow build --workflow-manifest audit-workflow-manifest.json && vitest run tests --maxWorkers=2",
+    "lint": "oxlint src tests workflows web/app.tsx web/components web/lib extensions --ignore-pattern tests/fixtures/workflow-server.mjs benchmarks playwright.config.ts",
+    "test": "pnpm build:web && workflow build --workflow-manifest audit-workflow-manifest.json && vitest run tests --maxWorkers=2 --exclude \"tests/e2e/**\"",
     "build": "tsc -p tsconfig.build.json && pnpm build:web",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "chat": "node --env-file-if-exists=.env src/cli/index.ts",
@@ -18,7 +18,9 @@
     "task": "node --env-file-if-exists=.env src/cli/tasks.ts",
     "build:web": "tailwindcss -i web/style.css -o web/dist/style.css --minify && esbuild web/app.tsx --jsx=automatic --bundle --format=esm --platform=browser --minify --outfile=web/dist/app.js",
     "web": "pnpm serve",
-    "eval": "vitest run tests/agent.eval.test.ts"
+    "eval": "vitest run tests/agent.eval.test.ts",
+    "test:e2e": "pnpm build:web && workflow build --workflow-manifest audit-workflow-manifest.json && playwright test",
+    "benchmark": "node benchmarks/cache-benchmark.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.128",
