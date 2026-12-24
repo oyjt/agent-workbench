@@ -1,4 +1,5 @@
 allowBuilds:
+  '@parcel/watcher': false
   '@mongodb-js/zstd': false
   '@swc/core': true
   cbor-extract: false

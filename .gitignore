@@ -11,3 +11,4 @@ audit-workflow-manifest.json
 coverage/
 *.sqlite*
 mcp.local.json
+web/dist/

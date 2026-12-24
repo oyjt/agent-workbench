@@ -2,7 +2,7 @@
 
 基于 Vercel AI SDK 7 的本地优先通用 Agent 工作台（全量重建）。
 
-当前 Phase 3：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
+当前 Phase 4：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
 
 ## 快速开始
 
@@ -77,3 +77,14 @@ pnpm task retry <任务ID>
 任务由官方结构化输出生成 1–5 步计划，并通过官方 WorkflowAgent 顺序执行。暂停请求在下一计划步骤边界检查，不强制中断正在执行的工具；人工批准自动等待官方持久 hook。任务状态保留在本地 SQLite 和官方 Local World 的 world.db 中；相同目录只能运行一个 worker。重启服务即可继续已挂起的任务，不能修改模型配置或工作流版本后假设旧任务兼容。显式重试只允许没有已提交产物的失败任务，创建新任务；计划模型步骤有一次有界重试。启动请求响应不确定时保留待绑定任务，不自动重发。
 
 持久任务初期仅提供求和、需审批的 SQLite 产物记录。与普通聊天不同，不开放无法可靠恢复的 MCP/虚拟 Bash/宿主 Shell；记录产物和幂等键同一事务提交。禁止自动重试未知外部副作用。审批先在应用数据库持久化，再投递官方 hook，直到 workflow 确认消费。实测批准提交但尚未投递、以及投递后立即 SIGKILL（响应丢失）分别重启恢复，产物只记录一次。暂停/恢复及取消也由真实本地 worker 验证。Local World 只用于单机本地工作台，不是多节点生产调度器。
+
+## Web 工作台
+
+```bash
+pnpm web       # 等同 pnpm serve
+# 浏览器打开 http://127.0.0.1:3210
+```
+
+无需 React、Vite 或 UI 组件库。Hono 提供原生 HTML、编译后的 Tailwind CSS 与由 esbuild 打包的原生 TypeScript；使用 AI SDK 官方 UI transport / SSE / 消息解析。左侧切换或创建会话，中间流式对话、工具详情及审批，持久任务页面查看计划/进度/产物并进行审批和暂停、恢复、取消。浏览器刷新读取 SQLite 权威历史；CLI 和 Web 使用相同会话 ID 和配置时共用历史。Web 默认只监听环回；不应暴露到公网或共享代理，尚未实现远程认证。客户端断开不会自动重放工具；使用恢复/放弃操作处理未完成请求。每次服务最多保留 32 个独立执行环境，重启服务会清除虚拟 Bash 内存状态，但不删除持久会话。模型与 MCP 凭据只从服务端读取。
+
+真实 Hono HTTP 集成测试覆盖官方流解析、批准/拒绝及恢复、CLI 共享持久历史、跨源拒绝和拒绝伪造客户端历史。桌面 1440×900 与移动 390×844 的 Chromium 实测通过对话审批、刷新历史、任务进度及响应式无横向溢出。

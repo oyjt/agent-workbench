@@ -71,7 +71,7 @@ export async function createTaskService(port:number){
     if(task.status!=='failed'||task.artifacts.length)throw Error('仅允许重试无已提交产物的失败任务')
     return c.json(await launch(task.goal),201)
   })
-  app.onError((_e,c)=>c.json({error:'任务请求失败或状态不允许该操作'},400))
+  app.onError((_e,c)=>c.json({error:'请求失败或状态不允许该操作'},400))
   let timer:ReturnType<typeof setInterval>|undefined, tick:Promise<void>|undefined
   const deliver=()=>{if(!tick)tick=dispatchDecisions(tasks).finally(()=>{tick=undefined});return tick}
   return {app,tasks,world,async run(){await world.start?.();timer=setInterval(()=>void deliver(),300);await deliver()},async close(){if(timer)clearInterval(timer);await tick;await world.close?.();tasks.release(owner);tasks.close()}}

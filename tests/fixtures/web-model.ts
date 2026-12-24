@@ -1,0 +1,25 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { once } from 'node:events'
+export async function startWebModel(){
+  let requests=0
+  const server=createServer(async(req,res)=>{
+    const buffers:Buffer[]=[];for await(const part of req)buffers.push(Buffer.from(part))
+    const body=JSON.parse(Buffer.concat(buffers).toString());requests++
+    const last=body.messages.at(-1)
+    const wantsTool=last?.role==='user'&&String(last.content).includes('工具')
+    const call={index:0,id:'tool_'+requests,type:'function',function:{name:'sum',arguments:'{"numbers":[27,34]}'}}
+    const text='任务完成：61'
+    if(body.stream){
+      res.writeHead(200,{'Content-Type':'text/event-stream'})
+      const rounds=wantsTool?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],[{content:text},null],[{},'stop']]
+      for(const [delta,finish] of rounds)res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n')
+      res.end('data: [DONE]\n\n')
+    }else{
+      res.writeHead(200,{'Content-Type':'application/json'})
+      res.end(JSON.stringify({id:'mock',object:'chat.completion',created:1,model:'mock',choices:[{index:0,message:{role:'assistant',content:body.tools?.length?text:JSON.stringify({steps:['完成任务']})},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}))
+    }
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  return {url:'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/v1',async close(){server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()))}}
+}

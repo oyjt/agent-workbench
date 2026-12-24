@@ -61,3 +61,7 @@ Phase 2 不把虚拟解释器描述为 OS 级隔离，也没有承诺跨进程�
 ## Phase 3b 实施
 
 `workflows/task.ts` 是正式长任务的官方 Workflow 定义，计划采用 generateText / Output.object / Zod，执行采用 WorkflowAgent 而非重新实现模型循环。应用 SQLite 存计划、进度、工具审批与可查询任务产物，官方 World 负责 durable step、hook、run 与取消。Loopback Hono worker 通过单一 PID owner 防止重复启动 World；命令行 `pnpm task` 只调用本地任务 API。批准先写 app DB 后投递官方 hook；若投递响应丢失，重复投递并等待 workflow 对持久决定的消费确认，不将 hook 不存在视作成功。实际两次 SIGKILL 故障测试覆盖该窗口；SQLite 产物与幂等键同一事务，冲突拒绝。任务暂停在计划边界，取消使用官方 getRun.cancel，失败重试显式开启新任务且不得有已提交产物。持久任务仅接入可验证的安全工具与本地事务性产物，不能把普通聊天的进程内 MCP/虚拟沙箱假称跨进程恢复。官方 Local World 仅单机使用。
+
+## Phase 4 实施
+
+Web 不引入 React、Vite、组件库。原生 HTML + Tailwind CSS 4 + 小型 TypeScript bundle，浏览器使用 AI SDK 的 DefaultChatTransport 与 readUIMessageStream；服务端使用 SDK toUIMessageStream 与 createUIMessageStreamResponse，无自定义 SSE 消息协议。Hono Web API 只接受用户文本、服务端生成的会话 ID 与已记录审批决定，禁止客户端提交模型历史或工具结果。读取 SQLite 权威历史并仅投影用于显示的文本、工具调用和结果；不渲染 HTML，避免模型内容注入。CLI 和 Web 共享 streamChat、权限、审批、效果账本、SQLite 及同一配置指纹。浏览器断开后仍记录真实执行状态；环回服务检查 Host、Origin、JSON 请求类型，不充当公网多用户服务。每次服务最多保留 32 个会话执行环境，虚拟文件仅在实例生命周期内存在。持久任务页面直接复用 Phase 3 官方 Workflow API，无重复调度逻辑。桌面/移动 Chromium 实测及真实 HTTP 无密钥集成测试。
