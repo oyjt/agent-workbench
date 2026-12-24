@@ -1,3 +1,4 @@
+import { compactSession } from '../agent/context-snapshot.ts'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -55,11 +56,13 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const state=store.state(id),row=store.activeRow(id)
     const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
     const resumeTools=row?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    return {id,state,resumeTools,history:visibleHistory(messages)}
+    return {id,state,resumeTools,history:visibleHistory(messages),usage:store.usage(id)}
   }
   app.get('/api/sessions',c=>c.json({sessions:store.listSessions(scope).map(s=>({...s,title:detail(s.id).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model}}))
   app.post('/api/sessions',c=>{const id=randomUUID();store.ensureSession(id,scope);return c.json(detail(id),201)})
   app.get('/api/sessions/:id',c=>c.json(detail(check(c.req.param('id')))))
+  app.get('/api/sessions/:id/usage',c=>c.json(store.usage(check(c.req.param('id')))))
+  app.post('/api/sessions/:id/compact',async c=>{const id=check(c.req.param('id'));z.object({}).strict().parse(await c.req.json());return c.json({change:compactSession(store,id,budget,'manual'),...detail(id)})})
   app.post('/api/sessions/:id/approval',async c=>{
     const id=check(c.req.param('id')),body=z.object({id:z.string().min(1).max(500),allow:z.boolean()}).strict().parse(await c.req.json())
     store.decide(id,body.id,body.allow);return c.json(detail(id))
