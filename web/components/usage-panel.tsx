@@ -1,0 +1,20 @@
+import {useState} from 'react'
+import {Activity,Database,ChevronDown} from 'lucide-react'
+import {Button} from './ui/button.tsx'
+import type {Usage} from '../lib/api.ts'
+const n=(v:number|null|undefined)=>v==null?'—':v.toLocaleString()
+const pct=(v:number|null|undefined)=>v==null?'—':(v*100).toFixed(1)+'%'
+export function UsagePanel({usage,onCompact,disabled}:{usage?:Usage;onCompact:()=>void;disabled:boolean}){
+ const [mode,setMode]=useState<'session'|'turn'>('session')
+ const stats=usage?.[mode],t=stats?.totals
+ return <div className="h-full overflow-auto p-4">
+ <div className="mb-4 flex items-center gap-2"><Activity className="size-4 text-primary"/><h2 className="font-semibold">Token 与缓存</h2></div>
+ <div className="mb-4 flex rounded-lg bg-muted p-1 text-xs"><Button size="sm" variant={mode==='session'?'secondary':'ghost'} className="flex-1" onClick={()=>setMode('session')}>Session 累计</Button><Button size="sm" variant={mode==='turn'?'secondary':'ghost'} className="flex-1" onClick={()=>setMode('turn')}>当前轮次</Button></div>
+ <div className="grid grid-cols-2 gap-2">{[['输入 Token',t?.inputTokens],['输出 Token',t?.outputTokens],['缓存读取',t?.cacheReadTokens],['缓存写入',t?.cacheWriteTokens],['推理 Token',t?.reasoningTokens],['总 Token',t?.totalTokens]].map(([label,v])=><div key={String(label)} className="rounded-xl border bg-card p-3"><div className="text-[11px] text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold tabular-nums">{n(v as number|null|undefined)}</div></div>)}</div>
+ <div className="mt-3 rounded-xl border p-3 text-xs space-y-2"><div className="flex justify-between"><span>缓存命中率</span><strong>{pct(stats?.cacheHitRate)}</strong></div><div className="flex justify-between"><span>上下文窗口占用率</span><strong>{pct(stats?.contextWindowUsage)}</strong></div><div className="flex justify-between"><span>估算费用 (USD)</span><strong>{t?.estimatedCostUsd==null?'—':'$'+t.estimatedCostUsd.toFixed(6)}</strong></div><p className="text-muted-foreground">已返回用量 {stats?.completed??0}/{stats?.calls??0} 次；— 表示供应商未报、配置缺失或统计不完整，不是 0。</p></div>
+ <div className="my-4 flex items-center justify-between"><h3 className="text-sm font-semibold">上下文压缩</h3><Button size="sm" variant="outline" disabled={disabled} onClick={onCompact}><Database className="size-3.5"/>压缩</Button></div>
+ <div className="space-y-2">{usage?.compactions.length?usage.compactions.map(c=><div className="rounded-lg border p-2 text-xs" key={c.id}><div>{n(c.estimatedBeforeTokens)} → {n(c.estimatedAfterTokens)} <span className="text-muted-foreground">估算 Token</span></div><div className="text-muted-foreground">{c.trigger} · {new Date(c.createdAt).toLocaleTimeString()}</div></div>):<p className="text-xs text-muted-foreground">暂无压缩记录</p>}</div>
+ <h3 className="mt-5 mb-2 text-sm font-semibold">模型调用</h3>
+ <div className="space-y-2">{[...(usage?.calls??[])].reverse().map((call,index)=><details className="rounded-lg border p-2 text-xs" key={call.run+':'+call.attempt+':'+call.id}><summary className="flex cursor-pointer items-center gap-1 font-medium"><ChevronDown className="size-3"/><span className="truncate">{call.model}</span><span className="ml-auto shrink-0">{call.usage?.inputTokens==null?'待返回':n(call.usage.inputTokens)+' 输入'}</span></summary><div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>第 {index+1} 条</span><span>{call.provider}</span><span>输出 {n(call.usage?.outputTokens)}</span><span>缓存读 {n(call.usage?.cacheReadTokens)}</span><span>缓存写 {n(call.usage?.cacheWriteTokens)}</span><span>推理 {n(call.usage?.reasoningTokens)}</span><span>TTFT {n(call.usage?.ttftMs)} ms</span><span>耗时 {n(call.usage?.durationMs)} ms</span><span>可见工具 {call.toolCount}</span><span>工具 Δ {call.toolDelta? '+'+call.toolDelta.added.length+' / -'+call.toolDelta.removed.length+' / ~'+call.toolDelta.changed.length:'—'}</span></div></details>)}{!usage?.calls.length&&<p className="text-xs text-muted-foreground">等待真实调用数据</p>}</div>
+ </div>
+}
