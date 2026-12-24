@@ -23,3 +23,8 @@ Web 仅监听本地地址，使用轻量 HTML/CSS/JS；凭据留在服务端。
 目前 CLI/Web 均使用相同 Runtime，阶段一会话保存在内存。
 
 [架构与实施路线](docs/architecture.md)
+
+## 工具与权限
+
+默认 ReAct 模式支持 `current_time`、`sum`。每轮最多 8 次模型请求、16 次工具执行，180 秒总预算。工具参数用 Zod 校验；工具执行只能经 Harness。
+可在 .env 中设置 `AGENT_PERMISSIONS='{"sum":"ask","current_time":"deny"}'`；规则为 deny > ask > allow，配置只能收紧工具的默认权限。CLI 非交互式默认拒绝审批；Web 提供一次性本地审批。

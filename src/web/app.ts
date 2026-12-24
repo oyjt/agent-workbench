@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { AgentRuntime } from '../runtime/index.ts'
+import { ApprovalBroker } from '../harness/approval.ts'
 import { page } from './page.ts'
 
 const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000) })
@@ -9,6 +10,7 @@ const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000) })
 // 只接受本地同源请求；不向浏览器传递任何模型凭据。
 export function createApp(runtime: AgentRuntime, port: number) {
   const app = new Hono()
+  const approvals = new ApprovalBroker()
   const origin = `http://127.0.0.1:${port}`
   app.use('*', async (c, next) => {
     if (c.req.header('host') !== `127.0.0.1:${port}`) return c.text('禁止访问', 403)
@@ -21,6 +23,11 @@ export function createApp(runtime: AgentRuntime, port: number) {
   app.get('/', c => c.html(page.html))
   app.get('/app.js', c => c.body(page.js, 200, { 'Content-Type': 'text/javascript; charset=utf-8' }))
   app.get('/app.css', c => c.body(page.css, 200, { 'Content-Type': 'text/css; charset=utf-8' }))
+  app.post('/api/approval', bodyLimit({ maxSize: 4096 }), async c => {
+    const decision = z.object({ id: z.uuid(), allow: z.boolean() }).safeParse(await c.req.json().catch(() => null))
+    if (!decision.success) return c.text('审批请求无效', 400)
+    return approvals.respond(decision.data.id, decision.data.allow) ? c.json({ ok: true }) : c.text('审批已失效', 409)
+  })
   app.post('/api/chat', bodyLimit({ maxSize: 200_000 }), async c => {
     if (!c.req.header('content-type')?.startsWith('application/json')) return c.text('请求必须为 JSON', 415)
     if (Number(c.req.header('content-length') ?? 0) > 200_000) return c.text('请求过大', 413)
@@ -34,7 +41,9 @@ export function createApp(runtime: AgentRuntime, port: number) {
         try {
           await runtime.run(input.data.input, event => {
             if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'))
-          }, abort.signal)
+          }, { signal: abort.signal, approve: approvals.request(request => {
+            if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'approval', request }) + '\n'))
+          }) })
         } catch {
           if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', message: '会话正在运行或请求无效' }) + '\n'))
         } finally {

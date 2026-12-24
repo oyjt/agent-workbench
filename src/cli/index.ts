@@ -1,11 +1,12 @@
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createModel, readConfig } from '../providers/index.ts'
+import { createTools } from '../harness/tools.ts'
 import { AgentRuntime } from '../runtime/index.ts'
 
 try {
   const config = readConfig()
-  const runtime = new AgentRuntime(createModel(config))
+  const runtime = new AgentRuntime(createModel(config), createTools())
   const rl = createInterface({ input: stdin, output: stdout })
   console.log(`Agent Workbench · ${config.provider}/${config.model}\n输入 /exit 结束会话`)
   let controller: AbortController | undefined
@@ -19,8 +20,14 @@ try {
       stdout.write('助手：')
       await runtime.run(input, event => {
         if (event.type === 'text') stdout.write(event.text)
+        if (event.type === 'tool-start') stdout.write('\n[工具] ' + event.tool + '\n')
+        if (event.type === 'tool-end') stdout.write(event.ok ? '[完成]\n' : '[未执行或失败]\n')
         if (event.type === 'error') stdout.write('\n' + event.message)
-      }, controller.signal)
+      }, { signal: controller.signal, approve: async (request, signal) => {
+        if (!stdin.isTTY || signal.aborted) return false
+        const reply = await rl.question(`\n批准工具 ${request.tool}？参数：${JSON.stringify(request.input)} [y/N] `, { signal })
+        return reply.trim().toLowerCase() === 'y'
+      } })
       controller = undefined
       stdout.write('\n')
     }
