@@ -2,3 +2,4 @@
 export { loadConfig, type Config } from './config/index.ts'
 export { createModel } from './providers/index.ts'
 export { createAgent, createBasicAgent } from './agent/index.ts'
+export { openEnvironment } from './agent/environment.ts'

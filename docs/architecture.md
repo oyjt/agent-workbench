@@ -45,3 +45,9 @@ docs/          # 中文审计/设计/运行指南
 ## Phase 1 实施
 
 `config` 校验环境变量，`providers` 返回明确的 LanguageModel 实例（不传 Gateway 字符串模型 ID）。`agent` 仅组合统一指令、工具、安全预算、官方 ToolLoopAgent，CLI 直接消费 SDK `result.stream` 与 `responseMessages`，不重写流协议或工具循环。暂时只保留两个无外部副作用的工具与内存会话。真实 `pnpm chat` 通过 HTTP Mock 完成工具求和与后一轮上下文验证。
+
+## Phase 2 实施
+
+Agent environment 只组合官方 MCP client、Bash tool、just-bash 和少量配置逻辑。MCP 工具由官方 client 转换，配置命名空间、生命周期与审批是应用职责；默认不自动重试且拒绝未知工具。工作区复制受限 UTF-8 文本到虚拟解释器，避免整目录挂载和宿主回写。使用 readBoundedText 和 metadata 发现技能，不使用已实测中文损坏的 Harness skill helper。官方 toolApproval 控制自动拒绝与人工暂停；CLI 只在人工审批请求后追加官方 ToolApprovalResponse 并继续 SDK，不接管模型/工具循环。非TTY拒绝，批准次数与整个任务时间有界。真实双 MCP transport、虚拟文件、中文技能、deny、TTY批准/拒绝和非TTY默认拒绝均加入测试。
+
+Phase 2 不把虚拟解释器描述为 OS 级隔离，也没有承诺跨进程保持虚拟文件。真正宿主隔离适配须另行验证。Phase 3 需要把可信审批、外部工具执行状态与官方 Workflow hook 投递连起来，明确处理记录批准后但尚未投递、投递成功而丢失响应的两种重启边界。

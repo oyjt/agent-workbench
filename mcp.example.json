@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {
+      "name": "demo",
+      "transport": "stdio",
+      "command": "node",
+      "args": ["tests/fixtures/echo-mcp.ts"]
+    }
+  ]
+}

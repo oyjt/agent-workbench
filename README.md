@@ -2,7 +2,7 @@
 
 基于 Vercel AI SDK 7 的本地优先通用 Agent 工作台（全量重建）。
 
-当前 Phase 1：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI 及真实工具调用。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
+当前 Phase 2：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
 
 ## 快速开始
 
@@ -20,7 +20,7 @@ pnpm chat --help
 `AGENT_PROVIDER` 可选 `openai`（Chat Completions）、`anthropic`（Messages）或 `compatible`（OpenAI 兼容 API）。
 `AGENT_MODEL` 必须填写模型 ID；`AGENT_API_KEY` 可为空（例如本地兼容服务，官方 Provider 也可使用对应 SDK 默认环境变量）；兼容接口需 `AGENT_BASE_URL`，其他 Provider 可留空或自定义地址。`.env` 自动加载，已导出的环境变量优先。
 
-CLI 内置 `sum` 与 `current_time`；模型调用 SDK 负责工具执行/终止，每轮最多 8 个模型步骤，工具顺序执行，默认 180 秒预算，不自动重试模型请求。交互支持 `/new` 清空本次内存对话、`/exit` 退出、Ctrl+C 取消。此阶段不持久化会话，不提供外部副作用工具。
+CLI 内置 `sum` 与 `current_time`；模型调用 SDK 负责工具执行/终止，每轮最多 8 个模型步骤，工具顺序执行，默认 180 秒预算，不自动重试模型请求。交互支持 `/new` 清空本次内存对话、`/exit` 退出、Ctrl+C 取消。此阶段会话仍在内存；外部 MCP 与虚拟 Bash 必须确认。
 
 ## 开发验证
 
@@ -32,3 +32,21 @@ pnpm check
 
 - [SDK 能力审计](docs/sdk-capability-audit.md)
 - [重建架构与实施路线](docs/architecture.md)
+
+## 执行环境（可选）
+
+在 .env 中按需启用，不默认启动外部服务或命令：
+
+| 配置 | 功能 |
+|---|---|
+| AGENT_SANDBOX=virtual | 官方 just-bash 模拟解释器 + createBashTool，默认 off |
+| AGENT_WORKSPACE=./workspace | 显式选择目录，将最多 100 个、每个 64 KiB、总计约 1 MB 的允许文本快照复制到虚拟 /work |
+| AGENT_SKILLS_DIR=./skills | 发现 SKILL.md 元数据，模型通过 load_skill 按需读取 UTF-8 正文 |
+| AGENT_MCP_CONFIG=./mcp.example.json | 官方 MCP client，支持 stdio 与 Streamable HTTP |
+| AGENT_PERMISSIONS | JSON 对象，工具名或 * 对应 allow / ask / deny |
+
+MCP 示例运行仓库内回显 fixture；远程 HTTP transport 示例：`{"servers":[{"name":"remote","transport":"http","url":"https://example.com/mcp"}]}`（替换为你信任的真实地址）。工具名为 mcp_服务名_工具名。stdio 命令是用户显式配置的宿主进程，**不是沙箱**，只启动可信服务；可用 env / headers 配置其独立凭据，切勿提交本地配置。远程服务要求 HTTPS，环回地址允许 HTTP。MCP 调用不自动重试。
+
+权限使用 AI SDK 的 toolApproval；deny > ask > allow。安全内置工具默认允许；MCP 和 Bash 不论配置 allow 与否均必须人工批准，deny 可阻止。交互 CLI 显示真实工具名和参数，输入 y 批准，其他输入拒绝；非交互 --prompt 自动拒绝需审批的调用。每轮最多 8 次人工审批，仍受总 180 秒预算，审批等待最多 60 秒。模型不能通过提示词改变权限。
+
+**沙箱边界：** just-bash 是进程内虚拟解释器，不是 OS/虚拟机沙箱，不支持随意运行宿主 node、git、npm 等原生命令，不向宿主回写或默认开放网络。工作区快照过滤隐藏项、常见密钥名称及内容、链接、二进制和超大文件，但不能保证识别所有敏感文本，请只配置经过筛选的非敏感目录。虚拟修改在进程重启后不会恢复。Skills 中的说明由 Agent 按需执行，脚本不自动执行，虚拟 Bash 仍须批准。持久化与故障恢复将在 Phase 3 通过 SQLite + 官方 Workflow 实现。

@@ -50,7 +50,7 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
   }).listen(0,'127.0.0.1')
   await once(server,'listening')
   const port=(server.address() as AddressInfo).port
-  const child=spawn('pnpm',['chat'],{env:{...process.env,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy'},stdio:['pipe','pipe','pipe']})
+  const child=spawn('pnpm',['chat'],{env:{...process.env,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:''},stdio:['pipe','pipe','pipe']})
   let output=''
   child.stdout.on('data',chunk=>output+=String(chunk))
   child.stderr.on('data',chunk=>output+=String(chunk))
