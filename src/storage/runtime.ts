@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
+import { readContextBudget } from '../runtime/context.ts'
 import { RunStore } from './store.ts'
 import type { ProviderConfig } from '../providers/index.ts'
 
@@ -15,5 +16,6 @@ export function openRuntimeStorage(config: ProviderConfig, env: NodeJS.ProcessEn
     store: new RunStore(env.AGENT_DB || '.workbench/workbench.sqlite'),
     session: env.AGENT_SESSION || 'default',
     scope,
+    contextBudget: readContextBudget(env.AGENT_CONTEXT_CHARS),
   }
 }

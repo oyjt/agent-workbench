@@ -4,9 +4,10 @@ import { z } from 'zod'
 import type { Context } from 'hono'
 import type { AgentRuntime, RunEvent, RunOptions } from '../runtime/index.ts'
 import { ApprovalBroker } from '../harness/approval.ts'
+import { modeSchema } from '../runtime/planner.ts'
 import { page } from './page.ts'
 
-const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000) })
+const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000), mode: modeSchema.optional() })
 
 // 只接受本地同源请求；不向浏览器传递任何模型凭据。
 export function createApp(runtime: AgentRuntime, port: number) {
@@ -40,7 +41,7 @@ export function createApp(runtime: AgentRuntime, port: number) {
     if (Number(c.req.header('content-length') ?? 0) > 200_000) return c.text('请求过大', 413)
     const input = inputSchema.safeParse(await c.req.json().catch(() => null))
     if (!input.success) return c.text('输入不合法', 400)
-    return streamRun(c, (emit, options) => runtime.run(input.data.input, emit, options))
+    return streamRun(c, (emit, options) => runtime.run(input.data.input, emit, { ...options, mode: input.data.mode }))
   })
   function streamRun(c: Context, run: (emit: (event: RunEvent) => void, options: RunOptions) => Promise<void>) {
     const abort = new AbortController()

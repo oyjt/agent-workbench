@@ -6,8 +6,9 @@ import { modelMessageSchema, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import type { ApprovalRequest } from '../harness/tools.ts'
 
-export type Mode = 'direct' | 'react'
-type Phase = 'model' | 'tools'
+import { modeSchema, planSchema, stepMessage, type Mode, type Plan } from '../runtime/planner.ts'
+export type { Mode } from '../runtime/planner.ts'
+type Phase = 'planning' | 'model' | 'tools'
 export interface Checkpoint {
   id: string
   session: string
@@ -16,6 +17,8 @@ export interface Checkpoint {
   attempts: number
   phase: Phase
   messages: ModelMessage[]
+  plan?: Plan
+  planIndex: number
 }
 export interface ToolRecord extends ApprovalRequest {
   status: 'pending' | 'executing' | 'done' | 'unknown'
@@ -24,9 +27,10 @@ export interface ToolRecord extends ApprovalRequest {
 
 const sessionSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const runSchema = z.object({
-  id: z.uuid(), session: z.string(), mode: z.enum(['direct', 'react']),
+  id: z.uuid(), session: z.string(), mode: modeSchema,
   step: z.number().int().min(0), attempts: z.number().int().min(0),
-  phase: z.enum(['model', 'tools']), messages: z.string(),
+  phase: z.enum(['planning', 'model', 'tools']), messages: z.string(),
+  plan: z.string().nullable(), plan_index: z.number().int().min(0),
   status: z.enum(['running', 'paused', 'completed', 'cancelled']),
   pid: z.number().int().nullable(),
 })
@@ -34,7 +38,7 @@ const runSchema = z.object({
 function decode(row: unknown): Checkpoint {
   const parsed = runSchema.parse(row)
   const messages = z.array(modelMessageSchema).parse(JSON.parse(parsed.messages))
-  return { ...parsed, messages }
+  return { ...parsed, messages, plan: parsed.plan ? planSchema.parse(JSON.parse(parsed.plan)) : undefined, planIndex: parsed.plan_index }
 }
 
 function alive(pid: number | null) {
@@ -64,7 +68,7 @@ export class RunStore {
         id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id),
         mode TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'model', step INTEGER NOT NULL DEFAULT 0,
         attempts INTEGER NOT NULL DEFAULT 0, messages TEXT NOT NULL,
-        status TEXT NOT NULL, owner TEXT, pid INTEGER
+        status TEXT NOT NULL, owner TEXT, pid INTEGER, plan TEXT, plan_index INTEGER NOT NULL DEFAULT 0
       );
       CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(session) WHERE status IN ('running','paused');
       CREATE TABLE IF NOT EXISTS tool_calls (
@@ -79,6 +83,12 @@ export class RunStore {
         FOREIGN KEY(run,call_id) REFERENCES tool_calls(run,id)
       );
     `)
+    // 小版本按需增列，兼容本次重构后的 v0.4 数据库。
+    this.transaction(() => {
+      const columns = this.db.prepare('PRAGMA table_info(runs)').all().map(row => row.name)
+      if (!columns.includes('plan')) this.db.exec('ALTER TABLE runs ADD COLUMN plan TEXT')
+      if (!columns.includes('plan_index')) this.db.exec('ALTER TABLE runs ADD COLUMN plan_index INTEGER NOT NULL DEFAULT 0')
+    })
   }
 
   close() { this.db.close() }
@@ -109,7 +119,13 @@ export class RunStore {
 
   state(session: string) {
     const row = this.active(session)
-    return row ? { id: row.id, status: row.status === 'running' && alive(row.pid) ? 'running' : 'paused' } : { status: 'idle' }
+    const last = row ?? this.db.prepare("SELECT * FROM runs WHERE session=? ORDER BY rowid DESC LIMIT 1").get(session)
+    const parsed = last ? runSchema.parse(last) : undefined
+    const plan = parsed?.plan ? planSchema.parse(JSON.parse(parsed.plan)) : undefined
+    return {
+      ...(row ? { id: row.id, status: row.status === 'running' && alive(row.pid) ? 'running' : 'paused' } : { status: 'idle' }),
+      plan: plan && parsed ? { steps: plan.steps.map(s => s.title), index: parsed.plan_index, status: parsed.status } : undefined,
+    }
   }
 
   start(session: string, input: string, mode: Mode): Checkpoint {
@@ -117,8 +133,8 @@ export class RunStore {
       if (this.active(session)) throw Error('存在未完成任务，请先恢复或放弃')
       const id = randomUUID()
       const messages: ModelMessage[] = [...this.history(session), { role: 'user', content: input }]
-      this.db.prepare("INSERT INTO runs(id,session,mode,messages,status,owner,pid) VALUES (?,?,?,?,'running',?,?)")
-        .run(id, session, mode, JSON.stringify(messages), this.owner, process.pid)
+      this.db.prepare("INSERT INTO runs(id,session,mode,phase,messages,status,owner,pid) VALUES (?,?,?,?,?,'running',?,?)")
+        .run(id, session, mode, mode === 'plan-execute' ? 'planning' : 'model', JSON.stringify(messages), this.owner, process.pid)
       return decode(this.db.prepare('SELECT * FROM runs WHERE id=?').get(id))
     })
   }
@@ -154,16 +170,44 @@ export class RunStore {
   beforeModel(run: Checkpoint) {
     this.transaction(() => {
       this.assertOwner(run.id)
-      if (run.attempts >= 16 || run.step >= 8) throw Error('超出模型调用预算')
+      if (run.attempts >= (run.mode === 'plan-execute' ? 24 : 16) || run.step >= (run.mode === 'plan-execute' ? 16 : 8)) throw Error('超出模型调用预算')
       this.db.prepare('UPDATE runs SET attempts=attempts+1 WHERE id=?').run(run.id)
       run.attempts++
+    })
+  }
+
+
+  savePlan(run: Checkpoint, value: Plan) {
+    this.transaction(() => {
+      this.assertOwner(run.id)
+      if (run.phase !== 'planning') throw Error('规划状态无效')
+      const plan = planSchema.parse(value)
+      const messages = [...run.messages, stepMessage(plan, 0)]
+      this.db.prepare("UPDATE runs SET plan=?,plan_index=0,phase='model',messages=? WHERE id=?").run(JSON.stringify(plan), JSON.stringify(messages), run.id)
+      run.plan = plan
+      run.planIndex = 0
+      run.phase = 'model'
+      run.messages = messages
+    })
+  }
+
+  nextPlanStep(run: Checkpoint, messages: ModelMessage[]) {
+    this.transaction(() => {
+      this.assertOwner(run.id)
+      if (!run.plan || run.planIndex + 1 >= run.plan.steps.length) throw Error('没有下一步')
+      const index = run.planIndex + 1
+      const next = [...messages, stepMessage(run.plan, index)]
+      this.db.prepare('UPDATE runs SET plan_index=?,step=step+1,messages=? WHERE id=?').run(index, JSON.stringify(next), run.id)
+      run.planIndex = index
+      run.step++
+      run.messages = next
     })
   }
 
   afterModel(run: Checkpoint, messages: ModelMessage[], calls: ApprovalRequest[]) {
     this.transaction(() => {
       this.assertOwner(run.id)
-      if (run.step >= 7 || this.callCount(run.id) + calls.length > 16) throw Error('工具调用预算耗尽')
+      if (run.step >= (run.mode === 'plan-execute' ? 15 : 7) || this.callCount(run.id) + calls.length > 16) throw Error('工具调用预算耗尽')
       for (const [position, call] of calls.entries()) {
         this.db.prepare('INSERT INTO tool_calls(run,step,position,id,tool,input) VALUES (?,?,?,?,?,?)')
           .run(run.id, run.step, position, call.id, call.tool, JSON.stringify(call.input))
@@ -237,7 +281,8 @@ export class RunStore {
     this.transaction(() => {
       this.assertOwner(run.id)
       this.db.prepare('UPDATE sessions SET messages=? WHERE id=?').run(JSON.stringify(messages), run.session)
-      this.db.prepare("UPDATE runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages), run.id)
+      this.db.prepare("UPDATE runs SET messages=?,plan_index=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages), run.plan?.steps.length ?? run.planIndex, run.id)
+      if (run.plan) run.planIndex = run.plan.steps.length
     })
   }
 
