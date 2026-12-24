@@ -7,8 +7,9 @@ import { z } from 'zod'
 import type { ApprovalRequest } from '../harness/tools.ts'
 
 import { modeSchema, planSchema, stepMessage, type Mode, type Plan } from '../runtime/planner.ts'
+import { workflowSchema, workflowStateSchema, type Workflow, type WorkflowState } from '../runtime/workflow.ts'
 export type { Mode } from '../runtime/planner.ts'
-type Phase = 'planning' | 'model' | 'tools'
+type Phase = 'planning' | 'model' | 'tools' | 'workflow'
 export interface Checkpoint {
   id: string
   session: string
@@ -19,6 +20,7 @@ export interface Checkpoint {
   messages: ModelMessage[]
   plan?: Plan
   planIndex: number
+  workflow?: WorkflowState
 }
 export interface ToolRecord extends ApprovalRequest {
   status: 'pending' | 'executing' | 'done' | 'unknown'
@@ -29,8 +31,8 @@ const sessionSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const runSchema = z.object({
   id: z.uuid(), session: z.string(), mode: modeSchema,
   step: z.number().int().min(0), attempts: z.number().int().min(0),
-  phase: z.enum(['planning', 'model', 'tools']), messages: z.string(),
-  plan: z.string().nullable(), plan_index: z.number().int().min(0),
+  phase: z.enum(['planning', 'model', 'tools', 'workflow']), messages: z.string(),
+  workflow: z.string().nullable(), plan: z.string().nullable(), plan_index: z.number().int().min(0),
   status: z.enum(['running', 'paused', 'completed', 'cancelled']),
   pid: z.number().int().nullable(),
 })
@@ -38,7 +40,7 @@ const runSchema = z.object({
 function decode(row: unknown): Checkpoint {
   const parsed = runSchema.parse(row)
   const messages = z.array(modelMessageSchema).parse(JSON.parse(parsed.messages))
-  return { ...parsed, messages, plan: parsed.plan ? planSchema.parse(JSON.parse(parsed.plan)) : undefined, planIndex: parsed.plan_index }
+  return { ...parsed, messages, plan: parsed.plan ? planSchema.parse(JSON.parse(parsed.plan)) : undefined, planIndex: parsed.plan_index, workflow: parsed.workflow ? workflowStateSchema.parse(JSON.parse(parsed.workflow)) : undefined }
 }
 
 function alive(pid: number | null) {
@@ -68,7 +70,7 @@ export class RunStore {
         id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id),
         mode TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'model', step INTEGER NOT NULL DEFAULT 0,
         attempts INTEGER NOT NULL DEFAULT 0, messages TEXT NOT NULL,
-        status TEXT NOT NULL, owner TEXT, pid INTEGER, plan TEXT, plan_index INTEGER NOT NULL DEFAULT 0
+        status TEXT NOT NULL, owner TEXT, pid INTEGER, plan TEXT, plan_index INTEGER NOT NULL DEFAULT 0, workflow TEXT
       );
       CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(session) WHERE status IN ('running','paused');
       CREATE TABLE IF NOT EXISTS tool_calls (
@@ -88,6 +90,7 @@ export class RunStore {
       const columns = this.db.prepare('PRAGMA table_info(runs)').all().map(row => row.name)
       if (!columns.includes('plan')) this.db.exec('ALTER TABLE runs ADD COLUMN plan TEXT')
       if (!columns.includes('plan_index')) this.db.exec('ALTER TABLE runs ADD COLUMN plan_index INTEGER NOT NULL DEFAULT 0')
+      if (!columns.includes('workflow')) this.db.exec('ALTER TABLE runs ADD COLUMN workflow TEXT')
     })
   }
 
@@ -125,16 +128,20 @@ export class RunStore {
     return {
       ...(row ? { id: row.id, status: row.status === 'running' && alive(row.pid) ? 'running' : 'paused' } : { status: 'idle' }),
       plan: plan && parsed ? { steps: plan.steps.map(s => s.title), index: parsed.plan_index, status: parsed.status } : undefined,
+      ...(parsed?.workflow ? { workflow: workflowStateSchema.parse(JSON.parse(parsed.workflow)).definition.title } : {}),
     }
   }
 
-  start(session: string, input: string, mode: Mode): Checkpoint {
+  start(session: string, input: string, mode: Mode, workflow?: Workflow): Checkpoint {
     return this.transaction(() => {
       if (this.active(session)) throw Error('存在未完成任务，请先恢复或放弃')
       const id = randomUUID()
       const messages: ModelMessage[] = [...this.history(session), { role: 'user', content: input }]
-      this.db.prepare("INSERT INTO runs(id,session,mode,phase,messages,status,owner,pid) VALUES (?,?,?,?,?,'running',?,?)")
-        .run(id, session, mode, mode === 'plan-execute' ? 'planning' : 'model', JSON.stringify(messages), this.owner, process.pid)
+      if ((mode === 'workflow') !== !!workflow) throw Error('必须明确选择工作流')
+      const state = workflow ? workflowStateSchema.parse({ definition: workflowSchema.parse(workflow), input, outputs: {} }) : undefined
+      const plan = state ? planSchema.parse({ steps: state.definition.steps.map(step => ({ title: step.title, instruction: step.kind === 'tool' ? '执行工具 ' + step.tool : '执行固定模型步骤' })) }) : undefined
+      this.db.prepare("INSERT INTO runs(id,session,mode,phase,messages,status,owner,pid,plan,workflow) VALUES (?,?,?,?,?,'running',?,?,?,?)")
+        .run(id, session, mode, state ? 'workflow' : mode === 'plan-execute' ? 'planning' : 'model', JSON.stringify(messages), this.owner, process.pid, plan ? JSON.stringify(plan) : null, state ? JSON.stringify(state) : null)
       return decode(this.db.prepare('SELECT * FROM runs WHERE id=?').get(id))
     })
   }
@@ -204,10 +211,48 @@ export class RunStore {
     })
   }
 
+
+  beginWorkflowModel(run: Checkpoint, message: ModelMessage) {
+    this.transaction(() => {
+      this.assertOwner(run.id)
+      if (!run.workflow || run.phase !== 'workflow') throw Error('工作流状态无效')
+      const messages = [...run.messages, message]
+      this.db.prepare("UPDATE runs SET messages=?,phase='model' WHERE id=?").run(JSON.stringify(messages), run.id)
+      run.messages = messages
+      run.phase = 'model'
+    })
+  }
+
+  advanceWorkflow(run: Checkpoint, messages: ModelMessage[], result: string): boolean {
+    return this.transaction(() => {
+      this.assertOwner(run.id)
+      if (!run.workflow) throw Error('工作流状态无效')
+      const current = run.workflow.definition.steps[run.planIndex]
+      if (!current) throw Error('工作流步骤不存在')
+      if (current.kind === 'tool' && (run.phase !== 'tools' || this.calls(run).some(c => c.status !== 'done' || !c.output?.ok))) throw Error('工作流工具未完成')
+      const state: WorkflowState = { ...run.workflow, outputs: { ...run.workflow.outputs, [current.id]: result.slice(0, 16000) } }
+      const index = run.planIndex + 1
+      const completed = index === state.definition.steps.length
+      const serialized = JSON.stringify(messages)
+      if (completed) {
+        this.db.prepare('UPDATE sessions SET messages=? WHERE id=?').run(serialized, run.session)
+        this.db.prepare("UPDATE runs SET messages=?,workflow=?,plan_index=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(serialized, JSON.stringify(state), index, run.id)
+      } else {
+        this.db.prepare("UPDATE runs SET messages=?,workflow=?,plan_index=?,step=step+1,phase='workflow' WHERE id=?").run(serialized, JSON.stringify(state), index, run.id)
+      }
+      run.workflow = state
+      run.messages = messages
+      run.planIndex = index
+      run.step++
+      run.phase = 'workflow'
+      return completed
+    })
+  }
+
   afterModel(run: Checkpoint, messages: ModelMessage[], calls: ApprovalRequest[]) {
     this.transaction(() => {
       this.assertOwner(run.id)
-      if (run.step >= (run.mode === 'plan-execute' ? 15 : 7) || this.callCount(run.id) + calls.length > 16) throw Error('工具调用预算耗尽')
+      if ((run.mode !== 'workflow' && run.step >= (run.mode === 'plan-execute' ? 15 : 7)) || this.callCount(run.id) + calls.length > 16) throw Error('工具调用预算耗尽')
       for (const [position, call] of calls.entries()) {
         this.db.prepare('INSERT INTO tool_calls(run,step,position,id,tool,input) VALUES (?,?,?,?,?,?)')
           .run(run.id, run.step, position, call.id, call.tool, JSON.stringify(call.input))

@@ -1,6 +1,6 @@
 {
   "name": "agent-workbench",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -13,8 +13,9 @@
     "web": "node --env-file-if-exists=.env src/web/index.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run",
-    "check": "pnpm typecheck && pnpm build && pnpm test"
+    "test": "vitest run tests",
+    "check": "pnpm typecheck && pnpm build && pnpm test && pnpm eval",
+    "eval": "vitest run evals"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.150",

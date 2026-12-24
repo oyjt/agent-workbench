@@ -1,0 +1,36 @@
+{
+  "workflows": [
+    {
+      "id": "calculate-report",
+      "title": "计算并生成报告",
+      "steps": [
+        {
+          "id": "calculate",
+          "title": "计算示例数值",
+          "kind": "tool",
+          "tool": "sum",
+          "input": { "numbers": [27, 34] }
+        },
+        {
+          "id": "report",
+          "title": "生成简短报告",
+          "kind": "model",
+          "prompt": "用户目标：{{input}}。已计算结果：{{steps.calculate}}。据此编写简短报告，不虚构数字。"
+        }
+      ]
+    },
+    {
+      "id": "current-time",
+      "title": "查询当前时间",
+      "steps": [
+        {
+          "id": "time",
+          "title": "获取 UTC 时间",
+          "kind": "tool",
+          "tool": "current_time",
+          "input": {}
+        }
+      ]
+    }
+  ]
+}

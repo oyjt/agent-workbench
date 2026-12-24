@@ -7,7 +7,7 @@ import { ApprovalBroker } from '../harness/approval.ts'
 import { modeSchema } from '../runtime/planner.ts'
 import { page } from './page.ts'
 
-const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000), mode: modeSchema.optional() })
+const inputSchema = z.object({ input: z.string().trim().min(1).max(32_000), mode: modeSchema.optional(), workflowId: z.string().max(32).optional() }).strict()
 
 // 只接受本地同源请求；不向浏览器传递任何模型凭据。
 export function createApp(runtime: AgentRuntime, port: number) {
@@ -30,7 +30,7 @@ export function createApp(runtime: AgentRuntime, port: number) {
     if (!decision.success) return c.text('审批请求无效', 400)
     return approvals.respond(decision.data.id, decision.data.allow) ? c.json({ ok: true }) : c.text('审批已失效', 409)
   })
-  app.get('/api/state', c => c.json({ session: runtime.session, ...runtime.state, messages: runtime.transcript }))
+  app.get('/api/state', c => c.json({ session: runtime.session, ...runtime.state, messages: runtime.transcript, workflows: runtime.workflows.map(w=>({id:w.id,title:w.title})) }))
   app.post('/api/abandon', c => {
     try { runtime.abandon(); return c.json({ ok: true }) }
     catch { return c.text('任务正在运行', 409) }
@@ -41,7 +41,8 @@ export function createApp(runtime: AgentRuntime, port: number) {
     if (Number(c.req.header('content-length') ?? 0) > 200_000) return c.text('请求过大', 413)
     const input = inputSchema.safeParse(await c.req.json().catch(() => null))
     if (!input.success) return c.text('输入不合法', 400)
-    return streamRun(c, (emit, options) => runtime.run(input.data.input, emit, { ...options, mode: input.data.mode }))
+    if (input.data.mode === 'workflow' && !runtime.workflows.some(w => w.id === input.data.workflowId)) return c.text('必须选择已注册工作流', 400)
+    return streamRun(c, (emit, options) => runtime.run(input.data.input, emit, { ...options, mode: input.data.mode, workflowId: input.data.workflowId }))
   })
   function streamRun(c: Context, run: (emit: (event: RunEvent) => void, options: RunOptions) => Promise<void>) {
     const abort = new AbortController()

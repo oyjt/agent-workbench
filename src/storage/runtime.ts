@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
+import { loadWorkflows } from '../runtime/workflow.ts'
 import { readContextBudget } from '../runtime/context.ts'
 import { RunStore } from './store.ts'
 import type { ProviderConfig } from '../providers/index.ts'
@@ -17,5 +18,6 @@ export function openRuntimeStorage(config: ProviderConfig, env: NodeJS.ProcessEn
     session: env.AGENT_SESSION || 'default',
     scope,
     contextBudget: readContextBudget(env.AGENT_CONTEXT_CHARS),
+    workflows: loadWorkflows(env.AGENT_WORKFLOW_CONFIG),
   }
 }

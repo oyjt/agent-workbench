@@ -12,7 +12,7 @@ try {
   const harness = await createHarness()
   const runtime = new AgentRuntime(model, harness.tools, openRuntimeStorage(config))
   const rl = createInterface({ input: stdin, output: stdout })
-  console.log(`Agent Workbench · ${config.provider}/${config.model} · 会话 ${runtime.session}\n/exit 退出 · /resume 恢复 · /abandon 放弃未完成任务 · /history 历史\n/direct 提问 · /react 任务 · /plan 复杂任务（默认 react）`)
+  console.log(`Agent Workbench · ${config.provider}/${config.model} · 会话 ${runtime.session}\n/exit 退出 · /resume 恢复 · /abandon 放弃未完成任务 · /history 历史\n/direct 提问 · /react 任务 · /plan 复杂任务（默认 react）\n/workflows 列出工作流 · /workflow <ID> <输入> 执行工作流`)
   if (runtime.state.status !== 'idle') console.log('存在未完成任务，请使用 /resume 或 /abandon')
   let controller: AbortController | undefined
   rl.on('SIGINT', () => controller ? controller.abort() : rl.close())
@@ -21,6 +21,10 @@ try {
       const input = await rl.question('你：')
       if (input.trim() === '/exit') break
       if (!input.trim()) continue
+      if (input.trim() === '/workflows') {
+        console.log(runtime.workflows.length ? runtime.workflows.map(w => w.id+'：'+w.title).join('\n') : '未配置工作流')
+        continue
+      }
       if (input.trim() === '/history') {
         for (const message of runtime.transcript) console.log((message.role === 'user' ? '你：' : '助手：') + message.text)
         continue
@@ -50,9 +54,15 @@ try {
       try {
         if (input.trim() === '/resume') await runtime.resume(emit, options)
         else {
-          const match = input.match(/^\/(direct|react|plan)\s+([\s\S]+)$/)
-          const mode: Mode = match?.[1] === 'plan' ? 'plan-execute' : match?.[1] === 'direct' ? 'direct' : 'react'
-          await runtime.run(match?.[2] ?? input, emit, { ...options, mode })
+          const workflow = input.match(/^\/workflow\s+([a-z][a-z0-9_-]{0,31})\s+([\s\S]+)$/)
+          if (workflow) {
+            if (!runtime.workflows.some(w => w.id === workflow[1])) console.log('工作流未注册，请使用 /workflows 查看。')
+            else await runtime.run(workflow[2], emit, { ...options, mode: 'workflow', workflowId: workflow[1] })
+          } else {
+            const match = input.match(/^\/(direct|react|plan)\s+([\s\S]+)$/)
+            const mode: Mode = match?.[1] === 'plan' ? 'plan-execute' : match?.[1] === 'direct' ? 'direct' : 'react'
+            await runtime.run(match?.[2] ?? input, emit, { ...options, mode })
+          }
         }
       } catch { console.log('会话正在运行，或存在未完成任务，请先恢复或放弃。') }
       controller = undefined
