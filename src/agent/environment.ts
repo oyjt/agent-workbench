@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createBashTool } from '@ai-sdk/tool-bash'
 import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
@@ -21,6 +22,6 @@ export async function openEnvironment(env:NodeJS.ProcessEnv=process.env){
       if(skills.metadata.length)tools.load_skill=skills.loadSkill
     }
     if(env.AGENT_MCP_CONFIG){mcp=await openMcp(env.AGENT_MCP_CONFIG);Object.assign(tools,mcp.tools)}
-    return {tools,policy,sandbox:sandbox?.sandbox,fileCount:sandbox?.fileCount,close:async()=>{await mcp?.close();await sandbox?.close()}}
+    return {tools,policy,sandbox:sandbox?.sandbox,sandboxId:sandbox?randomUUID():undefined,fileCount:sandbox?.fileCount,close:async()=>{await mcp?.close();await sandbox?.close()}}
   }catch(error){await mcp?.close();await sandbox?.close();throw error}
 }

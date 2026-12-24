@@ -51,3 +51,9 @@ docs/          # 中文审计/设计/运行指南
 Agent environment 只组合官方 MCP client、Bash tool、just-bash 和少量配置逻辑。MCP 工具由官方 client 转换，配置命名空间、生命周期与审批是应用职责；默认不自动重试且拒绝未知工具。工作区复制受限 UTF-8 文本到虚拟解释器，避免整目录挂载和宿主回写。使用 readBoundedText 和 metadata 发现技能，不使用已实测中文损坏的 Harness skill helper。官方 toolApproval 控制自动拒绝与人工暂停；CLI 只在人工审批请求后追加官方 ToolApprovalResponse 并继续 SDK，不接管模型/工具循环。非TTY拒绝，批准次数与整个任务时间有界。真实双 MCP transport、虚拟文件、中文技能、deny、TTY批准/拒绝和非TTY默认拒绝均加入测试。
 
 Phase 2 不把虚拟解释器描述为 OS 级隔离，也没有承诺跨进程保持虚拟文件。真正宿主隔离适配须另行验证。Phase 3 需要把可信审批、外部工具执行状态与官方 Workflow hook 投递连起来，明确处理记录批准后但尚未投递、投递成功而丢失响应的两种重启边界。
+
+## Phase 3a 实施
+
+应用 SQLite 仅保存自身负责的可信会话、当前对话检查点、审批决定以及外部工具执行账本，不重复实现官方 ToolLoopAgent。会话开始与认领、审批决定、追加一次官方 approval response、完成会话均使用事务；进程失效后的恢复不会重新询问已记账批准。敏感工具包装只在实际 execute 边界登记 call ID / 输入指纹，成功结果可复用，未知状态阻止后续执行并暂停核实。使用官方 fingerprintTools 与配置指纹隔离会话，避免恢复到其他 MCP 配置或工具定义。工具指纹不能证明远端行为未改变，仍须信任用户配置。
+
+官方 splitMessages 与 validateModelMessages 在 prepareStep 中控制近似上下文预算，完整保留当前轮次、不改变 SQLite 历史。实测批准落盘后重开 SQLite、完成工具但模型失败后的恢复只产生一次外部模拟副作用；独立进程在效果发生与结果记账之间退出，被标为 reconcile 并禁止重放；同会话 owner 并发保护，虚拟沙箱丢失不能恢复。下一子阶段将同一应用审批账本与官方 Workflow Local World 的 hook 投递边界联通，并通过真实进程中断测试。

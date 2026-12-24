@@ -1,5 +1,6 @@
 import { expect,it } from 'vitest'
 import { mkdtemp,writeFile,mkdir,readFile,symlink,link,rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -118,9 +119,11 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
   }).listen(0,'127.0.0.1')
   await once(server,'listening')
   const port=(server.address() as AddressInfo).port
-  const env={...process.env,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'virtual',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:'{"bash":"allow"}'}
+  const dataDir=await mkdtemp(join(tmpdir(),'aw-cli-approval-'))
+  const env={...process.env,AGENT_DATA_DIR:dataDir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'virtual',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:'{"bash":"allow"}'}
   async function cli(tty:boolean,answer='y'){
-    const child=tty?spawn('script',['-q','-e','-c','pnpm chat','/dev/null'],{env,stdio:['pipe','pipe','pipe']}):spawn('pnpm',['chat','--prompt','执行虚拟命令'],{env,stdio:['pipe','pipe','pipe']})
+    const runEnv={...env,AGENT_SESSION:randomUUID()}
+    const child=tty?spawn('script',['-q','-e','-c','pnpm chat','/dev/null'],{env:runEnv,stdio:['pipe','pipe','pipe']}):spawn('pnpm',['chat','--prompt','执行虚拟命令'],{env:runEnv,stdio:['pipe','pipe','pipe']})
     let output='',stage=0
     function handle(chunk:Buffer){
       output+=String(chunk)
@@ -152,5 +155,5 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
       expect(refused).not.toContain('[结果] ')
       expect(JSON.stringify(requests.at(-1))).toMatch(/denied|拒绝/i)
     }
-  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()))}
+  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dataDir,{recursive:true,force:true})}
 },70000)

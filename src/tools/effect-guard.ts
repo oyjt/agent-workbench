@@ -1,0 +1,31 @@
+import type { ToolSet } from 'ai'
+import type { AppStore } from '../storage/index.ts'
+import { permission, type Policy } from '../policy/index.ts'
+
+export function guardedTools(tools:ToolSet,store:AppStore,run:string,policy:Policy,abort:AbortController):ToolSet{
+  const guarded:ToolSet={}
+  for(const [name,definition] of Object.entries(tools)){
+    const execute=definition.execute
+    if(!execute||!(name==='bash'||name.startsWith('mcp_'))){guarded[name]=definition;continue}
+    guarded[name]={...definition,execute:async(input,options)=>{
+      // 续跑 SDK 批准历史时防止当前策略拒绝的工具被旧批准绕过。
+      if(permission(name,tools,policy)==='deny')throw Error('当前权限已禁止工具')
+      options.abortSignal?.throwIfAborted()
+      const claim=store.claimEffect(run,options.toolCallId,name,input)
+      if(claim.kind==='cached')return claim.output
+      if(claim.kind==='blocked'){abort.abort();throw Error('工具执行结果不确定，请人工核实')}
+      try{
+        const result=await execute(input,options)
+        if(result&&typeof result==='object'&&('isError' in result&&result.isError===true||Symbol.asyncIterator in result))throw Error('外部工具未返回确定结果')
+        options.abortSignal?.throwIfAborted()
+        store.finishEffect(run,options.toolCallId,result)
+        return result
+      }catch(error){
+        store.uncertainEffect(run,options.toolCallId)
+        abort.abort()
+        throw error
+      }
+    }}
+  }
+  return guarded
+}

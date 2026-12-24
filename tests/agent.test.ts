@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
+import { mkdtemp,rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { MockLanguageModelV4 } from 'ai/test'
 import { createBasicAgent } from '../src/agent/index.ts'
@@ -50,7 +53,9 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
   }).listen(0,'127.0.0.1')
   await once(server,'listening')
   const port=(server.address() as AddressInfo).port
-  const child=spawn('pnpm',['chat'],{env:{...process.env,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:''},stdio:['pipe','pipe','pipe']})
+  const dir=await mkdtemp(join(tmpdir(),'aw-chat-test-'))
+  const childEnv={...process.env,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:'',AGENT_DATA_DIR:dir,AGENT_SESSION:'test'}
+  const child=spawn('pnpm',['chat'],{env:childEnv,stdio:['pipe','pipe','pipe']})
   let output=''
   child.stdout.on('data',chunk=>output+=String(chunk))
   child.stderr.on('data',chunk=>output+=String(chunk))
@@ -66,9 +71,18 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
     expect(requests).toHaveLength(3)
     expect(requests[1].messages.some(m=>m.role==='tool'&&JSON.stringify(m.content).includes('61'))).toBe(true)
     expect(JSON.stringify(requests[2].messages)).toContain('计算结果是 61')
+    const reopened=spawn('pnpm',['chat'],{env:childEnv,stdio:['pipe','pipe','pipe']})
+    let historical=''
+    reopened.stdout.on('data',chunk=>historical+=String(chunk))
+    reopened.stderr.on('data',chunk=>historical+=String(chunk))
+    const closed=once(reopened,'close');reopened.stdin.end('/history\n/exit\n')
+    expect((await closed)[0],historical).toBe(0)
+    expect(historical).toContain('计算结果是 61')
+    expect(requests).toHaveLength(3)
   } finally {
     if(child.exitCode===null)child.kill('SIGTERM')
     server.closeAllConnections()
     await new Promise<void>(resolve=>server.close(()=>resolve()))
+    await rm(dir,{recursive:true,force:true})
   }
 },30_000)

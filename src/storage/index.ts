@@ -1,0 +1,193 @@
+import { DatabaseSync } from 'node:sqlite'
+import { chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { modelMessageSchema, type ModelMessage, type ToolApprovalResponse } from 'ai'
+import { z } from 'zod'
+
+const sessionIdSchema=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const messageSchema=z.array(modelMessageSchema)
+const statuses=['running','awaiting','paused','reconcile','completed','abandoned'] as const
+type Status=typeof statuses[number]
+export type ChatRun={id:string;session:string;status:Status;messages:ModelMessage[];attempts:number;sandboxId?:string}
+export type ApprovalRequest={id:string;toolCallId:string;tool:string;input:unknown}
+export type Approval=ApprovalRequest&{decision?:boolean}
+function decodeMessages(value:unknown):ModelMessage[]{return messageSchema.parse(JSON.parse(String(value)))}
+function decode(row:Record<string,unknown>):ChatRun{
+  return {id:String(row.id),session:String(row.session),status:z.enum(statuses).parse(row.status),messages:decodeMessages(row.messages),attempts:Number(row.attempts),sandboxId:row.sandbox_id?String(row.sandbox_id):undefined}
+}
+function alive(pid:unknown){
+  if(typeof pid!=='number'||pid<=0)return false
+  try{process.kill(pid,0);return true}catch(error){return (error as NodeJS.ErrnoException).code!=='ESRCH'}
+}
+function canonical(value:unknown):string{
+  if(value===null||typeof value!=='object')return JSON.stringify(value)??'null'
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']'
+  return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,v])=>JSON.stringify(key)+':'+canonical(v)).join(',')+'}'
+}
+export function inputHash(tool:string,input:unknown){return createHash('sha256').update(tool+'\n'+canonical(input)).digest('hex')}
+
+export class AppStore{
+  readonly db:DatabaseSync
+  readonly owner=randomUUID()
+  constructor(path=':memory:'){
+    if(path!==':memory:')mkdirSync(dirname(path),{recursive:true,mode:0o700})
+    const existed=path===':memory:'||existsSync(path)
+    this.db=new DatabaseSync(path)
+    if(!existed)chmodSync(path,0o600)
+    this.db.exec(`
+      PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,scope TEXT NOT NULL, messages TEXT NOT NULL DEFAULT '[]',updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS chat_runs(
+        id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),status TEXT NOT NULL,
+        messages TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,owner TEXT,pid INTEGER,sandbox_id TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS active_chat ON chat_runs(session) WHERE status IN ('running','awaiting','paused','reconcile');
+      CREATE TABLE IF NOT EXISTS chat_approvals(
+        run TEXT NOT NULL REFERENCES chat_runs(id),id TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input TEXT NOT NULL,
+        decision INTEGER,consumed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,id)
+      );
+      CREATE TABLE IF NOT EXISTS effects(
+        run TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,output TEXT,
+        PRIMARY KEY(run,call_id)
+      );
+    `)
+  }
+  close(){this.db.close()}
+  transaction<T>(fn:()=>T):T{
+    this.db.exec('BEGIN IMMEDIATE')
+    try{const result=fn();this.db.exec('COMMIT');return result}catch(e){this.db.exec('ROLLBACK');throw e}
+  }
+  ensureSession(id:string,scope:string){
+    sessionIdSchema.parse(id)
+    this.transaction(()=>{
+      this.db.prepare('INSERT OR IGNORE INTO sessions(id,scope,updated) VALUES (?,?,?)').run(id,scope,Date.now())
+      if(this.db.prepare('SELECT scope FROM sessions WHERE id=?').get(id)?.scope!==scope)throw Error('会话配置已变化，请选择其他会话 ID')
+    })
+  }
+  listSessions(scope:string){return this.db.prepare('SELECT id,updated FROM sessions WHERE scope=? ORDER BY updated DESC LIMIT 200').all(scope).map(row=>({id:String(row.id),updated:Number(row.updated)}))}
+  history(id:string){return decodeMessages(this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(id)?.messages??'[]')}
+  activeRow(session:string){return this.db.prepare("SELECT * FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')").get(session)}
+  state(session:string){
+    const row=this.activeRow(session)
+    if(!row)return {status:'idle' as const}
+    const run=decode(row)
+    const status=run.status==='running'&&!alive(row.pid)?'paused':run.status
+    return {status,id:run.id,approvals:this.pending(run.id)}
+  }
+  start(session:string,input:string,sandboxId?:string):ChatRun{
+    return this.transaction(()=>{
+      if(this.activeRow(session))throw Error('存在未完成任务，请先恢复或放弃')
+      const id=randomUUID(),messages=[...this.history(session),{role:'user' as const,content:input}]
+      this.db.prepare("INSERT INTO chat_runs(id,session,status,messages,owner,pid,sandbox_id) VALUES (?,?,'running',?,?,?,?)").run(id,session,JSON.stringify(messages),this.owner,process.pid,sandboxId??null)
+      return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
+    })
+  }
+  claim(session:string,sandboxId?:string):ChatRun{
+    return this.transaction(()=>{
+      const row=this.activeRow(session);if(!row)throw Error('没有待恢复任务')
+      if(row.status==='running'&&alive(row.pid))throw Error('当前会话正在运行')
+      const run=decode(row)
+      this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(run.id)
+      const lostSandbox=run.sandboxId!==sandboxId&&!!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND tool='bash'").get(run.id)
+      if(run.status==='reconcile'||this.hasUnknown(run.id)||lostSandbox){
+        this.db.prepare("UPDATE chat_runs SET status='reconcile',owner=NULL,pid=NULL WHERE id=?").run(run.id)
+        return {...run,status:'reconcile'}
+      }
+      const approvals=this.pending(run.id)
+      if(approvals.some(a=>a.decision===undefined))return {...run,status:'awaiting'}
+      let messages=run.messages
+      if(approvals.length){
+        const parts:ToolApprovalResponse[]=approvals.map(a=>({type:'tool-approval-response',approvalId:a.id,approved:a.decision===true,reason:a.decision?'用户批准':'用户拒绝'}))
+        messages=[...messages,{role:'tool',content:parts}]
+        this.db.prepare('UPDATE chat_approvals SET consumed=1 WHERE run=? AND consumed=0').run(run.id)
+      }
+      this.db.prepare("UPDATE chat_runs SET status='running',messages=?,owner=?,pid=?,sandbox_id=? WHERE id=?").run(JSON.stringify(messages),this.owner,process.pid,sandboxId??null,run.id)
+      return {...run,status:'running',messages,sandboxId}
+    })
+  }
+  private own(run:string){
+    if(!this.db.prepare("SELECT id FROM chat_runs WHERE id=? AND owner=? AND status='running'").get(run,this.owner))throw Error('执行所有权已失效')
+  }
+  attempt(run:ChatRun){
+    this.transaction(()=>{
+      this.own(run.id)
+      if(run.attempts>=16)throw Error('请求预算耗尽')
+      this.db.prepare('UPDATE chat_runs SET attempts=attempts+1 WHERE id=?').run(run.id);run.attempts++
+    })
+  }
+  waiting(run:ChatRun,messages:ModelMessage[],requests:ApprovalRequest[]){
+    this.transaction(()=>{
+      this.own(run.id)
+      const count=Number(this.db.prepare('SELECT count(*) AS n FROM chat_approvals WHERE run=?').get(run.id)?.n)
+      if(count+requests.length>8)throw Error('审批预算耗尽')
+      for(const a of requests)this.db.prepare('INSERT INTO chat_approvals(run,id,call_id,tool,input) VALUES (?,?,?,?,?)').run(run.id,a.id,a.toolCallId,a.tool,JSON.stringify(a.input))
+      this.db.prepare("UPDATE chat_runs SET messages=?,status='awaiting',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages),run.id)
+    })
+  }
+  pending(run:string):Approval[]{
+    return this.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND consumed=0 ORDER BY rowid').all(run).map(row=>({id:String(row.id),toolCallId:String(row.call_id),tool:String(row.tool),input:JSON.parse(String(row.input)),decision:row.decision===null?undefined:row.decision===1}))
+  }
+  decide(session:string,approvalId:string,allow:boolean){
+    this.transaction(()=>{
+      const previous=this.db.prepare('SELECT a.run,a.decision,r.status FROM chat_approvals a JOIN chat_runs r ON a.run=r.id WHERE r.session=? AND a.id=? ORDER BY r.rowid DESC LIMIT 1').get(session,approvalId)
+      if(!previous)throw Error('审批不存在')
+      const decision=allow?1:0
+      if(previous.decision!==null){if(previous.decision!==decision)throw Error('审批已作出不同决定');return}
+      if(previous.status!=='awaiting')throw Error('审批状态无效')
+      this.db.prepare('UPDATE chat_approvals SET decision=? WHERE run=? AND id=? AND decision IS NULL').run(decision,String(previous.run),approvalId)
+    })
+  }
+  complete(run:ChatRun,messages:ModelMessage[]){
+    this.transaction(()=>{
+      this.own(run.id)
+      if(this.hasUnknown(run.id))throw Error('存在不确定工具结果')
+      this.db.prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?').run(JSON.stringify(messages),Date.now(),run.session)
+      this.db.prepare("UPDATE chat_runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages),run.id)
+    })
+  }
+  pause(run:ChatRun){
+    this.transaction(()=>{
+      this.own(run.id)
+      this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(run.id)
+      this.db.prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?').run(this.hasUnknown(run.id)?'reconcile':'paused',run.id)
+    })
+  }
+  abandon(session:string){
+    this.transaction(()=>{
+      const row=this.activeRow(session);if(!row)return
+      if(row.status==='running'&&alive(row.pid))throw Error('任务正在运行')
+      this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(String(row.id))
+      this.db.prepare("UPDATE chat_runs SET status='abandoned',owner=NULL,pid=NULL WHERE id=?").run(String(row.id))
+    })
+  }
+  hasUnknown(run:string){return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)}
+
+  // 副作用不依赖 SDK callback：实际执行前事务性记账。已成功的同一调用只能复用结果。
+  claimEffect(run:string,call:string,tool:string,input:unknown):{kind:'execute'}|{kind:'cached';output:unknown}|{kind:'blocked'}{
+    return this.transaction(()=>{
+      if(this.db.prepare('SELECT id FROM chat_runs WHERE id=?').get(run))this.own(run)
+      const hash=inputHash(tool,input),row=this.db.prepare('SELECT * FROM effects WHERE run=? AND call_id=?').get(run,call)
+      if(row){
+        if(row.input_hash===hash&&row.status==='done')return {kind:'cached',output:JSON.parse(String(row.output))}
+        this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND call_id=?").run(run,call)
+        return {kind:'blocked'}
+      }
+      if(this.hasUnknown(run))return {kind:'blocked'}
+      this.db.prepare("INSERT INTO effects(run,call_id,tool,input_hash,status) VALUES (?,?,?,?,'executing')").run(run,call,tool,hash)
+      return {kind:'execute'}
+    })
+  }
+  finishEffect(run:string,call:string,output:unknown){
+    const serialized=JSON.stringify(output)
+    if(serialized===undefined)throw Error('工具结果无法序列化')
+    this.transaction(()=>{
+      if(this.db.prepare('SELECT id FROM chat_runs WHERE id=?').get(run))this.own(run)
+      if(this.db.prepare("UPDATE effects SET status='done',output=? WHERE run=? AND call_id=? AND status='executing'").run(serialized,run,call).changes!==1)throw Error('工具执行状态已变化')
+    })
+  }
+  uncertainEffect(run:string,call:string){
+    this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND call_id=? AND status='executing'").run(run,call)
+  }
+}
+export function openStore(env:NodeJS.ProcessEnv=process.env){return new AppStore(join(env.AGENT_DATA_DIR||'.workbench/v7','workbench.sqlite'))}
