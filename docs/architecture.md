@@ -41,3 +41,7 @@ docs/          # 中文审计/设计/运行指南
 5. 完整安装/启动/测试、Eval、中文文档、版本及 GitHub Release。
 
 每阶段执行类型检查、Lint、测试、构建成功后提交。实际运行结果优先于设计；不把实验性接口或测试环境中未验证的云能力描述为已实现。
+
+## Phase 1 实施
+
+`config` 校验环境变量，`providers` 返回明确的 LanguageModel 实例（不传 Gateway 字符串模型 ID）。`agent` 仅组合统一指令、工具、安全预算、官方 ToolLoopAgent，CLI 直接消费 SDK `result.stream` 与 `responseMessages`，不重写流协议或工具循环。暂时只保留两个无外部副作用的工具与内存会话。真实 `pnpm chat` 通过 HTTP Mock 完成工具求和与后一轮上下文验证。

@@ -1,2 +1,4 @@
-// Phase 0 仅运行官方 SDK 能力验证，尚未对外提供 Agent 服务。
-export const auditVersion = '7.1.20'
+// 产品入口；CLI 与后续 Hono 共享同一官方 Agent 配置。
+export { loadConfig, type Config } from './config/index.ts'
+export { createModel } from './providers/index.ts'
+export { createAgent, createBasicAgent } from './agent/index.ts'
