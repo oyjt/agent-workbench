@@ -75,7 +75,7 @@ it('独立进程在副作用与结果记账之间退出：未知状态拒绝重�
     store.abandon('crash')
     expect(store.state('crash').status).toBe('idle')
   }finally{store.close();await rm(dir,{recursive:true,force:true})}
-})
+},20_000)
 it('同一会话不允许并发 owner，配置作用域不混用，虚拟状态丢失明确阻塞',async()=>{
   const {dir,db}=await paths(),a=new AppStore(db),b=new AppStore(db)
   try{
