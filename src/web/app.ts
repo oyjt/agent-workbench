@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
-import type { AgentRuntime } from '../runtime/index.ts'
+import type { Context } from 'hono'
+import type { AgentRuntime, RunEvent, RunOptions } from '../runtime/index.ts'
 import { ApprovalBroker } from '../harness/approval.ts'
 import { page } from './page.ts'
 
@@ -28,24 +29,33 @@ export function createApp(runtime: AgentRuntime, port: number) {
     if (!decision.success) return c.text('审批请求无效', 400)
     return approvals.respond(decision.data.id, decision.data.allow) ? c.json({ ok: true }) : c.text('审批已失效', 409)
   })
+  app.get('/api/state', c => c.json({ session: runtime.session, ...runtime.state, messages: runtime.transcript }))
+  app.post('/api/abandon', c => {
+    try { runtime.abandon(); return c.json({ ok: true }) }
+    catch { return c.text('任务正在运行', 409) }
+  })
+  app.post('/api/resume', c => streamRun(c, (emit, options) => runtime.resume(emit, options)))
   app.post('/api/chat', bodyLimit({ maxSize: 200_000 }), async c => {
     if (!c.req.header('content-type')?.startsWith('application/json')) return c.text('请求必须为 JSON', 415)
     if (Number(c.req.header('content-length') ?? 0) > 200_000) return c.text('请求过大', 413)
     const input = inputSchema.safeParse(await c.req.json().catch(() => null))
     if (!input.success) return c.text('输入不合法', 400)
+    return streamRun(c, (emit, options) => runtime.run(input.data.input, emit, options))
+  })
+  function streamRun(c: Context, run: (emit: (event: RunEvent) => void, options: RunOptions) => Promise<void>) {
     const abort = new AbortController()
     c.req.raw.signal.addEventListener('abort', () => abort.abort(), { once: true })
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const encoder = new TextEncoder()
         try {
-          await runtime.run(input.data.input, event => {
+          await run(event => {
             if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'))
           }, { signal: abort.signal, approve: approvals.request(request => {
             if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'approval', request }) + '\n'))
           }) })
         } catch {
-          if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', message: '会话正在运行或请求无效' }) + '\n'))
+          if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', message: '任务正在运行，或需要先恢复/放弃未完成任务' }) + '\n'))
         } finally {
           if (!abort.signal.aborted) controller.close()
         }
@@ -53,6 +63,6 @@ export function createApp(runtime: AgentRuntime, port: number) {
       cancel() { abort.abort() },
     })
     return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } })
-  })
+  }
   return app
 }

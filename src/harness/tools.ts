@@ -55,23 +55,24 @@ export class ToolRegistry {
       .map(([name, value]) => [name, tool({ description: value.description, inputSchema: value.inputSchema })]))
   }
 
-  async execute(request: ApprovalRequest, approve: Approve | undefined, signal: AbortSignal): Promise<{ ok: boolean; text: string }> {
+  async execute(request: ApprovalRequest, approve: Approve | undefined, signal: AbortSignal, beforeExecute?: () => void): Promise<{ ok: boolean; text: string; uncertain?: boolean }> {
     const definition = this.#tools.get(request.tool)
     const permission = this.permission(request.tool)
     if (!definition || permission === 'deny') return { ok: false, text: '工具不存在或已禁止' }
     const parsed = definition.parse(request.input)
     if (!parsed.success) return { ok: false, text: '工具参数不合法' }
     signal.throwIfAborted()
+    if (permission === 'ask' && (!approve || !await approve({ ...request, input: parsed.data }, signal))) return { ok: false, text: '用户未批准执行' }
+    signal.throwIfAborted()
+    beforeExecute?.()
     try {
-      if (permission === 'ask' && (!approve || !await approve({ ...request, input: parsed.data }, signal))) return { ok: false, text: '用户未批准执行' }
-      signal.throwIfAborted()
       const value = await definition.execute(parsed.data, signal)
       signal.throwIfAborted()
       const text = typeof value === 'string' ? value : JSON.stringify(value) ?? '执行完成'
       return { ok: true, text: text.length <= 16000 ? text : text.slice(0, 16000) + '…（已截断）' }
     } catch {
       signal.throwIfAborted()
-      return { ok: false, text: '工具执行失败' }
+      return { ok: false, text: '工具执行失败，结果可能不确定，请人工核实', uncertain: true }
     }
   }
 }
