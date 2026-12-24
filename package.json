@@ -13,7 +13,9 @@
     "build": "tsc -p tsconfig.build.json",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "chat": "node --env-file-if-exists=.env src/cli/index.ts",
-    "dev": "pnpm chat"
+    "dev": "pnpm chat",
+    "serve": "workflow build --workflow-manifest audit-workflow-manifest.json && node --env-file-if-exists=.env src/server/index.ts",
+    "task": "node --env-file-if-exists=.env src/cli/tasks.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.128",
@@ -40,5 +42,5 @@
     "@ai-sdk/harness-ai-sdk": "1.0.14",
     "@modelcontextprotocol/sdk": "1.32.3"
   },
-  "version": "0.3.0-alpha.1"
+  "version": "0.3.0"
 }

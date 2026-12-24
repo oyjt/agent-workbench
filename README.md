@@ -2,7 +2,7 @@
 
 基于 Vercel AI SDK 7 的本地优先通用 Agent 工作台（全量重建）。
 
-当前 Phase 3a：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
+当前 Phase 3：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
 
 ## 快速开始
 
@@ -49,7 +49,7 @@ MCP 示例运行仓库内回显 fixture；远程 HTTP transport 示例：`{"serv
 
 权限使用 AI SDK 的 toolApproval；deny > ask > allow。安全内置工具默认允许；MCP 和 Bash 不论配置 allow 与否均必须人工批准，deny 可阻止。交互 CLI 显示真实工具名和参数，输入 y 批准，其他输入拒绝；非交互 --prompt 自动拒绝需审批的调用。每轮最多 8 次人工审批，仍受总 180 秒预算，审批等待最多 60 秒。模型不能通过提示词改变权限。
 
-**沙箱边界：** just-bash 是进程内虚拟解释器，不是 OS/虚拟机沙箱，不支持随意运行宿主 node、git、npm 等原生命令，不向宿主回写或默认开放网络。工作区快照过滤隐藏项、常见密钥名称及内容、链接、二进制和超大文件，但不能保证识别所有敏感文本，请只配置经过筛选的非敏感目录。虚拟修改在进程重启后不会恢复。Skills 中的说明由 Agent 按需执行，脚本不自动执行，虚拟 Bash 仍须批准。普通对话的历史、审批与故障恢复已落盘；长任务的官方 Workflow 编排将在 Phase 3b 完成。
+**沙箱边界：** just-bash 是进程内虚拟解释器，不是 OS/虚拟机沙箱，不支持随意运行宿主 node、git、npm 等原生命令，不向宿主回写或默认开放网络。工作区快照过滤隐藏项、常见密钥名称及内容、链接、二进制和超大文件，但不能保证识别所有敏感文本，请只配置经过筛选的非敏感目录。虚拟修改在进程重启后不会恢复。Skills 中的说明由 Agent 按需执行，脚本不自动执行，虚拟 Bash 仍须批准。普通对话的历史、审批与故障恢复已落盘；长任务使用官方 WorkflowAgent 与 Local World。
 
 ## 会话持久化（Phase 3a）
 
@@ -58,3 +58,22 @@ MCP 示例运行仓库内回显 fixture；远程 HTTP transport 示例：`{"serv
 同会话只允许一个执行 owner。模型配置、工作区、MCP 配置及官方工具指纹不匹配时要求选择其他会话 ID。审批和官方消息历史由本地服务保存，不重新询问已记录决定。外部工具实际执行前记录 call ID 和输入指纹，成功后落盘结果；同一调用的重放复用结果、不再次调用。执行中崩溃、连接失败或结果不确定时进入待核实状态，禁止自动重试。虚拟 Bash 的内存文件无法跨进程恢复，若已执行 Bash 且沙箱实例丢失，停止恢复并提示核实。用户须明确放弃才开始新任务。不能保证任意第三方服务实现 exactly-once。
 
 AGENT_CONTEXT_CHARS 默认为 64000（近似消息 JSON 字符数，4096–1000000），通过 AI SDK 官方 splitMessages / validateModelMessages 进行上下文裁剪，不拆分当前工具和审批链，保留原始 SQLite 历史。当前轮次超过预算时暂停并提示调整。此预算并非真实 provider token 数。
+
+## 持久任务（Phase 3b）
+
+先运行 `pnpm serve`（默认 http://127.0.0.1:3210），再另开终端：
+
+```bash
+pnpm task start "分析需求并记录结论"
+pnpm task list
+pnpm task status <任务ID>
+pnpm task approve <任务ID> <审批key> yes
+pnpm task pause <任务ID>
+pnpm task resume <任务ID>
+pnpm task cancel <任务ID>
+pnpm task retry <任务ID>
+```
+
+任务由官方结构化输出生成 1–5 步计划，并通过官方 WorkflowAgent 顺序执行。暂停请求在下一计划步骤边界检查，不强制中断正在执行的工具；人工批准自动等待官方持久 hook。任务状态保留在本地 SQLite 和官方 Local World 的 world.db 中；相同目录只能运行一个 worker。重启服务即可继续已挂起的任务，不能修改模型配置或工作流版本后假设旧任务兼容。显式重试只允许没有已提交产物的失败任务，创建新任务；计划模型步骤有一次有界重试。启动请求响应不确定时保留待绑定任务，不自动重发。
+
+持久任务初期仅提供求和、需审批的 SQLite 产物记录。与普通聊天不同，不开放无法可靠恢复的 MCP/虚拟 Bash/宿主 Shell；记录产物和幂等键同一事务提交。禁止自动重试未知外部副作用。审批先在应用数据库持久化，再投递官方 hook，直到 workflow 确认消费。实测批准提交但尚未投递、以及投递后立即 SIGKILL（响应丢失）分别重启恢复，产物只记录一次。暂停/恢复及取消也由真实本地 worker 验证。Local World 只用于单机本地工作台，不是多节点生产调度器。

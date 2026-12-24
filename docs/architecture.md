@@ -57,3 +57,7 @@ Phase 2 不把虚拟解释器描述为 OS 级隔离，也没有承诺跨进程�
 应用 SQLite 仅保存自身负责的可信会话、当前对话检查点、审批决定以及外部工具执行账本，不重复实现官方 ToolLoopAgent。会话开始与认领、审批决定、追加一次官方 approval response、完成会话均使用事务；进程失效后的恢复不会重新询问已记账批准。敏感工具包装只在实际 execute 边界登记 call ID / 输入指纹，成功结果可复用，未知状态阻止后续执行并暂停核实。使用官方 fingerprintTools 与配置指纹隔离会话，避免恢复到其他 MCP 配置或工具定义。工具指纹不能证明远端行为未改变，仍须信任用户配置。
 
 官方 splitMessages 与 validateModelMessages 在 prepareStep 中控制近似上下文预算，完整保留当前轮次、不改变 SQLite 历史。实测批准落盘后重开 SQLite、完成工具但模型失败后的恢复只产生一次外部模拟副作用；独立进程在效果发生与结果记账之间退出，被标为 reconcile 并禁止重放；同会话 owner 并发保护，虚拟沙箱丢失不能恢复。下一子阶段将同一应用审批账本与官方 Workflow Local World 的 hook 投递边界联通，并通过真实进程中断测试。
+
+## Phase 3b 实施
+
+`workflows/task.ts` 是正式长任务的官方 Workflow 定义，计划采用 generateText / Output.object / Zod，执行采用 WorkflowAgent 而非重新实现模型循环。应用 SQLite 存计划、进度、工具审批与可查询任务产物，官方 World 负责 durable step、hook、run 与取消。Loopback Hono worker 通过单一 PID owner 防止重复启动 World；命令行 `pnpm task` 只调用本地任务 API。批准先写 app DB 后投递官方 hook；若投递响应丢失，重复投递并等待 workflow 对持久决定的消费确认，不将 hook 不存在视作成功。实际两次 SIGKILL 故障测试覆盖该窗口；SQLite 产物与幂等键同一事务，冲突拒绝。任务暂停在计划边界，取消使用官方 getRun.cancel，失败重试显式开启新任务且不得有已提交产物。持久任务仅接入可验证的安全工具与本地事务性产物，不能把普通聊天的进程内 MCP/虚拟沙箱假称跨进程恢复。官方 Local World 仅单机使用。
