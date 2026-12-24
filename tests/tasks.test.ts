@@ -18,11 +18,15 @@ async function wait<T>(read:()=>Promise<T>,test:(v:T)=>boolean,ms=25000){
 it('正式任务：结构化计划、真实 WorkflowAgent、两次 SIGKILL 恢复审批，SQLite 产物不重复',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'aw-task-'))
   const net=netServer().listen(0,'127.0.0.1');await once(net,'listening');const port=(net.address() as AddressInfo).port;await new Promise<void>(r=>net.close(()=>r()))
+  let rejectPlan=true
   const provider=createServer(async(req,res)=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk)
     const body=JSON.parse(Buffer.concat(chunks).toString())
     const msg=body.messages??[],hasTool=msg.some((m:{role:string})=>m.role==='tool')
     const planning=!body.tools?.length
+    if(planning&&rejectPlan&&JSON.stringify(msg).includes('重试验证')){
+      res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'mock plan failure',type:'invalid_request_error'}}));return
+    }
     if(planning&&JSON.stringify(msg).includes('暂停验证'))await delay(800)
     const toolCall={id:'call-record',type:'function',function:{name:'record_result',arguments:JSON.stringify({text:'durable-note'})}}
     const message=planning?{role:'assistant',content:JSON.stringify({steps:['记录任务产物']})}:hasTool?{role:'assistant',content:'done'}:{role:'assistant',content:null,tool_calls:[toolCall]}
@@ -77,6 +81,21 @@ it('正式任务：结构化计划、真实 WorkflowAgent、两次 SIGKILL 恢�
     await req(path+'/cancel',{})
     const cancelled=await wait(()=>req(path),t=>['cancelled','canceled'].includes(t.status))
     expect(cancelled.artifacts).toEqual([])
+    // 真实产品 retry：失败任务保留原记录，只有无已提交产物时显式启动新执行。
+    const failed=await req('/api/tasks',{goal:'重试验证'})
+    await wait(()=>req('/api/tasks/'+failed.id),t=>t.status==='failed',35000)
+    rejectPlan=false
+    const retried=await req('/api/tasks/'+failed.id+'/retry',{})
+    expect(retried.id).not.toBe(failed.id)
+    const retriedPath='/api/tasks/'+retried.id
+    const retryApproval=await wait(()=>req(retriedPath),t=>t.approvals.some(a=>a.tool==='record_result'))
+    await req(retriedPath+'/approval',{key:retryApproval.approvals[0].key,allow:true})
+    expect((await wait(()=>req(retriedPath),t=>t.status==='completed')).artifacts).toEqual(['durable-note'])
+    // 实际 CLI 入口访问同一个本地 worker，而非另建 World。
+    const cli=spawn(process.execPath,['src/cli/tasks.ts','status',retried.id],{env,stdio:['ignore','pipe','pipe']})
+    let stdout='';cli.stdout?.on('data',chunk=>stdout+=String(chunk))
+    expect((await once(cli,'exit'))[0]).toBe(0)
+    expect(JSON.parse(stdout).status).toBe('completed')
   }catch(e){console.error(logs);throw e}
   finally{await kill();provider.closeAllConnections();await new Promise<void>(r=>provider.close(()=>r()));await rm(dir,{force:true,recursive:true})}
 },120000)

@@ -17,7 +17,8 @@
     "serve": "pnpm build:web && workflow build --workflow-manifest audit-workflow-manifest.json && node --env-file-if-exists=.env src/server/index.ts",
     "task": "node --env-file-if-exists=.env src/cli/tasks.ts",
     "build:web": "tailwindcss -i web/style.css -o web/dist/style.css --minify && esbuild web/app.ts --bundle --format=esm --platform=browser --minify --outfile=web/dist/app.js",
-    "web": "pnpm serve"
+    "web": "pnpm serve",
+    "eval": "vitest run tests/agent.eval.test.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.128",
@@ -47,5 +48,5 @@
     "typescript": "6.0.3",
     "vitest": "4.1.12"
   },
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

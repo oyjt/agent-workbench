@@ -1,0 +1,50 @@
+name: Release v0.5.0
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - docs/releases/v0.5.0.md
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.head_commit.message == 'release: v0.5.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: test "$(node -p "require('./package.json').version")" = "0.5.0"
+  publish:
+    needs: verify
+    if: github.event.head_commit.message == 'release: v0.5.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=v0.5.0
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite."
+            exit 1
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Agent Workbench $tag" --notes-file docs/releases/v0.5.0.md
+          gh release view "$tag" --json url,tagName,isDraft,targetCommitish

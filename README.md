@@ -2,7 +2,7 @@
 
 基于 Vercel AI SDK 7 的本地优先通用 Agent 工作台（全量重建）。
 
-当前 Phase 4：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
+当前 v0.5.0：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、虚拟 Sandbox 与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
 
 ## 快速开始
 
@@ -28,7 +28,7 @@ CLI 内置 `sum` 与 `current_time`；模型调用 SDK 负责工具执行/终止
 pnpm check
 ```
 
-类型检查、Lint、单元与集成测试、官方 Workflow PoC 编译及构建。测试使用本地 Mock 服务、临时文件及 SQLite，不需要真实密钥、不消耗模型额度。
+类型检查、Lint、单元与集成测试、Agent Eval、官方 Workflow 编译及 Web 构建。测试使用本地 Mock 服务、临时文件及 SQLite，不需要真实密钥、不消耗模型额度。
 
 - [SDK 能力审计](docs/sdk-capability-audit.md)
 - [重建架构与实施路线](docs/architecture.md)
@@ -88,3 +88,11 @@ pnpm web       # 等同 pnpm serve
 无需 React、Vite 或 UI 组件库。Hono 提供原生 HTML、编译后的 Tailwind CSS 与由 esbuild 打包的原生 TypeScript；使用 AI SDK 官方 UI transport / SSE / 消息解析。左侧切换或创建会话，中间流式对话、工具详情及审批，持久任务页面查看计划/进度/产物并进行审批和暂停、恢复、取消。浏览器刷新读取 SQLite 权威历史；CLI 和 Web 使用相同会话 ID 和配置时共用历史。Web 默认只监听环回；不应暴露到公网或共享代理，尚未实现远程认证。客户端断开不会自动重放工具；使用恢复/放弃操作处理未完成请求。每次服务最多保留 32 个独立执行环境，重启服务会清除虚拟 Bash 内存状态，但不删除持久会话。模型与 MCP 凭据只从服务端读取。
 
 真实 Hono HTTP 集成测试覆盖官方流解析、批准/拒绝及恢复、CLI 共享持久历史、跨源拒绝和拒绝伪造客户端历史。桌面 1440×900 与移动 390×844 的 Chromium 实测通过对话审批、刷新历史、任务进度及响应式无横向溢出。
+
+## 开发与发布
+
+- `pnpm eval`：确定性 Agent 回归（工具结果、预算终止、审批/拒绝），不消耗模型额度。
+- [开发与安全边界](docs/development.md)
+- [v0.5.0 发布说明](docs/releases/v0.5.0.md)
+
+本版本是单机个人工作台的可运行 MVP，未开放公网远程认证、真实宿主命令 OS 隔离、多节点调度，也未声称对任意第三方服务实现 exactly-once。
