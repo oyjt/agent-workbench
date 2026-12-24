@@ -1,12 +1,14 @@
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createModel, readConfig } from '../providers/index.ts'
-import { createTools } from '../harness/tools.ts'
+import { createHarness } from '../harness/index.ts'
 import { AgentRuntime } from '../runtime/index.ts'
 
 try {
   const config = readConfig()
-  const runtime = new AgentRuntime(createModel(config), createTools())
+  const model = createModel(config)
+  const harness = await createHarness()
+  const runtime = new AgentRuntime(model, harness.tools)
   const rl = createInterface({ input: stdin, output: stdout })
   console.log(`Agent Workbench · ${config.provider}/${config.model}\n输入 /exit 结束会话`)
   let controller: AbortController | undefined
@@ -33,6 +35,7 @@ try {
     }
   } finally {
     rl.close()
+    await harness.close()
   }
 } catch {
   console.error('启动失败，请检查 .env 配置（参考 .env.example）')

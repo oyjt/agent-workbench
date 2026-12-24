@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "demo": {
+      "command": "node",
+      "args": ["tests/fixtures/mcp-server.ts"]
+    }
+  }
+}

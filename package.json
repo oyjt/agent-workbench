@@ -1,6 +1,6 @@
 {
   "name": "agent-workbench",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -22,7 +22,9 @@
     "@ai-sdk/openai": "^3.0.150",
     "@ai-sdk/openai-compatible": "^2.0.96",
     "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "ai": "^6.0.352",
+    "ajv": "^8.20.0",
     "hono": "^5.0.5",
     "zod": "^4.6.7"
   },

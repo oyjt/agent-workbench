@@ -1,4 +1,4 @@
-import { tool, type ToolSet } from 'ai'
+import { tool, type ToolSet, type Tool } from 'ai'
 import { z } from 'zod'
 
 export type Permission = 'allow' | 'ask' | 'deny'
@@ -16,7 +16,8 @@ export type Approve = (request: ApprovalRequest, signal: AbortSignal) => Promise
 
 interface RegisteredTool {
   description: string
-  schema: z.ZodType
+  inputSchema: Tool["inputSchema"]
+  parse: (input: unknown) => { success: true; data: unknown } | { success: false }
   permission: Permission
   execute: (input: unknown, signal: AbortSignal) => Promise<unknown>
 }
@@ -33,7 +34,12 @@ export class ToolRegistry {
     execute: (input: T, signal: AbortSignal) => unknown | Promise<unknown>
   }) {
     if (!/^[a-z][a-z0-9_]{0,63}$/.test(name) || this.#tools.has(name)) throw new Error('工具名称无效或重复')
-    this.#tools.set(name, { ...definition, execute: async (input, signal) => definition.execute(definition.schema.parse(input), signal) })
+    this.#tools.set(name, { ...definition, inputSchema: definition.schema, parse: input => definition.schema.safeParse(input), execute: async (input, signal) => definition.execute(definition.schema.parse(input), signal) })
+  }
+
+  registerExternal(name: string, definition: Omit<RegisteredTool, 'permission'>) {
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(name) || this.#tools.has(name)) throw new Error('工具名称无效或重复')
+    this.#tools.set(name, { ...definition, permission: 'ask' })
   }
 
   // 配置只能收紧工具的固有安全要求，无法绕过强制审批。
@@ -46,14 +52,14 @@ export class ToolRegistry {
   definitions(): ToolSet {
     return Object.fromEntries([...this.#tools.entries()]
       .filter(([name]) => this.permission(name) !== 'deny')
-      .map(([name, value]) => [name, tool({ description: value.description, inputSchema: value.schema })]))
+      .map(([name, value]) => [name, tool({ description: value.description, inputSchema: value.inputSchema })]))
   }
 
   async execute(request: ApprovalRequest, approve: Approve | undefined, signal: AbortSignal): Promise<{ ok: boolean; text: string }> {
     const definition = this.#tools.get(request.tool)
     const permission = this.permission(request.tool)
     if (!definition || permission === 'deny') return { ok: false, text: '工具不存在或已禁止' }
-    const parsed = definition.schema.safeParse(request.input)
+    const parsed = definition.parse(request.input)
     if (!parsed.success) return { ok: false, text: '工具参数不合法' }
     signal.throwIfAborted()
     try {
