@@ -71,6 +71,8 @@ export class AppStore{
       );
     `)
     this.transaction(()=>{
+      const sessionColumns=this.db.prepare('PRAGMA table_info(sessions)').all().map(row=>row.name)
+      if(!sessionColumns.includes('profile'))this.db.exec('ALTER TABLE sessions ADD COLUMN profile TEXT')
       const runColumns=this.db.prepare('PRAGMA table_info(chat_runs)').all().map(row=>row.name)
       if(!runColumns.includes('created'))this.db.exec('ALTER TABLE chat_runs ADD COLUMN created INTEGER')
       if(!runColumns.includes('updated'))this.db.exec('ALTER TABLE chat_runs ADD COLUMN updated INTEGER')
@@ -84,15 +86,16 @@ export class AppStore{
     this.db.exec('BEGIN IMMEDIATE')
     try{const result=fn();this.db.exec('COMMIT');return result}catch(e){this.db.exec('ROLLBACK');throw e}
   }
-  ensureSession(id:string,scope:string){
+  ensureSession(id:string,scope:string,profile?:string){
     sessionIdSchema.parse(id)
     this.transaction(()=>{
-      this.db.prepare('INSERT OR IGNORE INTO sessions(id,scope,updated) VALUES (?,?,?)').run(id,scope,Date.now())
-      if(this.db.prepare('SELECT scope FROM sessions WHERE id=?').get(id)?.scope!==scope)throw Error('会话配置已变化，请选择其他会话 ID')
+      this.db.prepare('INSERT OR IGNORE INTO sessions(id,scope,updated,profile) VALUES (?,?,?,?)').run(id,scope,Date.now(),profile??null)
+      const stored=this.db.prepare('SELECT scope,profile FROM sessions WHERE id=?').get(id)
+      if(stored?.scope!==scope||stored.profile!==null&&stored.profile!==(profile??null))throw Error('会话配置已变化，请选择其他会话 ID')
     })
   }
   listSessions(scope:string){return this.db.prepare('SELECT id,updated FROM sessions WHERE scope=? ORDER BY updated DESC LIMIT 200').all(scope).map(row=>({id:String(row.id),updated:Number(row.updated)}))}
-  listSessionOverview(scope:string){return this.db.prepare('SELECT id,scope,updated FROM sessions ORDER BY updated DESC LIMIT 200').all().map(row=>({id:String(row.id),updated:Number(row.updated),compatible:row.scope===scope}))}
+  listSessionOverview(scope:string){return this.db.prepare('SELECT id,scope,updated,profile FROM sessions ORDER BY updated DESC LIMIT 200').all().map(row=>({id:String(row.id),updated:Number(row.updated),compatible:row.scope===scope,profile:row.profile?String(row.profile):undefined}))}
   history(id:string){return decodeMessages(this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(id)?.messages??'[]')}
   activeRow(session:string){return this.db.prepare("SELECT * FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')").get(session)}
   contextHash(session:string){const row=this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session);return row?String(row.hash):undefined}

@@ -40,3 +40,10 @@ SQLite 使用增量表 run_events / run_plans 与旧 chat_runs/approvals/effects
 ## Phase 3：真实工作区
 
 虚拟快照、just-bash 和求和演示工具移除。默认 off；用户显式设置真实根目录和 read-only/edit，安全文件工具不跟随链接，不读取硬链接、二进制、超限及已识别敏感文本；真实修改要求预期 SHA256、原文唯一匹配及人工审批。Git 仅状态和指定文件 diff，无 commit/push 自动化。固定 argv 命令不接收模型参数，且必须用户显式信任和批准，终止受限进程组；不宣称 OS 级隔离。旧作用域不兼容时 session 只读，原始历史和未完成记录保留，不隐式重放。真实临时 Git 项目测试覆盖读取、修改、运行 node:test 和 diff，并以真实网络 mock 和 Chromium 验证前后端审批。
+
+
+## Phase 4：配置、模型与项目规则
+
+多 Provider 使用明确的 models.json 目录、服务端环境变量凭据引用、会话固定 profile 与 scope；不将凭据写入前端、数据库或会话。Web/CLI 选择新会话模型，已有会话可读但不会改模型/权限；配置缺失的 Profile 显示不可用。官方 Google 4.0.149 与当前 AI SDK 7.1.20 的 provider-utils 5.0.99 一致，直接使用官方 Google 和 OpenAI Responses 适配器，以本地 HTTP 验证真实协议，不消耗额度。
+
+用户显式全局准则与工作区 AGENTS.md 作为低信任项目上下文动态增量，根规则每轮重新读取，局部规则由 read_project_rules 按真实文件目录发现。规则文本不能授予权限，Plan/Research 仍不暴露写入或命令。当前不自动请求模型候选、付费测试或跨 provider 重试未知效果。

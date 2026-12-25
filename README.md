@@ -18,8 +18,10 @@ pnpm chat --prompt "分析当前需求"
 pnpm chat --help
 ```
 
-`AGENT_PROVIDER` 可选 `openai`（Chat Completions）、`anthropic`（Messages）或 `compatible`（OpenAI 兼容 API）。
+`AGENT_PROVIDER` 可选 `openai`（Chat Completions）、`openai-responses`、`anthropic`（Messages）、`google` 或 `compatible`（OpenAI 兼容 API）。
 `AGENT_MODEL` 必须填写模型 ID；`AGENT_API_KEY` 可为空（例如本地兼容服务，官方 Provider 也可使用对应 SDK 默认环境变量）；兼容接口需 `AGENT_BASE_URL`，其他 Provider 可留空或自定义地址。`.env` 自动加载，已导出的环境变量优先。
+
+若需要多模型，使用 `AGENT_PROFILES_FILE=./models.example.json`，指定实际模型 ID 和密钥环境变量名。CLI `pnpm chat --profile local`、`/models`；Web 可选择新会话的模型，已有会话配置不可静默变更。模型目录只返回公开 ID/名称/能力，不传凭据。
 
 CLI 内置 `current_time`、动态计划和按配置启用的真实工作区工具；模型调用 SDK 负责工具执行/终止，每轮最多 8 个模型步骤，工具顺序执行，默认 180 秒预算，不自动重试模型请求。交互支持 `/new` 创建独立会话、`/exit` 退出、Ctrl+C 取消。会话与批准记录已写入 SQLite；外部 MCP、文件写入与固定命令必须确认。
 

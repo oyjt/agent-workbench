@@ -14,7 +14,7 @@ import { createAgent } from './index.ts'
 
 type Opened=Awaited<ReturnType<typeof openEnvironment>>
 export type Environment=Omit<Opened,'harness'|'workspace'>&{harness?:Opened['harness'];workspace?:Opened['workspace']}
-export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),await env.harness.extensions.collectContext(session)):undefined}
+export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),[...await env.harness.extensions.collectContext(session),...await env.harness.projectContext()]):undefined}
 export type ChatResult={status:'completed'|'awaiting'|'paused'|'reconcile';message?:string}
 export function contextArchiveTool(store:AppStore,session:string){
  return tool({description:'只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',inputSchema:z.object({id:z.string().regex(/^[a-f0-9]{64}$/),offset:z.int().min(0).max(1_000_000).default(0)}).strict(),execute:({id,offset})=>store.readContextArchive(session,id,offset)})

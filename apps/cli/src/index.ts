@@ -4,7 +4,7 @@ import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { TextStreamPart, ToolSet } from 'ai'
-import { loadConfig } from '@agent-workbench/core/config/index'
+import {resolveProfile,profileEnvironment,publicProfile,loadProfiles} from '@agent-workbench/core/config/index'
 import { createModel } from '@agent-workbench/core/providers/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat,contextForTurn } from '@agent-workbench/core/agent/chat'
@@ -12,7 +12,7 @@ import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
-const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /plan 计划 · /runs 运行 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
+const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
 type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
@@ -21,16 +21,16 @@ function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='tool-error'||part.type==='tool-output-denied')stdout.write('[工具未成功]\n')
 }
 async function main(){
-  const {values}=parseArgs({options:{prompt:{type:'string'},session:{type:'string'},resume:{type:'boolean'},history:{type:'boolean'},help:{type:'boolean',short:'h'}}})
+  const {values}=parseArgs({options:{prompt:{type:'string'},session:{type:'string'},profile:{type:'string'},resume:{type:'boolean'},history:{type:'boolean'},help:{type:'boolean',short:'h'}}})
   if(values.help){console.log(help);return}
   if(values.history){const store=openStore();try{for(const message of store.history(values.session||process.env.AGENT_SESSION||'default')){if(message.role==='user'||message.role==='assistant'){const text=typeof message.content==='string'?message.content:message.content.filter(p=>p.type==='text').map(p=>p.text).join('');if(text)console.log(message.role+'：'+text.replaceAll('\x1b',''))}}}finally{store.close()}return}
   if(values.prompt!==undefined&&values.resume)throw Error('参数冲突')
-  const config=loadConfig(),model=createModel(config),budget=contextBudget(process.env.AGENT_CONTEXT_CHARS)
-  let environment=await openEnvironment()
+  const profile=resolveProfile(process.env,values.profile),runtimeEnv=profileEnvironment(process.env,profile),config=profile.config,model=createModel(config),budget=contextBudget(runtimeEnv.AGENT_CONTEXT_CHARS)
+  let environment=await openEnvironment(runtimeEnv)
   const store=openStore()
   let session=values.session||process.env.AGENT_SESSION||'default'
-  let scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
-  store.ensureSession(session,scope)
+  let scope=await sessionScope(config,environment.tools,runtimeEnv,environment.harness?.scope)
+  store.ensureSession(session,scope,profile.explicit?profile.id:undefined)
   let active:AbortController|undefined
   async function drive(input:string|undefined,ask?:Decision){
     if(input!==undefined&&(!input.trim()||input.length>32_000)){console.error('请输入 1–32000 字符的消息');return false}
@@ -89,6 +89,7 @@ async function main(){
             const text=typeof message.content==='string'?message.content:message.content.filter(p=>p.type==='text').map(p=>p.text).join('')
             if(text)console.log((message.role==='user'?'你：':'助手：')+text.replaceAll('\x1b',''))
           }
+        }else if(input==='/models'){console.log(JSON.stringify(loadProfiles(process.env).profiles.map(publicProfile),null,2))
         }else if(input==='/plan'){console.log(JSON.stringify(store.listRuns(session)[0]?.plan??[],null,2))
         }else if(input==='/runs'){console.log(JSON.stringify(store.listRuns(session),null,2))
         }else if(input==='/legacy'){console.log(JSON.stringify(store.legacyTasks(),null,2))
@@ -98,8 +99,8 @@ async function main(){
           try{store.abandon(session);console.log('已放弃。已执行的外部操作不会撤销。')}catch{console.log('任务正在运行，不能放弃。')}
         }else if(input==='/new'){
           if(store.state(session).status!=='idle'){console.log('请先恢复或放弃未完成任务。');continue}
-          await environment.close();environment=await openEnvironment();scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
-          session=randomUUID();store.ensureSession(session,scope);console.log('新会话：'+session)
+          await environment.close();environment=await openEnvironment(runtimeEnv);scope=await sessionScope(config,environment.tools,runtimeEnv,environment.harness?.scope)
+          session=randomUUID();store.ensureSession(session,scope,profile.explicit?profile.id:undefined);console.log('新会话：'+session)
         }else if(input==='/resume')await drive(undefined,ask)
         else if(input.startsWith('/')&&environment.harness?.extensions.commands.has(input.split(/\s+/)[0].slice(1))){const [command,...args]=input.split(/\s+/);try{console.log(await environment.harness.extensions.commands.get(command.slice(1))!(args.join(' '),{session}))}catch{console.log('扩展命令执行失败')}}
         else if(input)await drive(input,ask)

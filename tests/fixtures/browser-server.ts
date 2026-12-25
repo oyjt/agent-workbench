@@ -6,8 +6,13 @@ import {startWebModel,fixtureText} from './web-model.ts'
 const dir=await mkdtemp(join(tmpdir(),'aw-browser-'))
 await writeFile(join(dir,'sample.txt'),fixtureText)
 const provider=await startWebModel()
+const profiles=join(dir,'models.json')
+await writeFile(profiles,JSON.stringify({default:'browser',profiles:[
+ {id:'browser',provider:'compatible',model:'browser-mock',baseURL:provider.url,apiKeyEnv:'DUMMY_BROWSER_KEY'},
+ {id:'secondary',provider:'compatible',model:'browser-secondary',baseURL:provider.url,apiKeyEnv:'DUMMY_BROWSER_KEY'}
+]}))
 const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,
- AGENT_PORT:process.env.AW_E2E_PORT??'3218',AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'browser-mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'MOCK_KEY_ONLY',
+ AGENT_PROFILES_FILE:profiles,DUMMY_BROWSER_KEY:'MOCK_KEY_ONLY',AGENT_PROFILE:'',AGENT_PORT:process.env.AW_E2E_PORT??'3218',AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'browser-mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'MOCK_KEY_ONLY',
  AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',
  AGENT_EXTENSIONS:'',AGENT_TRUST_LOCAL_EXTENSIONS:'',AGENT_PRESET:'general',AGENT_CONTEXT_WINDOW:'128000',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')
 },stdio:'inherit'})

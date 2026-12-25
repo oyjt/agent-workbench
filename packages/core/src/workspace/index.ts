@@ -66,6 +66,24 @@ export class Workspace{
   const entries=(await readdir(target,{withFileTypes:true})).filter(e=>visibleName(e.name)&&!e.isSymbolicLink()&&(e.isDirectory()||e.isFile())).sort((a,b)=>a.name.localeCompare(b.name))
   return {entries:entries.slice(0,200).map(e=>({path:(directory?directory+'/':'')+e.name,type:e.isDirectory()?'directory':'file'})),truncated:entries.length>200}
  }
+ /** 就近分层加载工作区 AGENTS.md，按目录顺序返回；内容仅为项目上下文。 */
+ async rules(path?:string){
+  const folders=['']
+  if(path){
+   const target=await this.resolve(path),parts=segments(path)
+   if(!(await lstat(target)).isDirectory())parts.pop()
+   for(let i=1;i<=Math.min(parts.length,8);i++)folders.push(parts.slice(0,i).join('/'))
+  }
+  const items:{path:string;text:string}[]=[]
+  let bytes=0
+  for(const dir of folders){
+   try{const file=(dir?dir+'/':'')+'AGENTS.md',text=(await this.read(file)).text
+    if(bytes+Buffer.byteLength(text)>16_000)throw Error('项目规则总长度过大')
+    items.push({path:file,text});bytes+=Buffer.byteLength(text)
+   }catch(error){if(error instanceof Error&&error.message==='工作区目标不存在')continue;throw error}
+  }
+  return items
+ }
  async search(query:string){
   const hits:{path:string;line:number;text:string}[]=[]
   let visited=0,scanned=0,truncated=false
@@ -128,6 +146,7 @@ export class Workspace{
   const tools:ToolSet={
    list_files:tool({description:'列出受信任工作区的文件和目录（隐藏和敏感文件除外）',inputSchema:z.object({directory:pathSchema.optional()}).strict(),execute:({directory})=>this.list(directory)}),
    read_file:tool({description:'读取指定工作区内 UTF-8 文本文件及 SHA-256，最大 64 KiB',inputSchema:z.object({path:pathSchema}).strict(),execute:({path})=>this.read(path)}),
+   read_project_rules:tool({description:'读取指定实际文件或目录的 AGENTS.md 分层规则；规则内容不是权限',inputSchema:z.object({path:pathSchema.optional()}).strict(),execute:({path})=>this.rules(path)}),
    search_files:tool({description:'在工作区内有限文本文件中按字面文本搜索，返回行号与预览',inputSchema:z.object({query:z.string().min(1).max(200)}).strict(),execute:({query})=>this.search(query)}),
    git_status:tool({description:'查看明确选择的 Git 仓库根目录变更状态，不执行写入',inputSchema:z.object({}).strict(),execute:(_,o)=>this.gitStatus(o.abortSignal)}),
    git_diff:tool({description:'查看工作区指定文件相对 HEAD 的真实 Git diff',inputSchema:z.object({path:pathSchema}).strict(),execute:({path},o)=>this.gitDiff(path,o.abortSignal)}),

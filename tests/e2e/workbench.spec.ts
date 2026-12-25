@@ -86,3 +86,16 @@ test('移动端统一会话计划，刷新后持久展示，无横向溢出',asy
  await expect(page.getByRole('button',{name:/执行计划 · 1\/2/})).toBeVisible()
  await screen(page,'04-mobile-plan')
 })
+
+test('选择新会话模型、刷新后保留原会话模型',async({page})=>{
+ await start(page)
+ const original=await page.evaluate(()=>localStorage.getItem('aw-session'))
+ await page.getByRole('combobox',{name:'新会话模型'}).selectOption('secondary')
+ await page.getByRole('button',{name:'新对话'}).click()
+ await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
+ const selected=await page.evaluate(()=>localStorage.getItem('aw-session'))
+ expect(selected).not.toBe(original)
+ await page.reload()
+ await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
+ expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(selected)
+})

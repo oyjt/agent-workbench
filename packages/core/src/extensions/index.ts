@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto'
 import type {ContextSection,PromptSection} from '../agent/prompt.ts'
 import {parseCustomTheme,type Theme} from '@agent-workbench/protocol/theme'
 const identifier=z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
-const reserved=new Set(['sum','current_time','load_skill','bash','read_context','search_tools','update_plan','list_files','read_file','search_files','git_status','git_diff','replace_text','create_file','project_command','plan','runs','legacy','exit','new','history','resume','abandon','compact','usage'])
+const reserved=new Set(['sum','current_time','load_skill','bash','read_context','search_tools','update_plan','list_files','read_file','search_files','git_status','git_diff','read_project_rules','replace_text','create_file','project_command','plan','runs','legacy','exit','new','history','resume','abandon','compact','usage'])
 export type Lifecycle='run:start'|'run:step'|'run:end'|'close'
 export type ExtensionEvent={session?:string;run?:string;status?:string;attempt?:number}
 export type Hook=(event:ExtensionEvent)=>void|Promise<void>
