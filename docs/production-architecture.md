@@ -47,3 +47,9 @@ SQLite 使用增量表 run_events / run_plans 与旧 chat_runs/approvals/effects
 多 Provider 使用明确的 models.json 目录、服务端环境变量凭据引用、会话固定 profile 与 scope；不将凭据写入前端、数据库或会话。Web/CLI 选择新会话模型，已有会话可读但不会改模型/权限；配置缺失的 Profile 显示不可用。官方 Google 4.0.149 与当前 AI SDK 7.1.20 的 provider-utils 5.0.99 一致，直接使用官方 Google 和 OpenAI Responses 适配器，以本地 HTTP 验证真实协议，不消耗额度。
 
 用户显式全局准则与工作区 AGENTS.md 作为低信任项目上下文动态增量，根规则每轮重新读取，局部规则由 read_project_rules 按真实文件目录发现。规则文本不能授予权限，Plan/Research 仍不暴露写入或命令。当前不自动请求模型候选、付费测试或跨 provider 重试未知效果。
+
+## Phase 5：独立子 Agent 与后台任务
+
+delegate 调用沿用 ToolLoopAgent、相同模型和持久化 Run；人工批准前不调用模型，每轮最多累计两个并行只读子任务，各自最多四步与 60 秒。只继承明确任务及允许自动执行的只读工具，子会话与父历史分离、禁止递归和外部写操作。父运行持久化子会话关联；子任务失败或中断返回实际状态，不尝试自动继续未知操作。可通过 AGENT_SUBAGENTS=off 禁用。
+
+后台命令复用真实用户配置的固定 argv，start_job 默认强制审批；命令进程独立于父模型请求，任务状态与有限输出写入 SQLite，Web/CLI 可查看和取消。每会话最多两个，整个数据库最多四个运行任务。CLI 退出、服务关闭会终止所属进程；异常崩溃后 PID 不存在则标记 interrupted，绝不自动重启，也不声称宿主外部副作用已撤销或已确认停止。进程存活期间支持实时查询，不是分布式队列。

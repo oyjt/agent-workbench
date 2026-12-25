@@ -66,7 +66,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const state=readOnly?{status:'readonly' as const}:store.state(id),row=store.activeRow(id)
     const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
     const resumeTools=row&&!readOnly?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    const runs=store.listRuns(id),entry=profileFor(id);return {id,model:entry?publicProfile(entry.profile):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[]}
+    const runs=store.listRuns(id),entry=profileFor(id);return {id,model:entry?publicProfile(entry.profile):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[],jobs:store.jobs(id)}
   }
   app.get('/api/models',c=>c.json({defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile)}))
   app.get('/api/sessions',c=>c.json({sessions:store.listSessionOverview(profiles.get(defaultProfile!.id)!.scope).map(s=>{const entry=profileFor(s.id);return {...s,compatible:!!entry,title:detail(s.id,!entry).history.find(m=>m.role==='user')?.text.slice(0,70)}}),model:{provider:defaultProfile!.config.provider,id:defaultProfile!.config.model},defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile),harness:harnessInfo}))
@@ -77,6 +77,13 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
    const id=randomUUID();store.ensureSession(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined);return c.json(detail(id),201)
   })
   app.get('/api/sessions/:id',c=>{const id=idSchema.parse(c.req.param('id'));return c.json(detail(id,!profileFor(id)))})
+  app.get('/api/sessions/:id/jobs',c=>{const id=idSchema.parse(c.req.param('id'));profileFor(id);return c.json(store.jobs(id))})
+  app.post('/api/sessions/:id/jobs/:job/cancel',async c=>{
+   const id=check(c.req.param('id')),job=z.uuid().parse(c.req.param('job'));z.object({}).strict().parse(await c.req.json())
+   const env=await environments.get(id)
+   if(!env?.jobs)throw Error('当前进程没有后台任务')
+   await env.jobs.cancel(store,id,job);return c.json(detail(id))
+  })
   app.get('/api/legacy-tasks',c=>c.json(store.legacyTasks()))
   app.get('/api/sessions/:id/runs',c=>c.json(store.listRuns(check(c.req.param('id')))))
   app.get('/api/sessions/:id/runs/:run/events',c=>c.json(store.events(check(c.req.param('id')),idSchema.parse(c.req.param('run')),z.coerce.number().int().min(0).parse(c.req.query('after')??0))))

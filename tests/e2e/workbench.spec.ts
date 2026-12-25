@@ -99,3 +99,16 @@ test('选择新会话模型、刷新后保留原会话模型',async({page})=>{
  await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
  expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(selected)
 })
+
+test('真实后台命令审批、状态刷新及输出持久化',async({page})=>{
+ await start(page)
+ await page.getByRole('textbox',{name:'输入消息'}).fill('后台检查')
+ await page.getByRole('button',{name:'发送消息'}).click()
+ await expect(page.getByText('工具审批：start_job')).toBeVisible({timeout:15000})
+ await page.getByRole('button',{name:'批准',exact:true}).click()
+ await expect(page.getByText('check · succeeded',{exact:true})).toBeVisible({timeout:15000})
+ await page.getByText('check · succeeded',{exact:true}).click()
+ await expect(page.getByText(/browser-job-ok/)).toBeVisible()
+ await page.reload()
+ await expect(page.getByText('check · succeeded',{exact:true})).toBeVisible()
+})

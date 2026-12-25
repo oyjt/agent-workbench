@@ -10,17 +10,19 @@ import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError,compactContext,contextChars } from './context.ts'
 import { prepareContext,contextChange } from './context-snapshot.ts'
 import { metricConfig,normalizeUsage } from './metrics.ts'
+import {permission} from '../policy/index.ts'
+import {delegateTool} from './delegate.ts'
 import { createAgent } from './index.ts'
 
 type Opened=Awaited<ReturnType<typeof openEnvironment>>
-export type Environment=Omit<Opened,'harness'|'workspace'>&{harness?:Opened['harness'];workspace?:Opened['workspace']}
+export type Environment=Omit<Opened,'harness'|'workspace'|'jobs'>&{harness?:Opened['harness'];workspace?:Opened['workspace'];jobs?:Opened['jobs']}
 export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),[...await env.harness.extensions.collectContext(session),...await env.harness.projectContext()]):undefined}
 export type ChatResult={status:'completed'|'awaiting'|'paused'|'reconcile';message?:string}
 export function contextArchiveTool(store:AppStore,session:string){
  return tool({description:'只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',inputSchema:z.object({id:z.string().regex(/^[a-f0-9]{64}$/),offset:z.int().min(0).max(1_000_000).default(0)}).strict(),execute:({id,offset})=>store.readContextArchive(session,id,offset)})
 }
 // 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
-export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal):Promise<ChatResult>{
+export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal,options:{child?:boolean}={}):Promise<ChatResult>{
  if(run.status==='reconcile')return {status:'reconcile',message:'工具结果或虚拟状态不确定，请人工核实后放弃任务。'}
  if(run.status==='awaiting')return {status:'awaiting'}
  const abort=new AbortController()
@@ -32,13 +34,14 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   let lastInput=store.usage(run.session).session.last?.inputTokens??null
   const trigger=env.harness?.preset.contextStrategy==='conservative'?Math.min(.7,config.trigger):config.trigger
   const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*trigger
-  const guarded=guardedTools({...env.tools,read_context:contextArchiveTool(store,run.session),
+  const extra:ToolSet=options.child?{}:{...(permission('project_command',env.tools,env.policy)==='deny'?{}:env.jobs?.tools(store,run)??{}),...(env.harness&&env.harness.env.AGENT_SUBAGENTS!=='off'&&env.harness.preset.id!=='planning'?{delegate:delegateTool(store,run,model,env,budget)}:{})}
+  const guarded=guardedTools({...env.tools,...extra,read_context:contextArchiveTool(store,run.session),
     update_plan:tool({description:'更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',inputSchema:z.object({items:planSchema}).strict(),execute:({items})=>store.updatePlan(run.id,items)})},store,run.id,env.policy,abort)
   const discovery=discoveryTools(guarded,env.policy,env.harness?.env)
   const tools=discovery.tools
   const initial=cacheHistory(prepareContext(store,run,budget,overWindow()),model,env.harness?.env)
   let lastCompactAt=-3
-  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,
+  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,maxSteps:options.child?4:8,
    prepareStep:({messages,stepNumber})=>{
     const over=contextChars(messages)>budget
     const pressure=overWindow()&&lastCompactAt<stepNumber-2

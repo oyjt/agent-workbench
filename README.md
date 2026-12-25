@@ -116,3 +116,9 @@ pnpm web       # 等同 pnpm serve
 - [v0.5.0 发布说明](docs/releases/v0.5.0.md)
 
 本版本是单机个人工作台的可运行 MVP，未开放公网远程认证、真实宿主命令 OS 隔离、多节点调度，也未声称对任意第三方服务实现 exactly-once。
+
+### 子 Agent 与后台任务
+
+通用/Coding/Research Agent 可调用 `delegate`，经审批后将最多两个只读子任务交给同模型、独立 SQLite 会话执行；不会继承父会话历史或权限，不允许子任务写文件、执行外部命令或再次委派。设置 `AGENT_SUBAGENTS=off` 禁用。Web 可查看独立子会话，CLI 使用 `/runs`。
+
+已显式信任的固定项目命令可在审批后用 `start_job` 后台执行；`job_status` 查询状态，Web 面板或 CLI `/jobs` 查看，`/cancel-job ID` 停止。关闭应用会终止所管理的任务；异常退出后状态不确定，不盲目重试。后台执行不是 OS 隔离。

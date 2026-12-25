@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { modelMessageSchema, type ModelMessage, type ToolApprovalResponse } from 'ai'
 import { z } from 'zod'
-import {planSchema,type PlanItem,type RunSummary,type RunEvent} from '@agent-workbench/protocol/run'
+import {planSchema,type PlanItem,type RunSummary,type RunEvent,type JobSummary} from '@agent-workbench/protocol/run'
 
 const sessionIdSchema=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const messageSchema=z.array(modelMessageSchema)
@@ -65,6 +65,8 @@ export class AppStore{
       );
       CREATE INDEX IF NOT EXISTS run_events_run_id ON run_events(run,id);
       CREATE TABLE IF NOT EXISTS run_plans(run TEXT PRIMARY KEY REFERENCES chat_runs(id),items TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_children(parent TEXT NOT NULL REFERENCES chat_runs(id),session TEXT PRIMARY KEY REFERENCES sessions(id));
+      CREATE TABLE IF NOT EXISTS background_jobs(id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),run TEXT NOT NULL REFERENCES chat_runs(id),name TEXT NOT NULL,status TEXT NOT NULL,owner TEXT NOT NULL,pid INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,output TEXT);
       CREATE TABLE IF NOT EXISTS effects(
         run TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,output TEXT,
         PRIMARY KEY(run,call_id)
@@ -238,7 +240,50 @@ export class AppStore{
     return plan
   }
   listRuns(session:string):RunSummary[]{
-    return this.db.prepare('SELECT id,session,status,attempts,created,updated FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 100').all(session).map(r=>({id:String(r.id),session:String(r.session),status:String(r.status),attempts:Number(r.attempts),createdAt:r.created===null?null:Number(r.created),updatedAt:r.updated===null?null:Number(r.updated),plan:this.plan(String(r.id))}))
+    return this.db.prepare('SELECT id,session,status,attempts,created,updated FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 100').all(session).map(r=>({id:String(r.id),session:String(r.session),status:String(r.status),attempts:Number(r.attempts),createdAt:r.created===null?null:Number(r.created),updatedAt:r.updated===null?null:Number(r.updated),plan:this.plan(String(r.id)),children:this.children(String(r.id))}))
+  }
+  /** 子会话独立保存，只读观察；不允许重新启动未知子任务。 */
+  attachChild(parent:string,session:string){
+    this.transaction(()=>{this.own(parent)
+      if(Number(this.db.prepare('SELECT COUNT(*) AS n FROM run_children WHERE parent=?').get(parent)?.n)>=2)throw Error('每次任务最多委派两个子 Agent')
+      this.db.prepare('INSERT INTO run_children(parent,session) VALUES (?,?)').run(parent,session)
+      this.event(parent,'child.created',{session})
+    })
+  }
+  childCount(parent:string){return Number(this.db.prepare('SELECT COUNT(*) AS n FROM run_children WHERE parent=?').get(parent)?.n??0)}
+  children(parent:string){
+    return this.db.prepare('SELECT c.session,r.id,r.status,r.pid FROM run_children c LEFT JOIN chat_runs r ON r.session=c.session WHERE c.parent=? ORDER BY c.rowid').all(parent).map(r=>({session:String(r.session),id:r.id?String(r.id):'',status:r.status==='running'&&!alive(r.pid)?'interrupted':String(r.status??'interrupted')}))
+  }
+  createJob(run:ChatRun,name:string){
+    return this.transaction(()=>{this.own(run.id)
+      const rows=this.db.prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'").all(run.session)
+      if(rows.filter(r=>alive(r.pid)).length>=2)throw Error('每个会话最多两个后台任务')
+      if(this.db.prepare("SELECT pid FROM background_jobs WHERE status='running'").all().filter(r=>alive(r.pid)).length>=4)throw Error('工作台最多四个后台任务')
+      const id=randomUUID(),now=Date.now()
+      this.db.prepare("INSERT INTO background_jobs(id,session,run,name,status,owner,pid,created,updated) VALUES (?,?,?,?,'running',?,?,?,?)").run(id,run.session,run.id,name,this.owner,process.pid,now,now)
+      this.event(run.id,'job.started',{id,name});return id
+    })
+  }
+  finishJob(id:string,status:'succeeded'|'failed'|'interrupted',output:unknown){
+    this.transaction(()=>{
+      const row=this.db.prepare("SELECT run FROM background_jobs WHERE id=? AND owner=? AND status='running'").get(id,this.owner)
+      if(!row)return
+      this.db.prepare('UPDATE background_jobs SET status=?,output=?,updated=? WHERE id=?').run(status,JSON.stringify(output),Date.now(),id)
+      this.event(String(row.run),'job.'+status,{id})
+    })
+  }
+  jobs(session:string):JobSummary[]{
+    return this.transaction(()=>{
+      const rows=this.db.prepare('SELECT * FROM background_jobs WHERE session=? ORDER BY created DESC LIMIT 100').all(session)
+      return rows.map(row=>{
+        const interrupted=row.status==='running'&&!alive(row.pid)
+        if(interrupted){
+          this.db.prepare("UPDATE background_jobs SET status='interrupted',updated=? WHERE id=? AND status='running'").run(Date.now(),String(row.id))
+          this.event(String(row.run),'job.interrupted',{id:String(row.id)})
+        }
+        return {id:String(row.id),session:String(row.session),run:String(row.run),name:String(row.name),status:interrupted?'interrupted':String(row.status),createdAt:Number(row.created),updatedAt:interrupted?Date.now():Number(row.updated),...(row.output?{output:JSON.parse(String(row.output))}:{})}
+      })
+    })
   }
   events(session:string,run:string,after=0):RunEvent[]{
     if(!this.db.prepare('SELECT id FROM chat_runs WHERE id=? AND session=?').get(run,session))throw Error('运行不存在')

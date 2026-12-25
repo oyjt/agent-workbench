@@ -7,7 +7,7 @@ import {ThemeManager} from './components/theme-manager.tsx'
 import {UsagePanel} from './components/usage-panel.tsx'
 import {Task,TaskTrigger,TaskContent,TaskItem} from './components/ai-elements/task.tsx'
 import {CodeOutput} from './components/code-output.tsx'
-import type {RunSummary} from '@agent-workbench/protocol/run'
+import type {RunSummary,JobSummary} from '@agent-workbench/protocol/run'
 import {api,path,statusName,type Session,type Entry,type Listing,type Usage} from './lib/api.ts'
 
 function HistoryEntry({entry}:{entry:Entry}){
@@ -55,7 +55,7 @@ function App(){
  useEffect(()=>{
   if(!current)return
   const id=current.id
-  const timer=setInterval(()=>{if(busyRef.current){void api<RunSummary[]>(path(id)+'/runs').then(runs=>{if(currentRef.current?.id===id&&busyRef.current){const next={...currentRef.current,runs,plan:runs[0]?.plan??[]};currentRef.current=next;setCurrent(next)}}).catch(()=>{});if(usagePanel)void api<Usage>(path(id)+'/usage').then(v=>{if(currentRef.current?.id===id)setUsage(v)}).catch(()=>{})}else if(currentRef.current?.state.status==='running')void reload(id).catch(()=>{})},1800)
+  const timer=setInterval(()=>{if(busyRef.current){void api<RunSummary[]>(path(id)+'/runs').then(runs=>{if(currentRef.current?.id===id&&busyRef.current){const next={...currentRef.current,runs,plan:runs[0]?.plan??[]};currentRef.current=next;setCurrent(next)}}).catch(()=>{});if(usagePanel)void api<Usage>(path(id)+'/usage').then(v=>{if(currentRef.current?.id===id)setUsage(v)}).catch(()=>{})}else if(currentRef.current?.state.status==='running')void reload(id).catch(()=>{});if(currentRef.current?.jobs?.some(j=>j.status==='running'))void api<JobSummary[]>(path(id)+'/jobs').then(jobs=>{if(currentRef.current?.id===id){const next={...currentRef.current,jobs};currentRef.current=next;setCurrent(next)}}).catch(()=>{})},1800)
   return()=>clearInterval(timer)
  },[current?.id,reload,usagePanel])
  async function drive(mode:'send'|'resume',text='',sessionOverride?:Session){
@@ -87,6 +87,10 @@ function App(){
    const next=await api<Session>(path(s.id)+'/'+action,{});if(!busyRef.current)update(next)
   }catch(error){fail(error)}
  }
+ async function cancelJob(id:string){
+  const session=currentRef.current;if(!session||!confirm('停止该后台命令？已发生的副作用不会撤销。'))return
+  try{await api<Session>(path(session.id)+'/jobs/'+id+'/cancel',{});await reload(session.id)}catch(error){fail(error)}
+ }
  const disabled=busy||!current||current.state.status!=='idle'
  const submit=()=>{const text=prompt.trim();if(!text||disabled)return;setPrompt('');void drive('send',text).catch(fail)}
  return <div className="flex h-dvh overflow-hidden bg-background text-foreground">
@@ -104,6 +108,8 @@ function App(){
  <section id="chat-view" className="flex min-w-0 flex-1 flex-col">
  <div id="conversation" ref={conversation} role="log" aria-live="polite" className="min-h-0 flex-1 overflow-y-auto px-4 py-6">
  {!current?.history.length&&!busy&&!userText?<div id="welcome" className="mx-auto mt-[12vh] max-w-xl text-center"><div className="mx-auto mb-5 grid size-14 place-items-center rounded-2xl bg-primary text-primary-foreground"><BrainCircuit size={29}/></div><div className="text-[11px] font-semibold tracking-widest text-primary">YOUR LOCAL AGENT</div><h2 className="mt-2 text-3xl font-semibold tracking-tight md:text-4xl">今天想完成什么？</h2><p className="mt-3 text-sm leading-6 text-muted-foreground">与多模型 Agent 对话，按需调用工具，按实际进展跟踪任务计划。</p><div className="mt-7 grid gap-3 sm:grid-cols-2">{[['分析需求','整理目标、约束和验收标准','分析当前任务需求并给出可执行计划'],['制定学习计划','拆解目标和行动步骤','帮我制定一个学习 TypeScript 的计划']].map(([title,description,text])=><button key={title} className="rounded-2xl border bg-card p-4 text-left text-sm hover:border-primary" onClick={()=>{setPrompt(text);promptRef.current?.focus()}}><span className="block font-medium">{title}</span><span className="mt-1 block text-xs text-muted-foreground">{description}</span></button>)}</div></div>:null}
+ {current?.runs?.[0]?.children?.length?<div className="mx-auto mb-3 max-w-3xl rounded-xl border bg-card p-3"><h2 className="text-sm font-medium">子 Agent（只读）</h2>{current.runs[0].children.map(child=><button key={child.session} type="button" disabled={busy} onClick={()=>void select(child.session)} className="mt-1 block text-xs underline">{child.session.slice(0,8)} · {child.status}</button>)}</div>:null}
+ {current?.jobs?.length?<div className="mx-auto mb-3 max-w-3xl rounded-xl border bg-card p-3"><h2 className="text-sm font-medium">后台任务</h2>{current.jobs.slice(0,10).map(job=><details key={job.id} className="mt-2 text-xs"><summary>{job.name} · {job.status}</summary>{job.output!=null&&<pre className="max-h-48 overflow-auto whitespace-pre-wrap">{JSON.stringify(job.output,null,2)}</pre>}{job.status==='running'&&!current.readOnly&&<Button size="sm" variant="outline" onClick={()=>void cancelJob(job.id)}>停止命令</Button>}</details>)}</div>:null}
  {current?.plan?.length?<div className="mx-auto mb-4 max-w-3xl rounded-xl border bg-card p-3" aria-label="当前执行计划"><Task><TaskTrigger title="当前执行计划"><button type="button" className="text-sm font-medium">执行计划 · {current.plan.filter(i=>i.status==='succeeded').length}/{current.plan.length}</button></TaskTrigger><TaskContent>{current.plan.map(i=><TaskItem key={i.id}><span className="mr-2 text-xs text-muted-foreground">{i.status}</span>{i.title}</TaskItem>)}</TaskContent></Task></div>:null}
  <div id="messages" className="mx-auto max-w-3xl space-y-5">{current?.history.map((e,i)=><HistoryEntry entry={e} key={i}/>)}{userText&&<HistoryEntry entry={{role:'user',text:userText}}/>}{live&&liveEntries(live).map((e,i)=><HistoryEntry entry={e} key={'live-'+i}/>)}{busy&&!live&&<div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="size-2 animate-pulse rounded-full bg-primary"/>正在接收模型响应</div>}</div></div>
  <div className="shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div id="approval" className="mx-auto mb-2 max-w-3xl space-y-2">
