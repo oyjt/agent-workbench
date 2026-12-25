@@ -16,6 +16,7 @@ import {
 import { DropdownMenu } from 'radix-ui'
 import type { Listing, Session } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
+import { WorkbenchCenter } from '../workbench-center.tsx'
 import { groupSessions } from '../../lib/session-groups.ts'
 import {
   Dialog,
@@ -181,6 +182,7 @@ export function SessionSidebar(props: Props) {
             }}
           />
         </div>
+        <WorkbenchCenter current={current} busy={busy} onSelect={props.onSelect} />
         <label className="relative mb-3 block">
           <Search className="absolute top-2.5 left-2.5 text-muted-foreground" size={15} />
           <input

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { freshBrowserSession } from '../fixtures/browser-session.ts'
 import { builtInThemes } from '@agent-workbench/protocol/theme'
 import { mkdirSync } from 'node:fs'
 async function screen(page: Page, name: string) {
@@ -20,6 +21,7 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await start(page)
+  await freshBrowserSession(page)
   await askTool(page)
   const id = await page.evaluate(() => localStorage.getItem('aw-session'))
   await page.getByRole('button', { name: '主题设置' }).click()

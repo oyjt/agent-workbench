@@ -1,4 +1,4 @@
-import type { CallMetric, summarizeUsage } from './usage.ts'
+import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
 import type { ContextChange } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
@@ -23,10 +23,12 @@ export type Entry = {
   attachments?: AttachmentView[]
   sources?: WebSource[]
 }
+export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
   session: ReturnType<typeof summarizeUsage>
   turn: ReturnType<typeof summarizeUsage>
   calls: CallMetric[]
+  toolTimings?: ToolTiming[]
   compactions: (ContextChange & { id: number; createdAt: number })[]
 }
 export type PublicProfile = {

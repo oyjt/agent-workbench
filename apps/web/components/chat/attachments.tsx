@@ -8,6 +8,8 @@ import {
   maxTotalTextAttachmentBytes,
   textAttachmentExtensions,
   imageAttachmentExtensions,
+  documentAttachmentExtensions,
+  documentMediaTypeForName,
   imageAttachmentTypes,
   isTextAttachmentName,
   isSensitiveAttachmentName,
@@ -18,6 +20,9 @@ import {
 import { Button } from '../ui/button.tsx'
 
 export type DraftAttachment = { payload: AttachmentPayload; preview: AttachmentView }
+const payloadBytes = (file: DraftAttachment) =>
+  Math.floor((file.payload.data.length * 3) / 4) -
+  (file.payload.data.endsWith('==') ? 2 : file.payload.data.endsWith('=') ? 1 : 0)
 async function readFile(file: File): Promise<DraftAttachment> {
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
@@ -25,7 +30,8 @@ async function readFile(file: File): Promise<DraftAttachment> {
     reader.onerror = () => reject(Error('读取附件失败'))
     reader.readAsDataURL(file)
   })
-  const image = imageAttachmentTypes.some((type) => type === file.type)
+  const image =
+    !documentMediaTypeForName(file.name) && imageAttachmentTypes.some((type) => type === file.type)
   return {
     payload: attachmentPayloadSchema.parse({
       name: file.name,
@@ -34,7 +40,7 @@ async function readFile(file: File): Promise<DraftAttachment> {
     preview: {
       name: file.name,
       size: file.size,
-      mediaType: file.type || 'text/plain',
+      mediaType: documentMediaTypeForName(file.name) ?? (file.type || 'text/plain'),
       ...(image ? { image: url } : {}),
     },
   }
@@ -49,22 +55,23 @@ export async function prepareAttachments(
   if (
     files.length + list.length > maxAttachments ||
     list.some((f) => !f.size || f.size > maxAttachmentBytes) ||
-    files.reduce((sum, f) => sum + f.preview.size, 0) + list.reduce((sum, f) => sum + f.size, 0) >
+    files.reduce((sum, f) => sum + payloadBytes(f), 0) + list.reduce((sum, f) => sum + f.size, 0) >
       maxTotalAttachmentBytes
   )
     throw Error('最多 3 个附件，每个不超过 2 MiB，总大小不超过 3 MiB')
   let textBytes = files
     .filter((file) => !file.preview.image && isTextAttachmentName(file.payload.name))
-    .reduce((sum, file) => sum + file.preview.size, 0)
+    .reduce((sum, file) => sum + payloadBytes(file), 0)
   for (const file of list) {
     if (isSensitiveAttachmentName(file.name)) throw Error('拒绝可能包含凭据的附件')
     const image =
-      imageAttachmentTypes.some((type) => type === file.type) ||
-      imageAttachmentExtensions.some((ext) => file.name.toLowerCase().endsWith('.' + ext))
+      !documentMediaTypeForName(file.name) &&
+      (imageAttachmentTypes.some((type) => type === file.type) ||
+        imageAttachmentExtensions.some((ext) => file.name.toLowerCase().endsWith('.' + ext)))
     if (image && !supportsImages) throw Error('当前模型没有启用图片输入')
-    if (!image) {
+    if (!image && !documentMediaTypeForName(file.name)) {
       if (!isTextAttachmentName(file.name) || file.size > maxTextAttachmentBytes)
-        throw Error('仅支持不超过 32 KiB 的 UTF-8 文本及 PNG/JPEG/WebP 图片')
+        throw Error('仅支持 UTF-8 文本（≤ 32 KiB）、PDF/DOCX/XLSX 文档及 PNG/JPEG/WebP 图片')
       textBytes += file.size
       if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
     }
@@ -91,6 +98,7 @@ export function AttachmentPicker({
         aria-label="选择附件"
         accept={[
           ...textAttachmentExtensions.map((ext) => '.' + ext),
+          ...documentAttachmentExtensions.map((ext) => '.' + ext),
           ...(supportsImages ? imageAttachmentTypes : []),
         ].join(',')}
         onChange={(e) => {

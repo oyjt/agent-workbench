@@ -19,15 +19,20 @@
     "ipaddr.js": "2.5.0",
     "linkedom": "0.18.15",
     "minimatch": "11.0.23",
+    "pdfjs-dist": "6.5.438",
+    "saxes": "6.0.0",
     "turndown": "7.2.5",
     "undici": "7.30.5",
+    "yauzl": "3.4.0",
     "zod": "4.6.7"
   },
   "exports": {
+    ".": "./src/index.ts",
+    "./agent/attachments": "./src/agent/attachments.ts",
     "./agent/cache": "./src/agent/cache.ts",
     "./agent/chat": "./src/agent/chat.ts",
-    "./agent/context-snapshot": "./src/agent/context-snapshot.ts",
     "./agent/context": "./src/agent/context.ts",
+    "./agent/context-snapshot": "./src/agent/context-snapshot.ts",
     "./agent/deferred": "./src/agent/deferred.ts",
     "./agent/environment": "./src/agent/environment.ts",
     "./agent/index": "./src/agent/index.ts",
@@ -35,27 +40,29 @@
     "./agent/metrics": "./src/agent/metrics.ts",
     "./agent/prompt": "./src/agent/prompt.ts",
     "./config/index": "./src/config/index.ts",
+    "./config/search": "./src/config/search.ts",
+    "./config/workspaces": "./src/config/workspaces.ts",
     "./extensions/index": "./src/extensions/index.ts",
-    ".": "./src/index.ts",
     "./mcp/index": "./src/mcp/index.ts",
     "./policy/index": "./src/policy/index.ts",
     "./presets/index": "./src/presets/index.ts",
     "./providers/index": "./src/providers/index.ts",
     "./skills/index": "./src/skills/index.ts",
     "./storage/index": "./src/storage/index.ts",
+    "./storage/memory": "./src/storage/memory.ts",
+    "./storage/task-center": "./src/storage/task-center.ts",
     "./storage/scope": "./src/storage/scope.ts",
     "./tools/builtin": "./src/tools/builtin.ts",
     "./tools/effect-guard": "./src/tools/effect-guard.ts",
     "./tools/safe-files": "./src/tools/safe-files.ts",
+    "./tools/web-fetch": "./src/tools/web-fetch.ts",
+    "./tools/web-search": "./src/tools/web-search.ts",
     "./workspace/index": "./src/workspace/index.ts",
     "./workspace/process": "./src/workspace/process.ts",
-    "./config/workspaces": "./src/config/workspaces.ts",
-    "./agent/attachments": "./src/agent/attachments.ts",
-    "./config/search": "./src/config/search.ts",
-    "./tools/web-search": "./src/tools/web-search.ts",
-    "./tools/web-fetch": "./src/tools/web-fetch.ts"
+    "./storage/artifacts": "./src/storage/artifacts.ts"
   },
   "devDependencies": {
-    "@types/turndown": "5.0.6"
+    "@types/turndown": "5.0.6",
+    "@types/yauzl": "3.4.0"
   }
 }

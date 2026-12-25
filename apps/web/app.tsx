@@ -30,6 +30,7 @@ import { Button } from './components/ui/button.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
 import { ToolManager } from './components/tool-manager.tsx'
+import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { UsagePanel } from './components/usage-panel.tsx'
@@ -648,6 +649,15 @@ function App() {
             >
               <ListChecks size={16} />
             </Button>
+            {current && (
+              <ArtifactDialog
+                key={current.id}
+                session={current.id}
+                editable={
+                  !busy && !current.readOnly && !current.archived && current.state.status === 'idle'
+                }
+              />
+            )}
             <ThemeManager extensionThemes={listing?.harness?.themes} />
             <ToolManager session={current?.id} />
             <SettingsDialog

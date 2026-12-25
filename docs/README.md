@@ -3,6 +3,11 @@
 ## 产品与使用
 - [配置：模型、工作区、权限及环境变量](guides/configuration.md)
 - [CLI 与 Web 使用指南](guides/usage.md)
+- [会话产物](guides/artifacts.md)
+- [浏览器操作（Playwright MCP）](guides/browser.md)
+- [联网搜索与网页正文读取](guides/web-tools.md)
+- [文档读取](guides/document-reader.md)
+- [记忆、任务中心和工具耗时](agent-memory-task-center.md)
 - [UI 设计规范](../DESIGN.md)
 
 ## 架构与安全
@@ -19,6 +24,7 @@
 - [确定性缓存实验](performance/cache-benchmark.md)
 - [参考项目与设计选择](research/reference-designs.md)
 - [Web Agent 产品对标与界面收敛](research/web-product-comparison.md)
+- [内置工具与联网能力审计](research/builtin-capability-audit.md)
 - [早期 SDK 审计证据（历史调研，非当前架构规范）](research/sdk-capability-audit.md)
 - [早期 Harness 调研（历史研究）](research/harness-research.md)
 

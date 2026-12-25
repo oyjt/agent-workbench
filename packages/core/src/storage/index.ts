@@ -16,6 +16,7 @@ import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
 import { initializeSchema } from './schema.ts'
+import { toolTimings } from '../agent/tool-timing.ts'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -893,6 +894,7 @@ export class AppStore {
       session: summarizeUsage(calls),
       turn: summarizeUsage(calls.filter((c) => c.run === latestRun)),
       calls: calls.slice(-100),
+      toolTimings: toolTimings(this, session),
       compactions: this.db
         .prepare(
           'SELECT id,created,detail FROM context_changes WHERE session=? ORDER BY id DESC LIMIT 50'

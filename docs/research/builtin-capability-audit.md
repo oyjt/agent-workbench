@@ -35,3 +35,11 @@
 2. P0 server/Web：execution-catalog、chat API、SettingsDialog、composer、Message / ToolManager。配置与运行模式分离，模式随本次 Run 持久化。验收：独立/provider HTTP、拒绝、取消、错误、不可信 URL、来源恢复；真实 Chromium。
 3. P1：文档读取、产物、官方浏览器 MCP、同 scope 记忆、跨会话任务中心、工具耗时。独立模块和现有 Registry/Policy/SQLite 组合，不创建 Agent Harness 或工作流。
 4. 所有阶段运行格式、lint、typecheck、test、build、Playwright，Node 22.23.2 核心复验，按阶段提交 Git。Mock HTTP 验证协议，不能据此声称付费线上 Provider 已验证。P2 不启动。
+
+## 当前实际验证
+
+- P0 Node 24.24.0：52 项核心回归、类型检查、Lint、构建、真实 Chromium 联网 E2E、缓存 benchmark 通过。首轮云端旧浏览器用例发现共享 SQLite 时复用了上一测试会话，不代表生产重复执行；P1 测试以真实 UI 新建独立会话，保留原有不重复断言。
+- P1 Node 22.23.2：frozen lock 安装、63 项核心测试、类型、Lint、构建通过；SQLite 3.51.3 及 FTS5 trigram 实测可用。Playwright MCP 0.0.88 使用独立安装、真实 Chromium 158 本地静态网页验证审批、导航、快照与持久结果。该烟测只在明确的一次性测试环境关闭浏览器沙箱，产品配置不允许自动回退。
+- 模型、SearXNG HTTP 和 Tavily 请求契约使用明确 Mock 或本地服务器验证；云环境公网 DNS（example.com）返回 EAI_AGAIN，故没有宣称真实公网网页或付费模型已端到端验证。
+
+- 最终 Node 22.23.2 实机 14/14 Chromium E2E 全通过，包含既有 10 项浏览器回归与新增联网、文档、产物、记忆/任务测试；缓存 benchmark 7 个变体各 8/8 断言通过（仅确定性模拟，不宣称真实供应商缓存命中）。

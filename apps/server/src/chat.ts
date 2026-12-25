@@ -19,6 +19,7 @@ import {
 } from '@agent-workbench/core/config/workspaces'
 import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, nativeSearchTool } from '@agent-workbench/core/providers/index'
+import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
@@ -27,6 +28,7 @@ import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protoco
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
 import { searchWeb } from '@agent-workbench/core/tools/web-search'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
+import { mountArtifacts } from './artifacts.ts'
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const inputSchema = z.discriminatedUnion('action', [
@@ -205,6 +207,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       jobs: store.jobs(id),
     }
   }
+  mountArtifacts(
+    app,
+    store,
+    (id) => !closing && !starting.has(id) && !running.has(id) && !!profileFor(id)
+  )
+  mountWorkbenchCenter(app, store, check)
   app.get('/api/models', (c) => c.json(catalog.public()))
   app.get('/api/settings', (c) => c.json(catalog.settings()))
   app.get('/api/tools', (c) => {

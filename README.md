@@ -28,9 +28,12 @@ pnpm chat --help
 ## 功能
 
 - **对话界面**：统一双栏布局、可折叠侧栏、独立配色和明暗模式、流式 Markdown、单条回复 Markdown 下载、代码复制下载、KaTeX 公式、Mermaid、中文排版、安全图片策略。
+- **会话产物**：Agent 创建的文本文件可预览、编辑、下载，基于会话隔离和版本保护。[使用指南](docs/guides/artifacts.md)
 - **会话管理**：标题及正文搜索（Cmd/Ctrl+K）、日期分组、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
-- **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置、图片及 UTF-8 文本附件（选择、拖放或粘贴）。
+- **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置；支持 UTF-8/CSV、PDF、DOCX、XLSX 文本提取和模型明确支持的图片（选择、拖放或粘贴）。
 - **Agent**：官方 ToolLoopAgent、Skills、MCP、动态计划、结构化人工提问、受限子 Agent 与后台固定命令、执行详情及 Token 用量。
+- **联网**：原生 Provider 或 Tavily/SearXNG 单一检索服务、安全网页读取、真实来源与服务端审批。[指南](docs/guides/web-tools.md)
+- **记忆与任务**：用户显式管理同配置 FTS5 记忆，跨会话任务中心，模型与实际本地工具耗时。
 - **可靠性**：SQLite 权威历史、Run 检查点、幂等调用账本、审批后继续或人工核实，模型资源预算与并发上限。
 - **安全**：默认普通聊天或只读文件工具；写入及外部工具审批，资源级路径和命令权限，Linux 可选 Bubblewrap；隔离自检失败不回退宿主执行。
 
@@ -76,8 +79,17 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 - [扩展开发](docs/development/extensions.md) · [Node.js 兼容性](docs/runtime/node-compatibility.md)
 - [Web 产品对标](docs/research/web-product-comparison.md) · [开发约定](AGENTS.md)
 
-MIT License。
-
 ### 联网搜索与网页读取
 
 在 Web 设置选择模型原生搜索、Tavily 或 SearXNG，输入框切换自动、开启、关闭。独立搜索/网页正文读取使用现有权限审批，实际来源持久化，支持刷新恢复。详见 [联网工具使用指南](docs/guides/web-tools.md) 与 [能力审计](docs/research/builtin-capability-audit.md)。
+
+### 文档、产物与任务中心
+
+- [文档读取](docs/guides/document-reader.md)：PDF、DOCX、XLSX 真实文本提取与 CSV，服务端限额，历史保留提取文字。
+- [文本产物](docs/guides/artifacts.md)：经审批生成、预览、安全编辑和下载会话文本文件。
+- [浏览器操作](docs/guides/browser.md)：显式配置官方 Playwright MCP，不额外安装默认浏览器工具或绕过审批。
+- [记忆、任务与观测](docs/agent-memory-task-center.md)：用户显式保存/删除的同配置 SQLite FTS5 记忆，跨会话任务入口，真实工具耗时与已有模型指标。
+
+不引入 mini-workflow、RAG、Deep Research 或 Agent Teams；真实搜索 SLA、模型费用与 provider 原生工具耗时以实际返回为准。
+
+MIT License。

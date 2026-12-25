@@ -1,6 +1,7 @@
 import { fileTypeFromBuffer } from 'file-type'
 import type { ModelMessage, UserContent } from 'ai'
 import { z } from 'zod'
+import { readDocument } from './document-reader.ts'
 import {
   attachmentPayloadSchema,
   maxAttachments,
@@ -8,6 +9,7 @@ import {
   maxTextAttachmentBytes,
   maxTotalTextAttachmentBytes,
   imageAttachmentTypes,
+  documentMediaTypeForName,
   isTextAttachmentName,
   isSensitiveAttachmentName,
   maxTotalAttachmentBytes,
@@ -49,6 +51,21 @@ export async function prepareUserContent(
     )
       throw Error('附件编码或大小无效')
     if (isSensitiveAttachmentName(file.name)) throw Error('拒绝可能包含凭据的附件')
+    const documentType = documentMediaTypeForName(file.name)
+    if (documentType) {
+      const text = await readDocument(data, documentType)
+      textBytes += Buffer.byteLength(text)
+      if (textBytes > maxTotalTextAttachmentBytes) throw Error('附件提取文本总大小超过 40 KiB')
+      content.push({
+        type: 'text',
+        text:
+          marker +
+          JSON.stringify({ name: file.name, mediaType: documentType, size: data.length }) +
+          '\n' +
+          text,
+      })
+      continue
+    }
     const detected = await fileTypeFromBuffer(data).catch(() => undefined)
     if (detected && images.has(detected.mime)) {
       if (!supportsImages) throw Error('当前模型未启用图片输入')
@@ -60,7 +77,7 @@ export async function prepareUserContent(
       content.push({ type: 'file', data: file.data, filename: file.name, mediaType: detected.mime })
     } else {
       if (detected || !isTextAttachmentName(file.name) || data.length > maxTextAttachmentBytes)
-        throw Error('仅支持 UTF-8 文本及 PNG/JPEG/WebP 图片')
+        throw Error('仅支持 UTF-8 文本、PDF/DOCX/XLSX 文档及 PNG/JPEG/WebP 图片')
       textBytes += data.length
       if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
       let text: string
@@ -115,8 +132,17 @@ export function inspectUserMessage(message: Extract<ModelMessage, { role: 'user'
         i++
       } else {
         const text = lines.join('\n')
-        attachments.push({ ...meta, textPreview: text.slice(0, 1200) })
-        payloads.push({ name: meta.name, data: Buffer.from(text, 'utf8').toString('base64') })
+        const extracted = documentMediaTypeForName(meta.name) === meta.mediaType
+        attachments.push({
+          ...meta,
+          textPreview: text.slice(0, 1200),
+          ...(extracted ? { extracted: true } : {}),
+        })
+        // 原始二进制不持久化。重新编辑/发送时明确使用已经解析的 UTF-8 文本。
+        payloads.push({
+          name: extracted ? meta.name.slice(0, 116) + '.txt' : meta.name,
+          data: Buffer.from(text, 'utf8').toString('base64'),
+        })
       }
     } catch {
       /* 非本应用生成的历史内容不解码 */

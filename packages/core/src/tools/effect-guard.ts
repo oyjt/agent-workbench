@@ -19,8 +19,11 @@ export function guardedTools(
     if (
       [
         'current_time',
+        'artifact_list',
+        'artifact_read',
         'load_skill',
         'read_context',
+        'search_memory',
         'search_tools',
         'update_plan',
         'list_files',

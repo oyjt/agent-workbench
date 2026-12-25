@@ -169,6 +169,7 @@ export const Message = memo(function Message({
                       <summary className="cursor-pointer">
                         <FileText size={14} className="mr-1 inline" />
                         {file.name} · {Math.ceil(file.size / 1024)} KB
+                        {file.extracted ? ' · 已提取文字' : ''}
                       </summary>
                       {file.image && (
                         <img

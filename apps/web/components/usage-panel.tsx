@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Activity, Database, ChevronDown } from 'lucide-react'
 import { Button } from './ui/button.tsx'
+import { statusName } from '../lib/api.ts'
 import type { Usage } from '../lib/api.ts'
 const n = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString())
 const pct = (v: number | null | undefined) => (v == null ? '—' : (v * 100).toFixed(1) + '%')
@@ -98,6 +99,28 @@ export function UsagePanel({
           ))
         ) : (
           <p className="text-xs text-muted-foreground">暂无压缩记录</p>
+        )}
+      </div>
+      <h3 className="mt-5 mb-2 text-sm font-semibold">工具执行耗时</h3>
+      <p className="mb-2 text-xs text-muted-foreground">
+        最近 100 次本地实际执行；供应商原生工具与复用缓存结果不计入耗时。
+      </p>
+      <div className="space-y-2">
+        {usage?.toolTimings?.map((call) => (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border p-2 text-xs"
+            key={call.run + ':' + call.attempt + ':' + call.id}
+          >
+            <span className="min-w-0 break-words">
+              {call.tool} · {call.status === 'started' ? '待返回或中断' : statusName(call.status)}
+            </span>
+            <strong className="shrink-0">
+              {call.durationMs === null ? '未知' : n(call.durationMs) + ' ms'}
+            </strong>
+          </div>
+        ))}
+        {!usage?.toolTimings?.length && (
+          <p className="text-xs text-muted-foreground">暂无本地工具执行记录</p>
         )}
       </div>
       <h3 className="mt-5 mb-2 text-sm font-semibold">模型调用</h3>
