@@ -13,7 +13,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
   const dir=await mkdtemp(join(tmpdir(),'aw-web-')),provider=await startWebModel()
   const net=createServer().listen(0,'127.0.0.1');await once(net,'listening');const port=(net.address() as AddressInfo).port;await new Promise<void>(r=>net.close(()=>r()))
   const base='http://127.0.0.1:'+port
-  const child=spawn(process.execPath,['src/server/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'{"sum":"ask"}',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')},stdio:['ignore','pipe','pipe']})
+  const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'{"sum":"ask"}',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')},stdio:['ignore','pipe','pipe']})
   let logs='';child.stdout?.on('data',c=>logs+=String(c));child.stderr?.on('data',c=>logs+=String(c))
   async function request(path:string,body?:unknown,headers:Record<string,string>={}){
     return fetch(base+path,{headers:{...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})})
@@ -54,7 +54,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     await request(path+'/approval',{id:denied.id,allow:false})
     await stream({action:'resume'},{id:'resume',role:'assistant',parts:[{type:'tool-sum',toolCallId:denied.toolCallId,state:'approval-responded',input:denied.input,approval:{id:denied.id,approved:false}}]})
     expect((await state()).state.status).toBe('idle')
-    const cli=spawn(process.execPath,['src/cli/index.ts','--session',created.id,'--prompt','CLI 共享历史'],{env:{...process.env,AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'dummy',AGENT_PERMISSIONS:'{"sum":"ask"}',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
+    const cli=spawn(process.execPath,['apps/cli/src/index.ts','--session',created.id,'--prompt','CLI 共享历史'],{env:{...process.env,AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'dummy',AGENT_PERMISSIONS:'{"sum":"ask"}',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
     const [cliCode]=await once(cli,'exit')
     expect(cliCode).toBe(0)
     expect((await state()).history.some(m=>m.text==='CLI 共享历史')).toBe(true)

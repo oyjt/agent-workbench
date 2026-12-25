@@ -1,6 +1,6 @@
 import { serve } from '@hono/node-server'
 import { resumeHook } from 'workflow/api'
-import { createTaskService } from '../../src/server/tasks.ts'
+import { createTaskService } from '@agent-workbench/server/tasks'
 const port=Number(process.env.AGENT_PORT),service=await createTaskService(port)
 // 故障测试专用：独立控制 app 决定提交与官方 hook 投递，不将故障开关放入产品 API。
 service.app.post('/test/deliver',async c=>{

@@ -2,11 +2,11 @@ import { WorkflowAgent } from '@ai-sdk/workflow'
 import { createHook, getWorkflowMetadata } from 'workflow'
 import { generateText, Output, tool, isStepCount, type ModelMessage, type ToolApprovalResponse } from 'ai'
 import { z } from 'zod'
-import { createModel } from '../src/providers/index.ts'
-import { loadConfig } from '../src/config/index.ts'
-import { inputHash } from '../src/storage/index.ts'
-import { readPolicy } from '../src/policy/index.ts'
-import { openTasks, type TaskPlan } from '../src/workflow/store.ts'
+import { createModel } from '@agent-workbench/core/providers/index'
+import { loadConfig } from '@agent-workbench/core/config/index'
+import { inputHash } from '@agent-workbench/core/storage/index'
+import { readPolicy } from '@agent-workbench/core/policy/index'
+import { openTasks, type TaskPlan } from '@agent-workbench/server/legacy/store'
 
 const planSchema=z.object({steps:z.array(z.string().min(1).max(1000)).min(1).max(5)})
 async function model(){

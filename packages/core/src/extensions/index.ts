@@ -4,7 +4,7 @@ import {z} from 'zod'
 import type {Tool,ToolSet} from 'ai'
 import {createHash} from 'node:crypto'
 import type {ContextSection,PromptSection} from '../agent/prompt.ts'
-import {parseCustomTheme,type Theme} from '../preferences/theme.ts'
+import {parseCustomTheme,type Theme} from '@agent-workbench/protocol/theme'
 const identifier=z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
 const reserved=new Set(['sum','current_time','load_skill','bash','read_context','search_tools','exit','new','history','resume','abandon','compact','usage'])
 export type Lifecycle='run:start'|'run:step'|'run:end'|'close'

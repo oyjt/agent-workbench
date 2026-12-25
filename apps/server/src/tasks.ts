@@ -5,9 +5,9 @@ import { start, getRun, resumeHook } from 'workflow/api'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { z } from 'zod'
-import { openTasks, type TaskStore } from '../workflow/store.ts'
-import { loadConfig } from '../config/index.ts'
-import { inputHash } from '../storage/index.ts'
+import { openTasks, type TaskStore } from './legacy/store.ts'
+import { loadConfig } from '@agent-workbench/core/config/index'
+import { inputHash } from '@agent-workbench/core/storage/index'
 
 export function providerScope(){const {apiKey:_,...config}=loadConfig();return inputHash('provider',config)}
 export async function createTaskService(port:number){
@@ -16,7 +16,7 @@ export async function createTaskService(port:number){
   mkdirSync(dataDir,{recursive:true,mode:0o700})
   const world=createWorld({dataDir,baseUrl:'http://127.0.0.1:'+port})
   setWorld(world)
-  const flow=await import(new URL('../../.well-known/workflow/v1/flow.mjs',import.meta.url).href)
+  const flow=await import(new URL('../../../.well-known/workflow/v1/flow.mjs',import.meta.url).href)
   const app=new Hono()
   app.post('/.well-known/workflow/v1/flow',c=>flow.POST(c.req.raw))
   app.on('HEAD','/.well-known/workflow/v1/flow',c=>flow.HEAD(c.req.raw))

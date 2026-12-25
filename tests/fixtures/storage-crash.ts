@@ -1,5 +1,5 @@
 import { appendFileSync } from 'node:fs'
-import { AppStore } from '../../src/storage/index.ts'
+import { AppStore } from '@agent-workbench/core/storage/index'
 const [, , path, marker]=process.argv
 const store=new AppStore(path)
 store.ensureSession('crash','scope')

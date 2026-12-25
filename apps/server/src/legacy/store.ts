@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { AppStore, inputHash, openStore } from '../storage/index.ts'
-import type { ApprovalRequest } from '../storage/index.ts'
+import { AppStore, inputHash, openStore } from '@agent-workbench/core/storage/index'
+import type { ApprovalRequest } from '@agent-workbench/core/storage/index'
 
 export type TaskPlan={steps:string[]}
 export type TaskApproval=ApprovalRequest&{key:string;task:string;token:string;decision?:boolean;consumed:boolean}

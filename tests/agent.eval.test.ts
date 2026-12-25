@@ -2,8 +2,8 @@ import { it,expect } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { tool } from 'ai'
 import { z } from 'zod'
-import { createAgent } from '../src/agent/index.ts'
-import { builtinTools } from '../src/tools/builtin.ts'
+import { createAgent } from '@agent-workbench/core/agent/index'
+import { builtinTools } from '@agent-workbench/core/tools/builtin'
 
 const usage={inputTokens:{total:3,noCache:3,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:2,text:2,reasoning:undefined}}
 const call=(name:string,input:unknown,id='call-1')=>({content:[{type:'tool-call' as const,toolCallId:id,toolName:name,input:JSON.stringify(input)}],finishReason:{unified:'tool-calls' as const,raw:'tool_calls'},usage,warnings:[]})

@@ -1,6 +1,6 @@
 import {tool} from 'ai'
 import {z} from 'zod'
-import {defineExtension} from '../src/extensions/index.ts'
+import {defineExtension} from '@agent-workbench/core/extensions/index'
 /** 本地可信扩展示例：工具默认需审批，绝不绕过现有权限。 */
 export default defineExtension({
  id:'example',

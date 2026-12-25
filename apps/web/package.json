@@ -1,0 +1,30 @@
+{
+  "name": "@agent-workbench/web",
+  "private": true,
+  "type": "module",
+  "version": "0.5.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@agent-workbench/protocol": "workspace:*",
+    "ai": "7.1.20",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "radix-ui": "1.9.1",
+    "lucide-react": "1.96.0",
+    "clsx": "2.1.1",
+    "class-variance-authority": "0.7.1",
+    "tailwind-merge": "3.7.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "esbuild": "0.28.2"
+  },
+  "scripts": {
+    "build": "tailwindcss -i style.css -o dist/style.css --minify && esbuild app.tsx --jsx=automatic --bundle --format=esm --platform=browser --minify --outfile=dist/app.js"
+  }
+}

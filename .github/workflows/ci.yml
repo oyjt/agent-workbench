@@ -14,7 +14,7 @@ jobs:
       - name: Verify unsupported native TypeScript entry
         run: |
           node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
-          if node src/cli/index.ts --help > candidate.log 2>&1; then
+          if node apps/cli/src/index.ts --help > candidate.log 2>&1; then
             echo 'Unexpected native TypeScript support; review minimum version'
             exit 1
           fi

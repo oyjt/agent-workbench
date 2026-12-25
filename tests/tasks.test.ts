@@ -6,8 +6,8 @@ import { mkdtemp,rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { AppStore } from '../src/storage/index.ts'
-import { TaskStore } from '../src/workflow/store.ts'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import { TaskStore } from '@agent-workbench/server/legacy/store'
 
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 async function wait<T>(read:()=>Promise<T>,test:(v:T)=>boolean,ms=25000){
@@ -92,7 +92,7 @@ it('正式任务：结构化计划、真实 WorkflowAgent、两次 SIGKILL 恢�
     await req(retriedPath+'/approval',{key:retryApproval.approvals[0].key,allow:true})
     expect((await wait(()=>req(retriedPath),t=>t.status==='completed')).artifacts).toEqual(['durable-note'])
     // 实际 CLI 入口访问同一个本地 worker，而非另建 World。
-    const cli=spawn(process.execPath,['src/cli/tasks.ts','status',retried.id],{env,stdio:['ignore','pipe','pipe']})
+    const cli=spawn(process.execPath,['apps/cli/src/tasks.ts','status',retried.id],{env,stdio:['ignore','pipe','pipe']})
     let stdout='';cli.stdout?.on('data',chunk=>stdout+=String(chunk))
     expect((await once(cli,'exit'))[0]).toBe(0)
     expect(JSON.parse(stdout).status).toBe('completed')

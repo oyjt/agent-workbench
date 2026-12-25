@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useState,useRef} from 'react'
 import {Palette,Download,Upload,Check} from 'lucide-react'
-import {builtInThemes,parseCustomTheme,cssVariables,tokenNames,type Theme} from '../../src/preferences/theme.ts'
+import {builtInThemes,parseCustomTheme,cssVariables,tokenNames,type Theme} from '@agent-workbench/protocol/theme'
 import {Button} from './ui/button.tsx'
 import {Dialog,DialogContent,DialogTitle,DialogDescription,DialogFooter} from './ui/dialog.tsx'
 

@@ -1,5 +1,5 @@
 import {test,expect,type Page} from '@playwright/test'
-import {builtInThemes} from '../../src/preferences/theme.ts'
+import {builtInThemes} from '@agent-workbench/protocol/theme'
 import {mkdirSync} from 'node:fs'
 async function screen(page:Page,name:string){
  if(process.env.AW_SCREENSHOTS){mkdirSync(process.env.AW_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.AW_SCREENSHOTS+'/'+name+'.png'})}

@@ -23,6 +23,10 @@ pnpm chat --help
 
 CLI 内置 `sum` 与 `current_time`；模型调用 SDK 负责工具执行/终止，每轮最多 8 个模型步骤，工具顺序执行，默认 180 秒预算，不自动重试模型请求。交互支持 `/new` 创建独立会话、`/exit` 退出、Ctrl+C 取消。会话与批准记录已写入 SQLite；外部 MCP 与虚拟 Bash 必须确认。
 
+## Monorepo
+
+采用 pnpm Workspace，三个应用 apps/cli、apps/server、apps/web，两个共享包 packages/core、packages/protocol。根目录命令不变。详见 [生产级改造架构](docs/production-architecture.md)。
+
 ## 开发验证
 
 ```bash

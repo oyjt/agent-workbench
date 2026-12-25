@@ -1,15 +1,15 @@
-import { compactSession } from '../agent/context-snapshot.ts'
+import { compactSession } from '@agent-workbench/core/agent/context-snapshot'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { createUIMessageStreamResponse, toUIMessageStream, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
-import { openEnvironment } from '../agent/environment.ts'
-import { streamChat,contextForTurn,type Environment } from '../agent/chat.ts'
-import { contextBudget } from '../agent/context.ts'
-import { loadConfig } from '../config/index.ts'
-import { createModel } from '../providers/index.ts'
-import { AppStore, openStore } from '../storage/index.ts'
-import { sessionScope } from '../storage/scope.ts'
+import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { streamChat,contextForTurn,type Environment } from '@agent-workbench/core/agent/chat'
+import { contextBudget } from '@agent-workbench/core/agent/context'
+import { loadConfig } from '@agent-workbench/core/config/index'
+import { createModel } from '@agent-workbench/core/providers/index'
+import { AppStore, openStore } from '@agent-workbench/core/storage/index'
+import { sessionScope } from '@agent-workbench/core/storage/scope'
 
 const idSchema=z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const inputSchema=z.discriminatedUnion('action',[

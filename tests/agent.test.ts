@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { MockLanguageModelV4 } from 'ai/test'
-import { createBasicAgent } from '../src/agent/index.ts'
-import { loadConfig } from '../src/config/index.ts'
-import { createModel } from '../src/providers/index.ts'
+import { createBasicAgent } from '@agent-workbench/core/agent/index'
+import { loadConfig } from '@agent-workbench/core/config/index'
+import { createModel } from '@agent-workbench/core/providers/index'
 
 it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 URL 内嵌凭据', () => {
   for (const provider of ['openai', 'anthropic', 'compatible']) {

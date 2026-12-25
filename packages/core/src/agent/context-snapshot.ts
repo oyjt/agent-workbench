@@ -2,7 +2,8 @@ import type { ModelMessage } from 'ai'
 import type { AppStore,ChatRun } from '../storage/index.ts'
 import { compactContext,contextChars,estimatedContextTokens } from './context.ts'
 import { stableHash } from './prompt.ts'
-export type ContextChange={beforeChars:number;afterChars:number;estimatedBeforeTokens:number;estimatedAfterTokens:number;trigger:'manual'|'auto'|'step'}
+import type {ContextChange} from '@agent-workbench/protocol/context'
+export type {ContextChange} from '@agent-workbench/protocol/context'
 export function contextChange(before:ModelMessage[],after:ModelMessage[],trigger:ContextChange['trigger']):ContextChange{return {beforeChars:contextChars(before),afterChars:contextChars(after),estimatedBeforeTokens:estimatedContextTokens(before),estimatedAfterTokens:estimatedContextTokens(after),trigger}}
 export function restoreContext(store:AppStore,session:string,raw:ModelMessage[]):ModelMessage[]{
  const snapshot=store.contextSnapshot(session)
