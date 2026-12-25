@@ -1,3 +1,5 @@
+> 历史能力审计：记录当时实测结果，不是当前项目规范；当前实现以 ../architecture.md 为准。
+
 # Harness 优化源码与 SDK 能力审计
 
 调研：2026-12-24，基于 Agent Workbench v0.5.0 `4c15c5c5cf1ff80971a139d20ad8068acbfc3ffc`。直接 clone 四个公开仓库并读取对应 Commit 的源码。本次仅在 feature/harness-optimization，不清空历史或修改 main。用户确认从原生 HTML 前端迁移 React + Tailwind v4 + shadcn/ui，按需复用 AI Elements。
@@ -102,4 +104,4 @@ AI Elements [3f8282d135ca36a51120a3400c9ff5e12bc1dc51](https://github.com/vercel
 | Plan | Task + 真实 Workflow 计划 | 当前已有有限结构化计划，不需要另一个编排/状态层 |
 | Canvas、Node、Edge | 暂不启用 | 本专项非 DAG 编辑器，不引入 React Flow 或图编辑能力 |
 
-实际复用源、许可证及下载来源见 [第三方组件说明](../web/THIRD_PARTY.md)。本次 Web 新增依赖为 React/DOM 19.3.1、Radix UI 1.9.1、Lucide React 1.96.0、class-variance-authority 0.7.1、clsx 2.1.1、tailwind-merge 3.7.3，Tailwind 4.3.5 保持不变；开发依赖 Playwright 1.66.1。没有 Vite、React Router、状态库或额外构建器。
+实际复用源、许可证及下载来源见 [第三方组件说明](../../apps/web/THIRD_PARTY.md)。本次 Web 新增依赖为 React/DOM 19.3.1、Radix UI 1.9.1、Lucide React 1.96.0、class-variance-authority 0.7.1、clsx 2.1.1、tailwind-merge 3.7.3，Tailwind 4.3.5 保持不变；开发依赖 Playwright 1.66.1。没有 Vite、React Router、状态库或额外构建器。

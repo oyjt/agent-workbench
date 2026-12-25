@@ -2,7 +2,7 @@
   "name": "@agent-workbench/web",
   "private": true,
   "type": "module",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -32,6 +32,6 @@
     "tailwindcss": "4.3.5"
   },
   "scripts": {
-    "build": "tailwindcss -i style.css -o dist/style.css --minify && esbuild app.tsx math.css --jsx=automatic --bundle --format=esm --platform=browser --splitting --minify --outdir=dist --chunk-names=chunks/[name]-[hash] --asset-names=fonts/[name]-[hash] --loader:.woff2=file --loader:.woff=file --loader:.ttf=file"
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tailwindcss -i style.css -o dist/style.css --minify && esbuild app.tsx math.css --jsx=automatic --bundle --format=esm --platform=browser --splitting --minify --outdir=dist --chunk-names=chunks/[name]-[hash] --asset-names=fonts/[name]-[hash] --loader:.woff2=file --loader:.woff=file --loader:.ttf=file"
   }
 }

@@ -1,0 +1,72 @@
+# 配置指南
+
+Web 默认监听 `127.0.0.1:3210`，无需业务模型即可打开设置；CLI 执行需要可用模型。
+
+## 模型
+
+使用界面「设置 → 模型供应商」，或显式配置 `AGENT_PROFILES_FILE`。未配置文件时，UI 保存默认写入 `.workbench/v8/models.json`；亦可使用 `.env` 的单模型配置。
+
+```json
+{
+  "default": "local",
+  "profiles": [
+    {"id":"local","label":"本地模型","provider":"compatible","model":"my-model","baseURL":"http://127.0.0.1:11434/v1"},
+    {"id":"openai","label":"OpenAI","provider":"openai-responses","model":"your-model","apiKeyEnv":"OPENAI_API_KEY","supportsImages":true}
+  ]
+}
+```
+
+Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic`、`compatible`、`google`。Base URL 不得内嵌密码、查询参数或 fragment。实际密钥在服务端 `.env` 或环境变量中；模型目录只引用变量名。不确定模型是否支持图片时不要启用 supportsImages。选定模型并创建新会话，已存在会话不会更换模型。
+
+## 工作区
+
+设置页支持创建和编辑工作区。也可使用 `AGENT_WORKSPACES_FILE`，默认保存于数据目录的 workspaces.json：
+
+```json
+{
+  "default":"chat",
+  "workspaces":[
+    {"id":"chat","label":"普通聊天","mode":"off"},
+    {"id":"project","label":"项目","root":"/path/to/project","mode":"read-only"}
+  ]
+}
+```
+
+项目目录使用服务端绝对路径；配置文件中的相对路径相对于文件所在目录。普通聊天不读取真实文件；只读模式提供文件列表、读取、搜索、Git 状态和 Diff；edit 模式增加明确审批的安全文件修改。命令必须由用户审计后在配置文件中以固定 argv 登记：
+
+```json
+{"id":"coding","label":"开发项目","root":"/path/to/project","mode":"edit","trustCommands":true,"isolation":"bubblewrap","commands":{"test":["node","--test"]}}
+```
+
+Linux Bubblewrap 自检失败会拒绝启动命令，不会降级执行。只有明确受信任的项目才能选择 `isolation: "trusted"`，此模式没有 OS 隔离。
+
+## 权限策略
+
+`AGENT_PERMISSIONS` 为严格 JSON 对象：
+
+```dotenv
+AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"paths":[{"pattern":"private/**","decision":"deny"},{"pattern":"review/**","decision":"ask"}],"commands":[{"pattern":"deploy","decision":"deny"}]}'
+```
+
+拒绝优先；批准规则不能取消敏感工具的默认审批。路径规则覆盖后代，列表和搜索不隐式遍历需要审批或拒绝的文件。为防止固定命令、外部工具绕过资源路径策略，含限制性路径规则的环境禁用外部 MCP、本地扩展、外部技能及宿主命令，避免间接绕过。详情见[安全边界](../security.md)。
+
+## 环境变量
+
+| 变量 | 用途 |
+|---|---|
+| AGENT_PROVIDER / AGENT_MODEL / AGENT_BASE_URL / AGENT_API_KEY | 单模型配置 |
+| AGENT_PROFILES_FILE / AGENT_PROFILE / AGENT_SUPPORTS_IMAGES | 模型目录、默认模型、单模型视觉能力 |
+| AGENT_WORKSPACES_FILE / AGENT_WORKSPACE_ID | 工作区目录及默认工作区 |
+| AGENT_WORKSPACE / AGENT_WORKSPACE_MODE | 单工作区模式 |
+| AGENT_WORKSPACE_COMMANDS / AGENT_TRUST_WORKSPACE_COMMANDS / AGENT_COMMAND_ISOLATION | 固定命令、信任与隔离 |
+| AGENT_DATA_DIR / AGENT_SESSION | 数据目录和 CLI 会话 |
+| AGENT_PERMISSIONS / AGENT_PRESET | 权限与角色预设 |
+| AGENT_SKILLS_DIR / AGENT_MCP_CONFIG / AGENT_RULES_FILE | Skills、可信 MCP 与全局规则 |
+| AGENT_MAX_STEPS / AGENT_RUN_TIMEOUT_MS / AGENT_MAX_OUTPUT_TOKENS / AGENT_RUN_MAX_TOKENS | 运行资源上限 |
+| AGENT_CONTEXT_CHARS / AGENT_CONTEXT_WINDOW / AGENT_CONTEXT_TRIGGER | 本地上下文预算及供应商窗口 |
+| AGENT_CACHE_MODE / AGENT_CACHE_KEY / AGENT_TOKEN_PRICES | 缓存和用量统计 |
+| AGENT_SUBAGENTS / AGENT_DEFER_TOOLS / AGENT_DEFER_THRESHOLD | 子 Agent、MCP 延迟加载 |
+| AGENT_TRUST_LOCAL_EXTENSIONS / AGENT_EXTENSIONS | 受信任本地扩展 |
+| AGENT_PORT | Web 端口 |
+
+完整示例见根目录 `.env.example`、`models.example.json`、`workspaces.example.json` 与 `mcp.example.json`。配置文件不包含实际密钥；工作区命令和 MCP 必须由用户审计后启用。

@@ -1,0 +1,28 @@
+# 使用指南
+
+## 普通聊天
+
+启动 `pnpm web`，在设置中配置一个有效模型，选择普通聊天或本地工作区，新建会话。发送文本、UTF-8 文档或模型明确支持的 PNG/JPEG/WebP 图片。文件限制：最多三个、单个 2 MiB、总共 3 MiB，文本单个 32 KiB、总共 40 KiB。不会执行附件内容。
+
+会话菜单支持重命名、置顶、归档、删除、分支、JSON/Markdown 导出。导入只接受应用导出的纯文本 JSON 对话，不导入历史审批、附件二进制或外部操作账本。编辑较早的用户消息或重试最后一次回复会创建独立分支，原会话不变。
+
+## 执行项目任务
+
+选择明确的 read-only 或 edit 工作区。使用 coding、research、planning 等预设控制基础能力，Agent 读取真实文件并提出计划或修改建议。写入、固定命令、MCP 工具及委派需要明确批准；当目标存在歧义时，Agent 可以使用结构化问题等待用户输入。
+
+「运行」面板展示真实 Run 状态、计划、子 Agent、后台任务及持久化事件。「用量」展示供应商实际返回的 token/cache 数据。停止执行不会撤销已经提交的外部副作用。恢复只继续已保存的检查点与人工决定；遇到待核实状态须人工核实，不自动重试。
+
+## CLI
+
+```bash
+pnpm chat --profile local --workspace project
+pnpm chat --session <ID> --resume
+pnpm chat --session <ID> --history
+pnpm chat --prompt "分析项目需求"
+```
+
+交互命令通过 `pnpm chat --help` 查看。非 TTY 默认拒绝需人工审批的工具，不会自动放行敏感操作。
+
+## 外观
+
+在主题设置选择 Workbench、ChatGPT/Claude/DeepSeek/Kimi/ZCode 风格或经典主题；内置风格支持独立浅色、深色、系统模式，JSON 自定义仅保存颜色 token。主题切换不会改变模型、工作区或运行配置。

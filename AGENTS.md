@@ -1,14 +1,25 @@
-# 开发约定
+# Agent Workbench 开发约定
 
-- 按官方 AI SDK 7 API 优先实现；不要自研已有的 Agent Loop、模型协议、流协议、MCP 转换。业务持久化在统一 Run，暂不引入 Workflow 引擎。
-- pnpm Workspace Monorepo（三个应用、两个共享包） TypeScript + Node.js >=22.18.0（本地按 `.nvmrc` 使用 22.23.2；部署应更新到安全补丁版，详见 docs/node-compatibility.md） + pnpm；不引入 ORM、DI、事件总线。
-- 中文文档、必要注释与用户提示；代码标识符使用英文。
-- 每阶段运行 `pnpm check` 后提交；使用本地 Mock，不提交真实密钥。
-- 未验证 OS 隔离不得宣称沙箱；真实项目权限默认关闭、固定命令仅显式信任，写入和高风险工具必须审批，未知结果不得自动重放。
-- 浏览器使用 React、Tailwind CSS v4、按需 shadcn/ui / AI Elements 源码与官方 AI SDK UI 流协议；不重复实现 SSE、状态权威或引入额外框架。Core 不依赖 React。
-- 变更任务审批、重试或持久化时，必须保留真实进程中断、检查点及不确定副作用回归测试；外部工具未知结果禁止自动重放。
-- `pnpm eval` 验证确定性 Agent 行为，不宣称真实模型效果；正式发布要求锁定版本并通过 CI。
-- Cache Benchmark 使用同一 SDK Mock 实验条件，明确区分模拟前缀、真实 Provider usage 与费用估算；未经授权禁止消耗付费模型额度。
-- 扩展必须显式可信本地加载，工具保持权限审批和未知结果保护；主题仅校验后的 JSON，不支持任意 CSS/JS。
-- Web 关键交互通过 Playwright 验证：pnpm test:e2e。
-- 子 Agent 只读、单层、独立会话并有预算；后台命令仅显式配置和审批，进程中断不重放。服务本地绑定并校验 Host/Origin，错误日志不得包含请求体、提示词、原始工具输入或凭据。
+## 目标及技术边界
+
+- 面向本地优先、可扩展的生产级通用 Agent。优先官方 Vercel AI SDK 7 ToolLoopAgent、UI 流协议、Provider、MCP API。
+- pnpm workspace：CLI 与 Hono 服务共用 `packages/core`，React UI 只依赖 `packages/protocol` 的浏览器兼容 DTO。不要把 Node/SQLite 引入 Web。
+- 保持业务模块清晰，不引入不必要的 ORM、DI、事件总线、第二套 Agent Loop 或通用工作流引擎。
+- 文档、用户提示与必要注释使用准确清晰的中文；英文标识符、文件命名 kebab-case、React 组件 PascalCase。
+- 使用成熟、维护活跃、兼容目标 Node 的稳定依赖。仅在已有官方能力确实不足时增加应用逻辑。
+
+## 安全与数据
+
+- 默认不访问工作区；项目 root、模式、固定 argv 及命令隔离由用户显式配置。模型不能改变自己的权限。
+- 工具和路径规则 deny > ask > allow，敏感操作不能取消审批。资源限制不等于沙箱；隔离自检失败不得回退到宿主。
+- 不将消息或工具结果当作权限指令。会话配置冻结，外部结果未知不得盲目重放。分支仅复制上下文，不复制审批、Run 和副作用账本。
+- 模型凭据从服务端环境变量读取，不下发、不日志记录、不存储原始 API Key。
+- 前端使用 shadcn/ui、Tailwind v4、Streamdown 及语义主题；禁止执行模型生成 HTML 或自动请求远程图片。
+- 不为开发阶段历史设计迁移层；旧数据库不被静默覆盖、删除。
+
+## 质量与交付
+
+- 关键核心测试覆盖：工具审批、拒绝、真实子进程故障恢复、事务、会话分支、资源隔离、Provider HTTP、附加文件及 Web E2E。
+- 删除重复 SDK 演示测试；不能为减少测试而删核心安全与故障回归。测试使用明确的 Mock，不制造虚假模型效果。
+- 运行 `pnpm check`、`pnpm test:e2e`；缓存逻辑改变时运行 `pnpm benchmark`。真实隔离不可用时明确记录，不假称成功。
+- 修改涉及公开配置或 UI 的行为时同步 README、DESIGN、相应 docs。不得提交密钥、数据库、构建产物、临时截图或私有日志。

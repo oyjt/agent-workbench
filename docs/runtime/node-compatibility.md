@@ -1,6 +1,6 @@
 # Node.js 运行时兼容性与 SQLite 安全
 
-> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [最新架构](production-architecture.md) 为准。
+> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [当前架构](../architecture.md) 为准。
 
 ## 兼容性与安全部署分开
 

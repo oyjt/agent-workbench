@@ -4,8 +4,11 @@ import type { DatabaseSync } from 'node:sqlite'
 export function initializeSchema(db: DatabaseSync) {
   db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE')
   try {
-    const version=Number(db.prepare('PRAGMA user_version').get()?.user_version??0)
-    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()&&version!==1){
+    const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+    if (
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get() &&
+      version !== 1
+    ) {
       throw Error('数据目录使用旧版数据库，请选择新数据目录；旧文件未修改')
     }
     db.exec(`
@@ -46,6 +49,10 @@ export function initializeSchema(db: DatabaseSync) {
       );
     `)
     db.exec('PRAGMA user_version=1; COMMIT')
-  } catch (error) { db.exec('ROLLBACK'); db.close(); throw error }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    db.close()
+    throw error
+  }
   db.exec('PRAGMA journal_mode=WAL')
 }

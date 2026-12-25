@@ -6,7 +6,6 @@
     "apps/server/**/*.ts",
     "tests/**/*.ts",
     "benchmarks/**/*.ts",
-    "extensions/**/*.ts",
     "playwright.config.ts"
   ],
   "exclude": [

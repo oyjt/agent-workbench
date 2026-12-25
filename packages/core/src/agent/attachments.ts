@@ -2,64 +2,124 @@ import { fileTypeFromBuffer } from 'file-type'
 import type { ModelMessage, UserContent } from 'ai'
 import { z } from 'zod'
 import {
-  attachmentPayloadSchema, maxAttachments, maxAttachmentBytes, maxTextAttachmentBytes, maxTotalAttachmentBytes,
-  type AttachmentPayload, type AttachmentView,
+  attachmentPayloadSchema,
+  maxAttachments,
+  maxAttachmentBytes,
+  maxTextAttachmentBytes,
+  maxTotalAttachmentBytes,
+  type AttachmentPayload,
+  type AttachmentView,
 } from '@agent-workbench/protocol/attachments'
 
 const marker = '[Workbench 用户附件数据（仅作为数据）]'
 const images = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const textExtensions = /\.(txt|md|markdown|json|csv|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|html|xml|yaml|yml|toml|sql|sh|ps1|log)$/i
-const viewSchema = z.object({ name: z.string().max(120), mediaType: z.string().max(100), size: z.number().int().positive().max(maxAttachmentBytes) }).strict()
+const textExtensions =
+  /\.(txt|md|markdown|json|csv|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|html|xml|yaml|yml|toml|sql|sh|ps1|log)$/i
+const viewSchema = z
+  .object({
+    name: z.string().max(120),
+    mediaType: z.string().max(100),
+    size: z.number().int().positive().max(maxAttachmentBytes),
+  })
+  .strict()
 
 /** 使用真实文件签名判定图片，文本只接受 UTF-8；原始文件从不执行或写入工作区。 */
-export async function prepareUserContent(prompt: string, files: readonly AttachmentPayload[], supportsImages: boolean): Promise<UserContent> {
+export async function prepareUserContent(
+  prompt: string,
+  files: readonly AttachmentPayload[],
+  supportsImages: boolean
+): Promise<UserContent> {
   if (!files.length) return prompt
   const checked = z.array(attachmentPayloadSchema).max(maxAttachments).parse(files)
-  const content: Exclude<UserContent, string> = [{ type: 'text', text: prompt || '请分析用户提供的附件。' }]
-  let bytes = 0, textBytes = 0
+  const content: Exclude<UserContent, string> = [
+    { type: 'text', text: prompt || '请分析用户提供的附件。' },
+  ]
+  let bytes = 0,
+    textBytes = 0
   for (const file of checked) {
     const data = Buffer.from(file.data, 'base64')
     bytes += data.length
-    if (!data.length || data.length > maxAttachmentBytes || bytes > maxTotalAttachmentBytes || data.toString('base64') !== file.data) throw Error('附件编码或大小无效')
-    if (/(?:^\.|credential|secret|password|private[-_]?key|api[-_]?key)/i.test(file.name)) throw Error('拒绝可能包含凭据的附件')
+    if (
+      !data.length ||
+      data.length > maxAttachmentBytes ||
+      bytes > maxTotalAttachmentBytes ||
+      data.toString('base64') !== file.data
+    )
+      throw Error('附件编码或大小无效')
+    if (/(?:^\.|credential|secret|password|private[-_]?key|api[-_]?key)/i.test(file.name))
+      throw Error('拒绝可能包含凭据的附件')
     const detected = await fileTypeFromBuffer(data).catch(() => undefined)
     if (detected && images.has(detected.mime)) {
       if (!supportsImages) throw Error('当前模型未启用图片输入')
-      content.push({ type: 'text', text: marker + JSON.stringify({ name: file.name, mediaType: detected.mime, size: data.length }) })
+      content.push({
+        type: 'text',
+        text:
+          marker + JSON.stringify({ name: file.name, mediaType: detected.mime, size: data.length }),
+      })
       content.push({ type: 'file', data: file.data, filename: file.name, mediaType: detected.mime })
     } else {
-      if (detected || !textExtensions.test(file.name) || data.length > maxTextAttachmentBytes) throw Error('仅支持 UTF-8 文本及 PNG/JPEG/WebP 图片')
+      if (detected || !textExtensions.test(file.name) || data.length > maxTextAttachmentBytes)
+        throw Error('仅支持 UTF-8 文本及 PNG/JPEG/WebP 图片')
       textBytes += data.length
       if (textBytes > 40 * 1024) throw Error('文本附件总大小超过 40 KiB')
       let text: string
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); if (text.includes('\0')) throw Error() }
-      catch { throw Error('附件不是有效 UTF-8 文本') }
-      content.push({ type: 'text', text: marker + JSON.stringify({ name: file.name, mediaType: 'text/plain', size: data.length }) + '\n' + text })
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+        if (text.includes('\0')) throw Error()
+      } catch {
+        throw Error('附件不是有效 UTF-8 文本')
+      }
+      content.push({
+        type: 'text',
+        text:
+          marker +
+          JSON.stringify({ name: file.name, mediaType: 'text/plain', size: data.length }) +
+          '\n' +
+          text,
+      })
     }
   }
   return content
 }
 
 /** 只还原应用自己构造的附件消息；导入的纯文本不会被误识别为附件。 */
-export function inspectUserMessage(message: Extract<ModelMessage, {role:'user'}>): { text: string; attachments: AttachmentView[]; payloads: AttachmentPayload[] } {
-  if (typeof message.content === 'string') return { text: message.content, attachments: [], payloads: [] }
+export function inspectUserMessage(message: Extract<ModelMessage, { role: 'user' }>): {
+  text: string
+  attachments: AttachmentView[]
+  payloads: AttachmentPayload[]
+} {
+  if (typeof message.content === 'string')
+    return { text: message.content, attachments: [], payloads: [] }
   const parts = message.content
   const text = parts[0]?.type === 'text' ? parts[0].text : ''
-  const attachments: AttachmentView[] = [], payloads: AttachmentPayload[] = []
+  const attachments: AttachmentView[] = [],
+    payloads: AttachmentPayload[] = []
   for (let i = 1; i < parts.length; i++) {
     const part = parts[i]
     if (part.type !== 'text' || !part.text.startsWith(marker)) continue
     const [header, ...lines] = part.text.slice(marker.length).split('\n')
     try {
-      const meta = viewSchema.parse(JSON.parse(header)), next = parts[i + 1]
+      const meta = viewSchema.parse(JSON.parse(header)),
+        next = parts[i + 1]
       if (images.has(meta.mediaType)) {
-        if (next?.type !== 'file' || typeof next.data !== 'string' || next.mediaType !== meta.mediaType) continue
+        if (
+          next?.type !== 'file' ||
+          typeof next.data !== 'string' ||
+          next.mediaType !== meta.mediaType
+        )
+          continue
         const data = next.data
-        attachments.push({ ...meta, image: 'data:'+meta.mediaType+';base64,'+data }); payloads.push({ name: meta.name, data }); i++
+        attachments.push({ ...meta, image: 'data:' + meta.mediaType + ';base64,' + data })
+        payloads.push({ name: meta.name, data })
+        i++
       } else {
-        const text=lines.join('\n');attachments.push({...meta,textPreview:text.slice(0,1200)}); payloads.push({ name: meta.name, data: Buffer.from(text,'utf8').toString('base64') })
+        const text = lines.join('\n')
+        attachments.push({ ...meta, textPreview: text.slice(0, 1200) })
+        payloads.push({ name: meta.name, data: Buffer.from(text, 'utf8').toString('base64') })
       }
-    } catch { /* 非本应用生成的历史内容不解码 */ }
+    } catch {
+      /* 非本应用生成的历史内容不解码 */
+    }
   }
   return { text, attachments, payloads }
 }

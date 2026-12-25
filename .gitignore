@@ -4,13 +4,15 @@ dist/
 .env.*
 !.env.example
 .workbench/
-.workflow-data/
-.well-known/
 .swc/
-audit-workflow-manifest.json
 coverage/
 *.sqlite*
 mcp.local.json
 apps/web/dist/
 test-results/
 playwright-report/
+
+# 旧运行生成物仅忽略，不加载或迁移。
+.workflow-data/
+.well-known/
+audit-workflow-manifest.json
