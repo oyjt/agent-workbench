@@ -39,7 +39,16 @@ function App(){
  const fail=(error:unknown)=>setNotice(error instanceof Error?error.message:'操作失败，请检查本地服务')
  const select=useCallback(async(id:string)=>{if(busyRef.current)return;const s=await api<Session>(path(id));update(s);setLive(null);setUserText('');setTaskMode(false);setSidebar(false);await list()},[list,update])
  const newChat=useCallback(async()=>{if(busyRef.current)return;const result=await api<Session>('/api/sessions',{});await select(result.id);return result},[select])
- const reload=useCallback(async(id=currentRef.current?.id)=>{if(!id)return;const value=await api<Session>(path(id));if(currentRef.current?.id===id||!currentRef.current)update(value);await list()},[list,update])
+ const reload=useCallback(async(id=currentRef.current?.id,settleStream=false)=>{
+  if(!id)return
+  const value=await api<Session>(path(id))
+  if(currentRef.current?.id===id||!currentRef.current){
+   // 权威历史与临时流式消息在同一个 React 更新批次交接，不能等待异步列表刷新后才清除。
+   if(settleStream){setLive(null);setUserText('')}
+   update(value)
+  }
+  await list()
+ },[list,update])
  useEffect(()=>{let closed=false;void (async()=>{try{const result=await list();if(closed)return;const last=localStorage.getItem('aw-session');if(last&&result.sessions.some(s=>s.id===last))await select(last);else if(result.sessions.length)await select(result.sessions[0].id);else await newChat();setNotice('本地工作台已连接')}catch{if(!closed)setNotice('连接失败，请检查本地服务配置')}})();return()=>{closed=true}},[list,select,newChat])
  useEffect(()=>{const el=conversation.current;if(el)el.scrollTop=el.scrollHeight},[live,current,userText])
  useEffect(()=>{
@@ -61,7 +70,7 @@ function App(){
    for await(const message of readUIMessageStream({stream,message:mode==='resume'?seedApproval(session):undefined,onError:()=>setNotice('运行中断，正在同步权威会话状态')}))setLive(structuredClone(message))
    setNotice('运行状态已同步')
   }catch{setNotice('传输中断或会话状态已变更，正在同步')}
-  finally{try{await reload(id);setLive(null);setUserText('')}catch{setNotice('无法读取会话，刷新后重试')}busyRef.current=false;setBusy(false)}
+  finally{try{await reload(id,true)}catch{setNotice('无法读取会话，刷新后重试')}busyRef.current=false;setBusy(false)}
  }
  async function approve(id:string,allow:boolean){
   const session=currentRef.current;if(!session||approvalBusy||busyRef.current)return

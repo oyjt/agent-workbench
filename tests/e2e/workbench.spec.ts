@@ -24,7 +24,25 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
  await expect(page.getByText('工具审批：sum')).toBeVisible()
  expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(id)
  await screen(page,'01-approval-dark')
- await page.getByRole('button',{name:'批准',exact:true}).click()
+ // 让会话列表请求保持未完成，验证流式消息切换到权威历史时不会重复展示。
+ let listPending=false
+ let releaseList!:()=>void
+ const listGate=new Promise<void>(resolve=>{releaseList=resolve})
+ await page.route('**/api/sessions',async route=>{
+  if(route.request().method()!=='GET'){await route.continue();return}
+  listPending=true
+  await listGate
+  await route.continue()
+ })
+ try{
+  await page.getByRole('button',{name:'批准',exact:true}).click()
+  await expect.poll(()=>listPending,{timeout:15000}).toBe(true)
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  await expect(page.getByText('任务完成：61',{exact:true})).toHaveCount(1)
+ }finally{releaseList()}
+ // 等待请求真正通过及会话恢复可输入，再移除路由。
+ await expect(page.getByRole('textbox',{name:'输入消息'})).toBeEnabled()
+ await page.unroute('**/api/sessions')
  await expect(page.getByText('任务完成：61',{exact:true})).toBeVisible({timeout:15000})
  await page.getByRole('button',{name:'Token 用量'}).click()
  await expect(page.getByRole('heading',{name:'Token 与缓存'})).toBeVisible()
