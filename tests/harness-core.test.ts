@@ -13,7 +13,7 @@ import { builtinTools } from '@agent-workbench/core/tools/builtin'
 const usage={inputTokens:{total:100,noCache:20,cacheRead:70,cacheWrite:10},outputTokens:{total:12,text:10,reasoning:2}}
 const stop={unified:'stop' as const,raw:'stop'}
 const streamModel=()=>new MockLanguageModelV4({doStream:async()=>({stream:simulateReadableStream({chunks:[{type:'text-start',id:'text'},{type:'text-delta',id:'text',delta:'结果已完成'},{type:'text-end',id:'text'},{type:'finish',finishReason:stop,usage}]})})})
-const env:Environment={tools:builtinTools,policy:{},sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{}}
+const env:Environment={tools:builtinTools,policy:{},close:async()=>{}}
 describe('缓存感知核心',()=>{
  it('静态 prompt、工具排序和动态上下文增量确定',()=>{
   expect(stableInstructions([{id:'b',order:2,text:'B'},{id:'a',order:1,text:'A'}])).toEqual(stableInstructions([{id:'a',order:1,text:'A'},{id:'b',order:2,text:'B'}]))

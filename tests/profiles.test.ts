@@ -36,7 +36,7 @@ it('模型目录仅接受环境变量凭据；配置及项目规则不会扩大�
    const rules=await environment.tools.read_project_rules.execute?.({path:'src'},{toolCallId:'r',messages:[],context:{}})
    expect(JSON.stringify(rules)).toContain('局部规则')
    expect(environment.tools.replace_text).toBeUndefined()
-   const run=store.start('s','开始',undefined,delta);store.complete(run,run.messages)
+   const run=store.start('s','开始',delta);store.complete(run,run.messages)
    expect((await contextForTurn(store,'s',environment))?.message).toBeUndefined()
    await writeFile(join(project,'AGENTS.md'),'修改后的规则')
    expect(JSON.stringify((await contextForTurn(store,'s',environment))?.message)).toContain('修改后的规则')

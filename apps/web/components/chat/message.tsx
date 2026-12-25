@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useState } from 'react'
-import { BrainCircuit, Check, Copy, FileCode2 } from 'lucide-react'
+import { BrainCircuit, Check, Copy, FileCode2, GitBranch, RefreshCw } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
@@ -25,7 +25,7 @@ export function liveEntries(message: UIMessage): Entry[] {
   })
 }
 
-export const Message = memo(function Message({ entry, streaming = false }: { entry: Entry; streaming?: boolean }) {
+export const Message = memo(function Message({ entry, streaming = false, onBranch, onRetry }: { entry: Entry; streaming?: boolean; onBranch?: () => void; onRetry?: () => void }) {
   const [copied, setCopied] = useState(false)
   if (entry.role === 'tool' || entry.role === 'context') return (
     <details className="my-1 rounded-xl border bg-tool px-3 py-2 text-xs text-muted-foreground">
@@ -51,6 +51,8 @@ export const Message = memo(function Message({ entry, streaming = false }: { ent
         <Button variant="ghost" size="icon-sm" title="复制消息" aria-label="复制消息" onClick={async () => {
           try { await navigator.clipboard.writeText(entry.text); setCopied(true); setTimeout(() => setCopied(false), 1800) } catch { setCopied(false) }
         }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</Button>
+        {onRetry&&<Button variant="ghost" size="icon-sm" title="在新分支重新生成" aria-label="在新分支重新生成" onClick={onRetry}><RefreshCw size={14}/></Button>}
+        {onBranch&&<Button variant="ghost" size="icon-sm" title="编辑并创建分支" aria-label="编辑并创建分支" onClick={onBranch}><GitBranch size={14}/></Button>}
       </div>}
     </div>
   </article>

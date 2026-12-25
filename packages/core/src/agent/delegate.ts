@@ -13,7 +13,7 @@ export function delegateTool(store:AppStore,run:ChatRun,model:LanguageModel,env:
   execute:async({tasks},options)=>{
    if(tasks.length+store.childCount(run.id)>2)return {status:'rejected',message:'每次任务累计最多两个子 Agent'}
    const tools:ToolSet=Object.fromEntries(Object.entries(env.tools).filter(([name])=>readonlyTools.has(name)&&permission(name,env.tools,env.policy)==='allow'))
-   const childEnv:Environment={tools,policy:env.policy,sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{}}
+   const childEnv:Environment={tools,policy:env.policy,close:async()=>{}}
    const children=tasks.map(task=>{
     const session=randomUUID()
     store.ensureSession(session,'child:'+run.id)

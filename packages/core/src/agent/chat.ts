@@ -24,7 +24,7 @@ export function contextArchiveTool(store:AppStore,session:string){
 }
 // 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
 export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal,options:{child?:boolean;limits?:ReturnType<typeof runLimits>}={}):Promise<ChatResult>{
- if(run.status==='reconcile')return {status:'reconcile',message:'工具结果或虚拟状态不确定，请人工核实后放弃任务。'}
+ if(run.status==='reconcile')return {status:'reconcile',message:'工具结果不确定，请人工核实后放弃任务。'}
  if(run.status==='awaiting')return {status:'awaiting'}
  const limits=options.limits??runLimits(env.harness?.env)
  const abort=new AbortController()

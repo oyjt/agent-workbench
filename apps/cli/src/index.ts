@@ -13,7 +13,7 @@ import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
-const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
+const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
 type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
@@ -39,7 +39,7 @@ async function main(){
     const signal=AbortSignal.any([active.signal,AbortSignal.timeout(runLimits(runtimeEnv).timeout)])
     stdout.write('助手：')
     try{
-      let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId,await contextForTurn(store,session,environment))
+      let run=input===undefined?store.claim(session):store.start(session,input,await contextForTurn(store,session,environment))
       while(true){
         const result=await streamChat(store,run,model,environment,budget,emit,signal)
         if(result.status==='completed'){stdout.write('\n');return true}
@@ -52,7 +52,7 @@ async function main(){
           store.decide(session,item.id,decision)
         }
         signal.throwIfAborted()
-        run=store.claim(session,environment.sandboxId)
+        run=store.claim(session)
       }
     }catch(error){
       stdout.write('\n'+(signal.aborted?'已取消，可恢复或放弃。':error instanceof Error?error.message:'运行失败')+'\n')
@@ -95,7 +95,6 @@ async function main(){
         }else if(input==='/jobs'){console.log(JSON.stringify(store.jobs(session),null,2))
         }else if(input.startsWith('/cancel-job ')){try{if(!environment.jobs)throw Error();console.log(await environment.jobs.cancel(store,session,input.slice(12).trim()))}catch{console.log('任务无法取消或不属于当前会话')}}
         else if(input==='/runs'){console.log(JSON.stringify(store.listRuns(session),null,2))
-        }else if(input==='/legacy'){console.log(JSON.stringify(store.legacyTasks(),null,2))
         }else if(input==='/usage'){console.log(JSON.stringify(store.usage(session),null,2))
         }else if(input==='/compact'){try{console.log(JSON.stringify(compactSession(store,session,budget,'manual')??{message:'没有可安全压缩的历史'},null,2))}catch(e){console.log(e instanceof Error?e.message:'压缩失败')}
         }else if(input==='/abandon'){

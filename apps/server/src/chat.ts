@@ -9,6 +9,7 @@ import { contextBudget } from '@agent-workbench/core/agent/context'
 import {loadProfiles,profileEnvironment,publicProfile,type ModelProfile} from '@agent-workbench/core/config/index'
 import { createModel } from '@agent-workbench/core/providers/index'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
+import type {Entry,Transcript} from '@agent-workbench/protocol/api'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
 const idSchema=z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -18,11 +19,11 @@ const inputSchema=z.discriminatedUnion('action',[
 ])
 
 // 历史只从可信 SQLite 读取；不下发供应商元数据、密钥或推理内容。
-export function visibleHistory(messages:ModelMessage[]){
-  return messages.flatMap(message=>{
-    if(typeof message.content==='string')return message.role==='user'||message.role==='assistant'?[{role:message.role==='user'&&message.content.startsWith('[Workbench 当前运行上下文数据')?'context':message.role,text:message.content}]:[]
+export function visibleHistory(messages:ModelMessage[]):Entry[]{
+  return messages.flatMap((message,messageIndex)=>{
+    if(typeof message.content==='string')return message.role==='user'||message.role==='assistant'?[{role:message.role==='user'&&message.content.startsWith('[Workbench 当前运行上下文数据')?'context':message.role,text:message.content,messageIndex}]:[]
     return message.content.flatMap(part=>{
-      if(part.type==='text')return [{role:message.role,text:part.text}]
+      if(part.type==='text')return [{role:message.role,text:part.text,messageIndex}]
       if(part.type==='tool-call')return [{role:'tool',text:'调用 '+part.toolName,input:part.input,callId:part.toolCallId}]
       if(part.type==='tool-result')return [{role:'tool',text:'结果 '+part.toolName,output:part.output,callId:part.toolCallId}]
       if(part.type==='tool-approval-response')return [{role:'tool',text:part.approved?'已批准工具':'已拒绝工具'}]
@@ -48,8 +49,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   const starting=new Map<string,Promise<void>>(),running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
   function profileFor(id:string){
    idSchema.parse(id)
-   const row=store.db.prepare('SELECT scope,profile FROM sessions WHERE id=?').get(id)
-   if(!row)throw Error('会话不存在')
+   const row=store.session(id)
    const candidates=row.profile?[profiles.get(String(row.profile))]:[profiles.get(defaultProfile!.id),...profiles.values()]
    return candidates.find(p=>p?.scope===row.scope)
   }
@@ -69,19 +69,70 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   function check(id:string){if(!profileFor(id))throw Error('会话配置已变化，仅允许读取');return id}
   function detail(id:string,readOnly=false){
     const state=readOnly?{status:'readonly' as const}:store.state(id),row=store.activeRow(id)
-    const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
-    const resumeTools=row&&!readOnly?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    const runs=store.listRuns(id),entry=profileFor(id);return {id,model:entry?publicProfile(entry.profile):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[],jobs:store.jobs(id)}
+    const messages=store.sessionMessages(id)
+    const resumeTools=row&&!readOnly?store.decidedApprovals(String(row.id)).map(a=>({...a,dynamic:toolTypes[a.tool]==='dynamic'})):[]
+    const runs=store.listRuns(id),entry=profileFor(id),{scope:_,...metadata}=store.session(id);return {...metadata,model:entry?publicProfile(entry.profile):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[],jobs:store.jobs(id)}
   }
   app.get('/api/models',c=>c.json({defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile)}))
-  app.get('/api/sessions',c=>c.json({sessions:store.listSessionOverview(profiles.get(defaultProfile!.id)!.scope).map(s=>{const entry=profileFor(s.id);return {...s,compatible:!!entry,title:detail(s.id,!entry).history.find(m=>m.role==='user')?.text.slice(0,70)}}),model:{provider:defaultProfile!.config.provider,id:defaultProfile!.config.model},defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile),harness:harnessInfo}))
+  const filters=z.object({q:z.string().trim().max(100).default(''),archived:z.enum(['0','1']).default('0')})
+  const transcriptSchema=z.object({
+    version:z.literal(1),title:z.string().trim().min(1).max(120),
+    messages:z.array(z.object({role:z.enum(['user','assistant']),text:z.string().min(1).max(32000)}).strict()).max(1000),
+  }).strict()
+  app.get('/api/sessions',c=>{
+    const {q,archived}=filters.parse(c.req.query())
+    const sessions=store.listSessionOverview(profiles.get(defaultProfile!.id)!.scope,q,archived==='1')
+      .map(s=>({...s,compatible:!!profileFor(s.id)}))
+    return c.json({sessions,model:{provider:defaultProfile!.config.provider,id:defaultProfile!.config.model},
+      defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile),harness:harnessInfo})
+  })
   app.post('/api/sessions',async c=>{
-   const body=z.object({profile:idSchema.optional()}).strict().parse(await c.req.json())
-   const selected=profiles.get(body.profile??defaultProfile!.id)
-   if(!selected)throw Error('模型配置不可用')
-   const id=randomUUID();store.ensureSession(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined);return c.json(detail(id),201)
+    const body=z.object({profile:idSchema.optional()}).strict().parse(await c.req.json())
+    const selected=profiles.get(body.profile??defaultProfile!.id)
+    if(!selected)throw Error('模型配置不可用')
+    const id=randomUUID()
+    store.ensureSession(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined)
+    return c.json(detail(id),201)
+  })
+  app.post('/api/sessions/import',async c=>{
+    const body=z.object({profile:idSchema.optional(),transcript:transcriptSchema}).strict().parse(await c.req.json())
+    const selected=profiles.get(body.profile??defaultProfile!.id)
+    if(!selected)throw Error('模型配置不可用')
+    const id=randomUUID()
+    store.importTranscript(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined,undefined,body.transcript.title,body.transcript.messages.map(m=>({role:m.role,content:m.text})))
+    return c.json(detail(id),201)
   })
   app.get('/api/sessions/:id',c=>{const id=idSchema.parse(c.req.param('id'));return c.json(detail(id,!profileFor(id)))})
+  app.post('/api/sessions/:id/metadata',async c=>{
+    const id=idSchema.parse(c.req.param('id'))
+    const body=z.object({title:z.string().trim().min(1).max(120).optional(),pinned:z.boolean().optional(),archived:z.boolean().optional()}).strict().parse(await c.req.json())
+    if(body.archived&&(starting.has(id)||running.has(id)))return c.json({error:'运行中的会话不能归档'},409)
+    store.updateSession(id,body)
+    return c.json(detail(id,!profileFor(id)))
+  })
+  app.post('/api/sessions/:id/delete',async c=>{
+    const id=idSchema.parse(c.req.param('id'));z.object({}).strict().parse(await c.req.json())
+    if(starting.has(id)||running.has(id))return c.json({error:'运行中的会话不能删除'},409)
+    store.deleteSession(id)
+    const old=environments.get(id);environments.delete(id)
+    if(old)await (await old).close()
+    return c.json({deleted:true})
+  })
+  app.post('/api/sessions/:id/fork',async c=>{
+    const id=check(c.req.param('id'))
+    const body=z.object({before:z.number().int().nonnegative().optional()}).strict().parse(await c.req.json())
+    if(starting.has(id)||running.has(id))return c.json({error:'运行中的会话不能分支'},409)
+    const target=randomUUID(),draft=body.before===undefined?undefined:store.history(id)[body.before]?.content
+    store.forkSession(id,target,body.before)
+    return c.json({session:detail(target),draft:typeof draft==='string'?draft:undefined},201)
+  })
+  app.get('/api/sessions/:id/export',c=>{
+    const id=idSchema.parse(c.req.param('id')),meta=store.session(id)
+    const transcript:Transcript={version:1,title:meta.title,messages:visibleHistory(store.history(id)).flatMap(entry=>
+      (entry.role==='user'||entry.role==='assistant')&&entry.text?[{role:entry.role,text:entry.text}]:[])}
+    if(c.req.query('format')==='markdown')return c.text('# '+meta.title+'\n\n'+transcript.messages.map(m=>'## '+(m.role==='user'?'用户':'助手')+'\n\n'+m.text).join('\n\n'))
+    return c.json(transcript)
+  })
   app.get('/api/sessions/:id/jobs',c=>{const id=idSchema.parse(c.req.param('id'));profileFor(id);return c.json(store.jobs(id))})
   app.post('/api/sessions/:id/jobs/:job/cancel',async c=>{
    const id=check(c.req.param('id')),job=z.uuid().parse(c.req.param('job'));z.object({}).strict().parse(await c.req.json())
@@ -89,7 +140,6 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
    if(!env?.jobs)throw Error('当前进程没有后台任务')
    await env.jobs.cancel(store,id,job);return c.json(detail(id))
   })
-  app.get('/api/legacy-tasks',c=>c.json(store.legacyTasks()))
   app.get('/api/sessions/:id/runs',c=>c.json(store.listRuns(check(c.req.param('id')))))
   app.get('/api/sessions/:id/runs/:run/events',c=>c.json(store.events(check(c.req.param('id')),idSchema.parse(c.req.param('run')),z.coerce.number().int().min(0).parse(c.req.query('after')??0))))
   app.get('/api/sessions/:id/usage',c=>c.json(store.usage(check(c.req.param('id')))))
@@ -111,7 +161,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const profile=profileFor(id)!;const env=await environment(id,profile)
     if(await sessionScope(profile.profile.config,env.tools,profile.env,env.harness?.scope)!==profile.scope)return c.json({error:'执行环境配置已变化'},409)
     if(closing)return c.json({error:'服务正在关闭'},503)
-    const run=body.action==='send'?store.start(id,body.text,env.sandboxId,await contextForTurn(store,id,env)):store.claim(id,env.sandboxId)
+    const run=body.action==='send'?store.start(id,body.text,await contextForTurn(store,id,env)):store.claim(id)
     if(run.status!=='running')return c.json({error:'请检查待审批或待核实状态'},409)
     const abort=new AbortController()
     running.set(id,abort)

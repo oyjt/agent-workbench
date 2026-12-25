@@ -16,7 +16,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
   const prior=new AppStore(join(dir,'workbench.sqlite'));prior.ensureSession('old','old-scope');const oldRun=prior.start('old','旧会话历史');prior.complete(oldRun,[...oldRun.messages,{role:'assistant',content:'保留原会话'}]);prior.close()
   const net=createServer().listen(0,'127.0.0.1');await once(net,'listening');const port=(net.address() as AddressInfo).port;await new Promise<void>(r=>net.close(()=>r()))
   const base='http://127.0.0.1:'+port
-  const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
+  const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
   let logs='';child.stdout?.on('data',c=>logs+=String(c));child.stderr?.on('data',c=>logs+=String(c))
   async function request(path:string,body?:unknown,headers:Record<string,string>={}){
     return fetch(base+path,{headers:{...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})})
@@ -38,7 +38,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     expect(invalid.headers.get('cache-control')).toBe('no-store')
     expect(await invalid.json()).toMatchObject({code:'INVALID_INPUT',requestId:invalid.headers.get('x-request-id')})
     expect(logs).not.toContain('DO_NOT_LOG_RAW_PAYLOAD')
-    expect(await (await request('/api/legacy-tasks')).json()).toEqual([])
+    expect((await request('/api/legacy-tasks')).status).toBe(404)
     const old=await (await request('/api/sessions/old')).json() as {readOnly:boolean;history:unknown}
     expect(old.readOnly).toBe(true);expect(JSON.stringify(old.history)).toContain('保留原会话')
     expect((await request('/api/sessions/old/chat',{action:'send',text:'不能重跑'})).status).toBe(400)
@@ -71,7 +71,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     await request(path+'/approval',{id:denied.id,allow:false})
     await stream({action:'resume'},{id:'resume',role:'assistant',parts:[{type:'tool-replace_text',toolCallId:denied.toolCallId,state:'approval-responded',input:denied.input,approval:{id:denied.id,approved:false}}]})
     expect((await state()).state.status).toBe('idle');expect(await readFile(join(dir,'sample.txt'),'utf8')).toBe('version=2\n')
-    const cli=spawn(process.execPath,['apps/cli/src/index.ts','--session',created.id,'--prompt','CLI 共享历史'],{env:{...process.env,AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'dummy',AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
+    const cli=spawn(process.execPath,['apps/cli/src/index.ts','--session',created.id,'--prompt','CLI 共享历史'],{env:{...process.env,AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'dummy',AGENT_PERMISSIONS:'',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
     const [cliCode]=await once(cli,'exit')
     expect(cliCode).toBe(0)
     expect((await state()).history.some(m=>m.text==='CLI 共享历史')).toBe(true)

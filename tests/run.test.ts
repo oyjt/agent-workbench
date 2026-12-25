@@ -9,7 +9,7 @@ import {MockLanguageModelV4} from 'ai/test'
 import {simulateReadableStream} from 'ai'
 const usage={inputTokens:{total:10,noCache:10,cacheRead:0,cacheWrite:0},outputTokens:{total:2,text:2,reasoning:0}}
 const plan=[{id:'read',title:'阅读需求',status:'succeeded'},{id:'verify',title:'检查结果',status:'pending'}]
-const env:Environment={tools:{},policy:{},sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{}}
+const env:Environment={tools:{},policy:{},close:async()=>{}}
 function reply():Awaited<ReturnType<MockLanguageModelV4['doStream']>>{return {stream:simulateReadableStream({chunks:[{type:'text-start',id:'txt'},{type:'text-delta',id:'txt',delta:'已完成'},{type:'text-end',id:'txt'},{type:'finish',finishReason:{unified:'stop',raw:'stop'},usage}]})}}
 it('真实 SDK 计划工具、逐步持久化检查点与 SQLite 重开恢复',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-run-')),db=join(dir,'db.sqlite')
@@ -61,12 +61,9 @@ it('真实独立进程在工具已提交但消息检查点丢失后退出：禁�
   expect(store.events('crash',run.id).map(e=>e.type)).toContain('tool.completed')
  }finally{store.close();await rm(dir,{recursive:true,force:true})}
 })
-it('旧 Workflow 记录仍只读保留，计划不能跨会话或使用重复 ID',()=>{
+it('计划不能跨会话或使用重复 ID',()=>{
  const store=new AppStore()
  try{
-  store.db.exec("CREATE TABLE tasks(id TEXT,goal TEXT,status TEXT,plan TEXT,progress INTEGER,result TEXT,created INTEGER); INSERT INTO tasks VALUES ('old','旧任务','running',NULL,0,NULL,1)")
-  expect(store.legacyTasks()).toMatchObject([{id:'old',status:'running',requiresLegacyRunner:true}])
-  expect(store.db.prepare("SELECT status FROM tasks WHERE id='old'").get()?.status).toBe('running')
   store.ensureSession('s','scope');const run=store.start('s','计划')
   expect(()=>store.updatePlan(run.id,[plan[0],plan[0]])).toThrow()
   store.updatePlan(run.id,plan)

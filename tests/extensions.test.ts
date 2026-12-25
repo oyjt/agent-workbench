@@ -44,7 +44,7 @@ describe('可信扩展与 SDK 工具发现',()=>{
  })
  it('preset 共享 runtime；planning 不暴露 Bash，research deny 不被 allow 放宽',async()=>{
   const plan=await openEnvironment({AGENT_PRESET:'planning'})
-  try{expect(Object.keys(plan.tools).sort()).toEqual(['current_time']);expect(plan.sandbox).toBeUndefined()}finally{await plan.close()}
+  try{expect(Object.keys(plan.tools).sort()).toEqual(['current_time'])}finally{await plan.close()}
   const research=await openEnvironment({AGENT_PRESET:'research',AGENT_PERMISSIONS:'{"bash":"allow"}'})
   try{expect(research.policy.bash).toBe('deny')}finally{await research.close()}
  })
@@ -58,13 +58,13 @@ describe('可信扩展与 SDK 工具发现',()=>{
   const store=new AppStore()
   try{
    store.ensureSession('s','scope')
-   let run=store.start('s','first',undefined,await contextForTurn(store,'s',env))
+   let run=store.start('s','first',await contextForTurn(store,'s',env))
    expect(run.messages.length).toBe(2)
    await streamChat(store,run,normal(),env,64000,()=>{})
    const old=store.contextHash('s')
    const same=await contextForTurn(store,'s',env);expect(same?.message).toBeUndefined()
    value='B'
-   run=store.start('s','second',undefined,await contextForTurn(store,'s',env))
+   run=store.start('s','second',await contextForTurn(store,'s',env))
    expect(JSON.stringify(run.messages)).toContain('B')
    store.pause(run);store.abandon('s')
    expect(store.contextHash('s')).toBe(old)

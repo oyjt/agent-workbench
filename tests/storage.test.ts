@@ -32,7 +32,7 @@ async function paths(){
   return {dir,db:join(dir,'workbench.sqlite'),marker:join(dir,'marker.txt')}
 }
 function environment(marker:string):Environment{
-  return {tools:{mcp_mock_effect:tool({description:'模拟外部变更',inputSchema:z.object({value:z.string()}),execute:async()=>{await appendFile(marker,'effect\n');return {ok:true}}})},policy:{},sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{}}
+  return {tools:{mcp_mock_effect:tool({description:'模拟外部变更',inputSchema:z.object({value:z.string()}),execute:async()=>{await appendFile(marker,'effect\n');return {ok:true}}})},policy:{},close:async()=>{}}
 }
 it('批准先落盘，重新打开 SQLite 后继续官方 Agent，已成功工具结果不重放',async()=>{
   const {dir,db,marker}=await paths()
@@ -76,18 +76,18 @@ it('独立进程在副作用与结果记账之间退出：未知状态拒绝重�
     expect(store.state('crash').status).toBe('idle')
   }finally{store.close();await rm(dir,{recursive:true,force:true})}
 },20_000)
-it('同一会话不允许并发 owner，配置作用域不混用，虚拟状态丢失明确阻塞',async()=>{
+it('同一会话不允许并发 owner，配置作用域不混用，不确定工具结果明确阻塞',async()=>{
   const {dir,db}=await paths(),a=new AppStore(db),b=new AppStore(db)
   try{
     a.ensureSession('s','scope')
     expect(()=>b.ensureSession('s','other')).toThrow('配置')
-    const run=a.start('s','写虚拟文件','sandbox-1')
+    const run=a.start('s','写文件')
     expect(()=>b.claim('s')).toThrow('运行')
     expect(()=>b.start('s','重复')).toThrow()
-    expect(a.claimEffect(run.id,'bash1','bash',{command:'echo test'})).toEqual({kind:'execute'})
-    a.finishEffect(run.id,'bash1',{stdout:'',exitCode:0})
+    expect(a.claimEffect(run.id,'write1','create_file',{path:'test.txt',text:'hello'})).toEqual({kind:'execute'})
+    a.finishEffect(run.id,'write1',{ok:true})
     a.pause(run)
-    expect(b.claim('s','sandbox-2').status).toBe('reconcile')
+    expect(b.claim('s').status).toBe('reconcile')
   }finally{a.close();b.close();await rm(dir,{recursive:true,force:true})}
 })
 it('官方上下文 compaction 保留用户约束、当前审批和工具链，原历史不变',()=>{
