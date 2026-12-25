@@ -6,7 +6,8 @@
 
 ## 快速开始
 
-要求 Node.js 24、pnpm 11.25.0。
+最低功能兼容版本：Node.js 22.18.0；本地开发版本为 22.23.2（`.nvmrc`），pnpm 11.25.0。
+生产或处理不可信数据请使用已修复安全问题的 Node.js 22.24.0、24.24.0、26.15.1 或对应分支更新的安全补丁版本，见[运行时兼容性与 SQLite 安全](docs/node-compatibility.md)。22.23.2 仅保留开发兼容验证，不是安全部署版本。
 
 ```bash
 pnpm install --frozen-lockfile
