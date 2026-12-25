@@ -5,7 +5,6 @@
     "apps/cli/**/*.ts",
     "apps/server/**/*.ts",
     "tests/**/*.ts",
-    "workflows/**/*.ts",
     "benchmarks/**/*.ts",
     "extensions/**/*.ts",
     "playwright.config.ts"

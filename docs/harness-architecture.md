@@ -1,5 +1,7 @@
 # Harness 优化架构设计
 
+> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [最新架构](production-architecture.md) 为准。
+
 ## 模块边界
 
 ```text

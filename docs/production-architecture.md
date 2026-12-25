@@ -26,3 +26,12 @@
 ## 迁移安全
 
 不清空历史、不重置 SQLite、不把 Workflow 的测试入口当产品能力。已批准工具以实际冻结 ID 和输入绑定；结果不确定时不自动重放。原有数据库留存，未完成旧 Workflow 在旧版本可处理，完成迁移后只读查看（不伪造完成）。实际生产部署不默认使用 Local World。产品不开放公网，远程授权需独立设计。
+
+
+## Phase 2：统一运行语义
+
+`ToolLoopAgent` 为唯一模型工具循环。SDK 模型调用 callback 记账与记录工具指纹；step-end 回调保存官方累计 response messages，完整历史只在完成时提交。模型调用或工具执行中断时，优先从已有检查点继续；若已提交副作用却没有可信的对应工具结果或已审批调用，停止并进入 reconcile（拒绝以新 toolCallId 重演）。外部操作的 exactly-once 不作保证。
+
+SQLite 使用增量表 run_events / run_plans 与旧 chat_runs/approvals/effects。Plan 由当前 run 的 update_plan 工具维护，不创建第二个调度器。事件只记录执行 ID、指纹、状态和计划，不额外记录 Provider 原始请求或密钥。原有 tasks / task_approvals / task_artifacts 不删除；只读查询不启动旧 World。旧未完成任务须在旧代码与备份目录安全核实，禁止自动迁移或执行。
+
+移除直接 Workflow/World 依赖与独立运行入口（旧 just-bash 官方适配器暂仍间接带入 Harness/Workflow，不启动后者）和专用演示工具 record_result、旧任务 UI/CLI；测试中已淘汰的 Workflow/Harness PoC 由新的实际子进程中断、计划持久化及真实工具链验证替代。历史审计仍保留在 Git 历史中。

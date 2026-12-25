@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { modelMessageSchema, type ModelMessage, type ToolApprovalResponse } from 'ai'
 import { z } from 'zod'
+import {planSchema,type PlanItem,type RunSummary,type RunEvent} from '@agent-workbench/protocol/run'
 
 const sessionIdSchema=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const messageSchema=z.array(modelMessageSchema)
@@ -59,12 +60,20 @@ export class AppStore{
       CREATE TABLE IF NOT EXISTS context_archives(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(session,id));
       CREATE TABLE IF NOT EXISTS context_snapshots(session TEXT PRIMARY KEY REFERENCES sessions(id),source_count INTEGER NOT NULL,source_hash TEXT NOT NULL,messages TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS context_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),created INTEGER NOT NULL,detail TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL REFERENCES chat_runs(id),type TEXT NOT NULL,created INTEGER NOT NULL,data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS run_events_run_id ON run_events(run,id);
+      CREATE TABLE IF NOT EXISTS run_plans(run TEXT PRIMARY KEY REFERENCES chat_runs(id),items TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS effects(
         run TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,output TEXT,
         PRIMARY KEY(run,call_id)
       );
     `)
     this.transaction(()=>{
+      const runColumns=this.db.prepare('PRAGMA table_info(chat_runs)').all().map(row=>row.name)
+      if(!runColumns.includes('created'))this.db.exec('ALTER TABLE chat_runs ADD COLUMN created INTEGER')
+      if(!runColumns.includes('updated'))this.db.exec('ALTER TABLE chat_runs ADD COLUMN updated INTEGER')
       const columns=this.db.prepare('PRAGMA table_info(model_calls)').all().map(row=>row.name)
       if(!columns.includes('tool_manifest'))this.db.exec('ALTER TABLE model_calls ADD COLUMN tool_manifest TEXT')
       if(!columns.includes('tool_delta'))this.db.exec('ALTER TABLE model_calls ADD COLUMN tool_delta TEXT')
@@ -97,7 +106,8 @@ export class AppStore{
     return this.transaction(()=>{
       if(this.activeRow(session))throw Error('存在未完成任务，请先恢复或放弃')
       const id=randomUUID(),messages=[...this.history(session),...(delta?.message?[delta.message]:[]),{role:'user' as const,content:input}]
-      this.db.prepare("INSERT INTO chat_runs(id,session,status,messages,owner,pid,sandbox_id) VALUES (?,?,'running',?,?,?,?)").run(id,session,JSON.stringify(messages),this.owner,process.pid,sandboxId??null)
+      this.db.prepare("INSERT INTO chat_runs(id,session,status,messages,owner,pid,sandbox_id,created,updated) VALUES (?,?,'running',?,?,?,?,?,?)").run(id,session,JSON.stringify(messages),this.owner,process.pid,sandboxId??null,Date.now(),Date.now())
+      this.event(id,'run.started',{})
       if(delta)this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id,delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
@@ -109,8 +119,9 @@ export class AppStore{
       const run=decode(row)
       this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(run.id)
       const lostSandbox=run.sandboxId!==sandboxId&&!!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND tool='bash'").get(run.id)
-      if(run.status==='reconcile'||this.hasUnknown(run.id)||lostSandbox){
+      if(run.status==='reconcile'||this.hasUnknown(run.id)||lostSandbox||this.hasOrphanEffect(run.id,run.messages)){
         this.db.prepare("UPDATE chat_runs SET status='reconcile',owner=NULL,pid=NULL WHERE id=?").run(run.id)
+        this.event(run.id,'run.reconcile',{reason:'uncertain-effect-or-checkpoint'})
         return {...run,status:'reconcile'}
       }
       const approvals=this.pending(run.id)
@@ -122,6 +133,7 @@ export class AppStore{
         this.db.prepare('UPDATE chat_approvals SET consumed=1 WHERE run=? AND consumed=0').run(run.id)
       }
       this.db.prepare("UPDATE chat_runs SET status='running',messages=?,owner=?,pid=?,sandbox_id=? WHERE id=?").run(JSON.stringify(messages),this.owner,process.pid,sandboxId??null,run.id)
+      this.event(run.id,'run.resumed',{})
       return {...run,status:'running',messages,sandboxId}
     })
   }
@@ -132,7 +144,7 @@ export class AppStore{
     this.transaction(()=>{
       this.own(run.id)
       if(run.attempts>=16)throw Error('请求预算耗尽')
-      this.db.prepare('UPDATE chat_runs SET attempts=attempts+1 WHERE id=?').run(run.id);run.attempts++
+      this.db.prepare('UPDATE chat_runs SET attempts=attempts+1 WHERE id=?').run(run.id);run.attempts++;this.event(run.id,'run.attempt',{attempt:run.attempts})
     })
   }
   waiting(run:ChatRun,messages:ModelMessage[],requests:ApprovalRequest[]){
@@ -142,6 +154,7 @@ export class AppStore{
       if(count+requests.length>8)throw Error('审批预算耗尽')
       for(const a of requests)this.db.prepare('INSERT INTO chat_approvals(run,id,call_id,tool,input) VALUES (?,?,?,?,?)').run(run.id,a.id,a.toolCallId,a.tool,JSON.stringify(a.input))
       this.db.prepare("UPDATE chat_runs SET messages=?,status='awaiting',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages),run.id)
+      this.event(run.id,'run.awaiting',{approvals:requests.map(a=>({id:a.id,tool:a.tool,callId:a.toolCallId}))})
     })
   }
   pending(run:string):Approval[]{
@@ -155,22 +168,26 @@ export class AppStore{
       if(previous.decision!==null){if(previous.decision!==decision)throw Error('审批已作出不同决定');return}
       if(previous.status!=='awaiting')throw Error('审批状态无效')
       this.db.prepare('UPDATE chat_approvals SET decision=? WHERE run=? AND id=? AND decision IS NULL').run(decision,String(previous.run),approvalId)
+      this.event(String(previous.run),'approval.decided',{id:approvalId,allow})
     })
   }
   complete(run:ChatRun,messages:ModelMessage[]){
     this.transaction(()=>{
       this.own(run.id)
-      if(this.hasUnknown(run.id))throw Error('存在不确定工具结果')
+      if(this.hasUnknown(run.id)||this.hasOrphanEffect(run.id,messages))throw Error('存在不确定工具结果或缺失检查点')
       this.db.prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?').run(JSON.stringify(messages),Date.now(),run.session)
       const delta=this.db.prepare('SELECT hash FROM run_context WHERE run=?').get(run.id);if(delta)this.db.prepare('INSERT INTO session_context(session,hash) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET hash=excluded.hash').run(run.session,String(delta.hash))
       this.db.prepare("UPDATE chat_runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages),run.id)
+      this.event(run.id,'run.completed',{})
     })
   }
   pause(run:ChatRun){
     this.transaction(()=>{
       this.own(run.id)
       this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(run.id)
-      this.db.prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?').run(this.hasUnknown(run.id)?'reconcile':'paused',run.id)
+      const state=this.hasUnknown(run.id)||this.hasOrphanEffect(run.id,decodeMessages(this.db.prepare('SELECT messages FROM chat_runs WHERE id=?').get(run.id)?.messages))?'reconcile':'paused'
+      this.db.prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?').run(state,run.id)
+      this.event(run.id,'run.'+state,{})
     })
   }
   abandon(session:string){
@@ -179,7 +196,55 @@ export class AppStore{
       if(row.status==='running'&&alive(row.pid))throw Error('任务正在运行')
       this.db.prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'").run(String(row.id))
       this.db.prepare("UPDATE chat_runs SET status='abandoned',owner=NULL,pid=NULL WHERE id=?").run(String(row.id))
+      this.event(String(row.id),'run.abandoned',{})
     })
+  }
+  /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
+  checkpoint(run:ChatRun,messages:ModelMessage[],callId:string){
+    this.transaction(()=>{
+      this.own(run.id)
+      const parsed=messageSchema.parse(messages)
+      this.db.prepare('UPDATE chat_runs SET messages=? WHERE id=?').run(JSON.stringify(parsed),run.id)
+      this.event(run.id,'model.checkpoint',{callId,attempt:run.attempts,messages:parsed.length})
+    })
+  }
+  // 已完成副作用但没有可信消息链：不能让模型重新生成另一 toolCallId 再执行。
+  private hasOrphanEffect(run:string,messages:ModelMessage[]){
+    const results=new Set<string>(),calls=new Set<string>()
+    for(const m of messages)if(Array.isArray(m.content))for(const p of m.content){
+      if(p.type==='tool-result')results.add(p.toolCallId)
+      if(p.type==='tool-call')calls.add(p.toolCallId)
+    }
+    const approvals=new Set(this.db.prepare('SELECT call_id FROM chat_approvals WHERE run=? AND decision=1 AND consumed=1').all(run).map(r=>String(r.call_id)))
+    return this.db.prepare("SELECT call_id FROM effects WHERE run=? AND status='done'").all(run).some(r=>{const call=String(r.call_id);return !results.has(call)&&!(calls.has(call)&&approvals.has(call))})
+  }
+  /** 事件与状态变更在调用者同一事务提交，事件不记录供应商原始请求与凭据。 */
+  private event(run:string,type:string,data:unknown){
+    const now=Date.now()
+    this.db.prepare('INSERT INTO run_events(run,type,created,data) VALUES (?,?,?,?)').run(run,type,now,JSON.stringify(data))
+    this.db.prepare('UPDATE chat_runs SET updated=? WHERE id=?').run(now,run)
+  }
+  modelIntent(run:ChatRun,callId:string,calls:{id:string;tool:string;hash:string}[]){
+    this.transaction(()=>{this.own(run.id);this.event(run.id,'model.response',{callId,attempt:run.attempts,calls})})
+  }
+  plan(run:string):PlanItem[]{const row=this.db.prepare('SELECT items FROM run_plans WHERE run=?').get(run);return row?planSchema.parse(JSON.parse(String(row.items))):[]}
+  updatePlan(run:string,items:unknown){
+    const plan=planSchema.parse(items)
+    this.transaction(()=>{this.own(run);this.db.prepare('INSERT INTO run_plans(run,items) VALUES (?,?) ON CONFLICT(run) DO UPDATE SET items=excluded.items').run(run,JSON.stringify(plan));this.event(run,'plan.updated',{items:plan})})
+    return plan
+  }
+  listRuns(session:string):RunSummary[]{
+    return this.db.prepare('SELECT id,session,status,attempts,created,updated FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 100').all(session).map(r=>({id:String(r.id),session:String(r.session),status:String(r.status),attempts:Number(r.attempts),createdAt:r.created===null?null:Number(r.created),updatedAt:r.updated===null?null:Number(r.updated),plan:this.plan(String(r.id))}))
+  }
+  events(session:string,run:string,after=0):RunEvent[]{
+    if(!this.db.prepare('SELECT id FROM chat_runs WHERE id=? AND session=?').get(run,session))throw Error('运行不存在')
+    return this.db.prepare('SELECT * FROM run_events WHERE run=? AND id>? ORDER BY id LIMIT 200').all(run,after).map(r=>({id:Number(r.id),run:String(r.run),type:String(r.type),createdAt:Number(r.created),data:JSON.parse(String(r.data))}))
+  }
+  /** 旧 Workflow 数据仅只读，原表不删除，不启动 World 或盲目迁移未完成执行。 */
+  legacyTasks(){
+    if(!this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").get())return []
+    const has=(name:string)=>!!this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
+    return this.db.prepare('SELECT id,goal,status,plan,progress,result,created FROM tasks ORDER BY created DESC LIMIT 100').all().map(r=>({id:String(r.id),goal:String(r.goal),status:String(r.status),requiresLegacyRunner:!['completed','failed','cancelled','canceled'].includes(String(r.status)),plan:r.plan?JSON.parse(String(r.plan)):null,progress:Number(r.progress),result:r.result?JSON.parse(String(r.result)):null,createdAt:Number(r.created),artifacts:has('task_artifacts')?this.db.prepare('SELECT text FROM task_artifacts WHERE task=? ORDER BY rowid LIMIT 100').all(String(r.id)).map(a=>String(a.text)):[],approvals:has('task_approvals')?this.db.prepare('SELECT approval_id,call_id,tool,decision,consumed FROM task_approvals WHERE task=? ORDER BY rowid LIMIT 100').all(String(r.id)):[]}))
   }
   hasUnknown(run:string){return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)}
 
@@ -251,6 +316,7 @@ export class AppStore{
       }
       if(this.hasUnknown(run))return {kind:'blocked'}
       this.db.prepare("INSERT INTO effects(run,call_id,tool,input_hash,status) VALUES (?,?,?,?,'executing')").run(run,call,tool,hash)
+      if(this.db.prepare('SELECT id FROM chat_runs WHERE id=?').get(run))this.event(run,'tool.claimed',{callId:call,tool,inputHash:hash})
       return {kind:'execute'}
     })
   }
@@ -260,6 +326,7 @@ export class AppStore{
     this.transaction(()=>{
       if(this.db.prepare('SELECT id FROM chat_runs WHERE id=?').get(run))this.own(run)
       if(this.db.prepare("UPDATE effects SET status='done',output=? WHERE run=? AND call_id=? AND status='executing'").run(serialized,run,call).changes!==1)throw Error('工具执行状态已变化')
+      if(this.db.prepare('SELECT id FROM chat_runs WHERE id=?').get(run))this.event(run,'tool.completed',{callId:call})
     })
   }
   uncertainEffect(run:string,call:string){

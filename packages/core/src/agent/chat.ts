@@ -3,7 +3,8 @@ import {discoveryTools} from './deferred.ts'
 import {contextDelta} from './prompt.ts'
 import {tool,type LanguageModel,type TextStreamPart,type ToolSet} from 'ai'
 import {z} from 'zod'
-import type { AppStore, ChatRun, ApprovalRequest } from '../storage/index.ts'
+import {planSchema} from '@agent-workbench/protocol/run'
+import {inputHash,type AppStore,type ChatRun,type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError,compactContext,contextChars } from './context.ts'
@@ -31,7 +32,8 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   let lastInput=store.usage(run.session).session.last?.inputTokens??null
   const trigger=env.harness?.preset.contextStrategy==='conservative'?Math.min(.7,config.trigger):config.trigger
   const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*trigger
-  const guarded=guardedTools({...env.tools,read_context:contextArchiveTool(store,run.session)},store,run.id,env.policy,abort)
+  const guarded=guardedTools({...env.tools,read_context:contextArchiveTool(store,run.session),
+    update_plan:tool({description:'更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',inputSchema:z.object({items:planSchema}).strict(),execute:({items})=>store.updatePlan(run.id,items)})},store,run.id,env.policy,abort)
   const discovery=discoveryTools(guarded,env.policy,env.harness?.env)
   const tools=discovery.tools
   const initial=cacheHistory(prepareContext(store,run,budget,overWindow()),model,env.harness?.env)
@@ -46,10 +48,17 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
     if(compacted!==messages){lastCompactAt=stepNumber;store.recordContextChange(run.session,contextChange(messages,compacted,'step'));return {messages:compacted}}
     return {}
    },
+   onStepEnd:event=>{
+    const generated=event.response.messages
+    if(generated.some(m=>m.role==='assistant'&&Array.isArray(m.content)&&m.content.some(p=>p.type==='tool-approval-request')))return
+    // SDK 自己组装的累计 response messages；不使用压缩投影覆盖原始历史。
+    store.checkpoint(run,[...run.messages,...generated],event.callId)
+   },
    onLanguageModelCallStart:event=>store.beginModelCall(run,{callId:event.callId,provider:event.provider,modelId:event.modelId,toolCount:event.tools?.length??0,tools:event.tools}),
    onLanguageModelCallEnd:async event=>{
     const usage=normalizeUsage(event.usage,event.performance,config.window,config.prices)
     store.finishModelCall(run,event.callId,usage);lastInput=usage.inputTokens
+    store.modelIntent(run,event.callId,event.content.flatMap(p=>p.type==='tool-call'?[{id:p.toolCallId,tool:p.toolName,hash:inputHash(p.toolName,p.input)}]:[]))
     await env.harness?.extensions.emit('run:step',{session:run.session,run:run.id,attempt:run.attempts})
    },
   })
@@ -69,7 +78,7 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   return {status:'completed'}
  }catch(error){
   store.pause(run)
-  if(store.hasUnknown(run.id))return {status:'reconcile',message:'外部工具结果不确定，不会自动重试，请人工核实后放弃。'}
+  if(store.state(run.session).status==='reconcile')return {status:'reconcile',message:'外部工具结果不确定，不会自动重试，请人工核实后放弃。'}
   return {status:'paused',message:error instanceof ContextLimitError?error.message:active.aborted?'运行已取消或超时，可恢复或放弃。':'运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。'}
  }finally{try{await env.harness?.extensions.emit('run:end',{session:run.session,run:run.id,attempt:run.attempts,status:store.state(run.session).status})}catch{/* hook 错误不改变已经持久化的运行结果 */}}
 }

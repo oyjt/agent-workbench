@@ -1,5 +1,7 @@
 # Node.js 运行时兼容性与 SQLite 安全
 
+> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [最新架构](production-architecture.md) 为准。
+
 ## 兼容性与安全部署分开
 
 - 项目的功能最低版本为 Node.js **22.18.0**，`.nvmrc` 固定 **22.23.2** 用于本地开发兼容验证。

@@ -1,4 +1,4 @@
-export type {Approval,Entry,Usage,Session,Task,Listing} from '@agent-workbench/protocol/api'
+export type {Approval,Entry,Usage,Session,Listing} from '@agent-workbench/protocol/api'
 import type {UsageMetric} from '@agent-workbench/protocol/usage'
 export const path=(id:string)=>'/api/sessions/'+encodeURIComponent(id)
 export async function api<T>(path:string,body?:unknown,signal?:AbortSignal):Promise<T>{

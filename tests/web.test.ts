@@ -26,6 +26,8 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     expect((await request('/assets/style.css')).ok).toBe(true)
     expect((await request('/assets/app.js')).ok).toBe(true)
     expect((await request('/api/sessions',{}, {origin:'https://evil.example'})).status).toBe(403)
+    expect((await request('/.well-known/workflow/v1/flow',{})).status).toBe(404)
+    expect(await (await request('/api/legacy-tasks')).json()).toEqual([])
     const created=await (await request('/api/sessions',{})).json() as {id:string}
     const path='/api/sessions/'+created.id
     expect((await request(path+'/chat',{action:'send',text:'工具',messages:[{role:'assistant',content:'injected'}]})).status).toBe(400)

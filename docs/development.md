@@ -26,8 +26,8 @@ pnpm benchmark
 - `src/agent/`：ToolLoopAgent、环境组合、官方 context helper、聊天检查点。
 - `src/tools/`、`src/skills/`、`src/mcp/`、`src/sandbox/`、`src/policy/`：必要的工具信任边界与官方适配。
 - `src/storage/`：应用 SQLite；可信会话/审批/工具防重账本。
-- `workflows/task.ts`、`src/workflow/`：官方 WorkflowAgent 和 Local World，应用仅存任务可见状态与安全副作用记录。
-- `src/cli/`、`src/server/`、`web/`：CLI、Hono、React 工作台，共用核心；前端仅通过官方消息流读取服务端权威状态。
+- `packages/core/src/storage/`：统一 Session/Run、Plan、执行事件和检查点；旧 Workflow 数据只读保留。
+- `apps/cli/`、`apps/server/`、`apps/web/`：CLI、Hono、React 工作台，共用核心；前端仅通过官方消息流读取服务端权威状态。
 - `src/extensions/`、`src/presets/`、`src/preferences/`：显式本地扩展、预设、浏览器兼容主题 Schema。
 - `tests/`：PoC、产品集成、故障恢复、Eval 与 Playwright。
 - `benchmarks/`：本地 Mock 前缀与上下文容量对比，不代表真实 Provider 命中。
@@ -41,10 +41,10 @@ pnpm benchmark
 ## 运行与故障排查
 
 - `pnpm chat` / `pnpm dev`：普通会话；`--session ID` 或 `/history` 选择及查询历史；`/resume` 恢复已记录检查点。
-- `pnpm web` 或 `pnpm serve`：构建轻量 Web 与正式 Workflow 定义，启动唯一 Local World worker。
-- `pnpm task start "目标"`、`list`、`status ID`、`approve ID KEY yes/no`、`pause/resume/cancel/retry ID`：同一 worker 的本地 API，不另建 World。
+- `pnpm web` 或 `pnpm serve`：构建轻量 Web，启动统一 Hono Agent 服务。
+- CLI `/plan`、`/runs`、`/legacy`：统一执行计划、运行记录、旧任务只读列表。
 - Provider 报错：确认模型 ID、Base URL、凭据、模型对工具/结构化输出的支持。不同兼容服务能力并不相同。
-- 进程意外退出：普通会话通过 `/resume` 或 Web 恢复；持久任务使用相同数据目录、配置和版本重启服务。若检测到未决外部效果或丢失虚拟沙箱，停止自动恢复。
-- `AGENT_DATA_DIR` 默认 `.workbench/v7`，应用 SQLite 与官方 world.db 各自负责不同职责。只允许一个 World owner，不共享目录启动多个 worker，不支持旧代码数据迁移。
+- 进程意外退出：普通会话通过 `/resume` 或 Web 恢复；当前 Run 使用相同数据目录、配置和版本重启服务。若检测到未决外部效果或丢失虚拟沙箱，停止自动恢复。
+- `AGENT_DATA_DIR` 默认 `.workbench/v7`，应用 SQLite 保留旧任务表；旧 world.db 仅历史数据，不启动 World。禁止新旧服务共用同一执行中的数据目录。
 
 发布原则：先通过 pnpm check、pnpm test:e2e、pnpm benchmark 并确认 CI，发布时以明确 Git commit 对应版本和 Release notes 为准，不自动发布一般开发提交。

@@ -12,15 +12,11 @@
     "ai": "7.1.20",
     "zod": "4.6.7",
     "hono": "5.0.5",
-    "@hono/node-server": "2.1.13",
-    "@workflow/world-local": "5.7.3",
-    "workflow": "5.13.2"
+    "@hono/node-server": "2.1.13"
   },
   "exports": {
     "./chat": "./src/chat.ts",
     "./index": "./src/index.ts",
-    "./legacy/store": "./src/legacy/store.ts",
-    "./tasks": "./src/tasks.ts",
     "./web": "./src/web.ts"
   }
 }

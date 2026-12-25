@@ -12,7 +12,7 @@ import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
-const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
+const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /plan 计划 · /runs 运行 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
 type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
@@ -88,6 +88,9 @@ async function main(){
             const text=typeof message.content==='string'?message.content:message.content.filter(p=>p.type==='text').map(p=>p.text).join('')
             if(text)console.log((message.role==='user'?'你：':'助手：')+text.replaceAll('\x1b',''))
           }
+        }else if(input==='/plan'){console.log(JSON.stringify(store.listRuns(session)[0]?.plan??[],null,2))
+        }else if(input==='/runs'){console.log(JSON.stringify(store.listRuns(session),null,2))
+        }else if(input==='/legacy'){console.log(JSON.stringify(store.legacyTasks(),null,2))
         }else if(input==='/usage'){console.log(JSON.stringify(store.usage(session),null,2))
         }else if(input==='/compact'){try{console.log(JSON.stringify(compactSession(store,session,budget,'manual')??{message:'没有可安全压缩的历史'},null,2))}catch(e){console.log(e instanceof Error?e.message:'压缩失败')}
         }else if(input==='/abandon'){

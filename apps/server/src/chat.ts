@@ -37,7 +37,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   const toolTypes=Object.fromEntries(Object.entries(first.tools).map(([name,t])=>[name,t.type]))
   const harnessInfo={preset:first.harness?.preset.id??'general',...first.harness?.extensions.info()}
   const scope=await sessionScope(config,first.tools,process.env,first.harness?.scope),environments=new Map<string,Promise<Environment>>()
-  const running=new Map<string,AbortController>()
+  const running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
   async function environment(id:string){
     if(!environments.has(id)){
       // 不跨会话共享可变虚拟文件；限制同时保留的本地执行环境数量。
@@ -57,11 +57,14 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const state=store.state(id),row=store.activeRow(id)
     const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
     const resumeTools=row?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    return {id,state,resumeTools,history:visibleHistory(messages),usage:store.usage(id)}
+    const runs=store.listRuns(id);return {id,state,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[]}
   }
   app.get('/api/sessions',c=>c.json({sessions:store.listSessions(scope).map(s=>({...s,title:detail(s.id).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model},harness:harnessInfo}))
   app.post('/api/sessions',c=>{const id=randomUUID();store.ensureSession(id,scope);return c.json(detail(id),201)})
   app.get('/api/sessions/:id',c=>c.json(detail(check(c.req.param('id')))))
+  app.get('/api/legacy-tasks',c=>c.json(store.legacyTasks()))
+  app.get('/api/sessions/:id/runs',c=>c.json(store.listRuns(check(c.req.param('id')))))
+  app.get('/api/sessions/:id/runs/:run/events',c=>c.json(store.events(check(c.req.param('id')),idSchema.parse(c.req.param('run')),z.coerce.number().int().min(0).parse(c.req.query('after')??0))))
   app.get('/api/sessions/:id/usage',c=>c.json(store.usage(check(c.req.param('id')))))
   app.post('/api/sessions/:id/compact',async c=>{const id=check(c.req.param('id'));z.object({}).strict().parse(await c.req.json());return c.json({change:compactSession(store,id,budget,'manual'),...detail(id)})})
   app.post('/api/sessions/:id/approval',async c=>{
@@ -84,12 +87,12 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
       start(controller){
         // 客户端断开只停止传输，不中止 SQLite 检查点或已批准工具的记录。
         const emit=(part:TextStreamPart<ToolSet>)=>{if(!detached)try{controller.enqueue(part)}catch{detached=true}}
-        void streamChat(store,run,model,env,budget,emit,abort.signal).then(result=>{
+        const settled=streamChat(store,run,model,env,budget,emit,abort.signal).then(result=>{
           if(result.message)emit({type:'error',error:Error(result.message)})
         }).catch(()=>emit({type:'error',error:Error('运行失败，请检查会话状态')})).finally(()=>{
-          running.delete(id)
+          running.delete(id);settling.delete(id)
           if(!detached)try{controller.close()}catch{ /* 已断开 */ }
-        })
+        });settling.set(id,settled)
       },
       cancel(){detached=true}
     })
@@ -97,6 +100,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   })
   return {async close(){
     for(const controller of running.values())controller.abort()
+    await Promise.allSettled(settling.values())
     await Promise.allSettled([...environments.values()].map(async e=>(await e).close()))
     await first?.close()
     store.close()

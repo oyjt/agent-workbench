@@ -13,6 +13,7 @@
     "./api": "./src/api.ts",
     "./context": "./src/context.ts",
     "./theme": "./src/theme.ts",
-    "./usage": "./src/usage.ts"
+    "./usage": "./src/usage.ts",
+    "./run": "./src/run.ts"
   }
 }
