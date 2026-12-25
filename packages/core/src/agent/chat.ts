@@ -3,6 +3,7 @@ import {discoveryTools} from './deferred.ts'
 import {contextDelta} from './prompt.ts'
 import {tool,type LanguageModel,type TextStreamPart,type ToolSet} from 'ai'
 import {z} from 'zod'
+import {questionSchema} from '@agent-workbench/protocol/question'
 import {planSchema} from '@agent-workbench/protocol/run'
 import {inputHash,type AppStore,type ChatRun,type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
@@ -39,7 +40,7 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   let lastInput=store.usage(run.session).session.last?.inputTokens??null
   const trigger=env.harness?.preset.contextStrategy==='conservative'?Math.min(.7,config.trigger):config.trigger
   const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*trigger
-  const extra:ToolSet=options.child?{}:{...(permission('project_command',env.tools,env.policy)==='deny'?{}:env.jobs?.tools(store,run)??{}),...(env.harness&&env.harness.env.AGENT_SUBAGENTS!=='off'&&env.harness.preset.id!=='planning'?{delegate:delegateTool(store,run,model,env,budget)}:{})}
+  const extra:ToolSet=options.child?{}:{ask_user:tool({description:'当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',inputSchema:questionSchema,execute:(_,o)=>store.userAnswer(run.id,o.toolCallId)}),...(permission('project_command',env.tools,env.policy)==='deny'?{}:env.jobs?.tools(store,run)??{}),...(env.harness&&env.harness.env.AGENT_SUBAGENTS!=='off'&&env.harness.preset.id!=='planning'?{delegate:delegateTool(store,run,model,env,budget)}:{})}
   const guarded=guardedTools({...env.tools,...extra,read_context:contextArchiveTool(store,run.session),
     update_plan:tool({description:'更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',inputSchema:z.object({items:planSchema}).strict(),execute:({items})=>store.updatePlan(run.id,items)})},store,run.id,env.policy,abort)
   const discovery=discoveryTools(guarded,env.policy,env.harness?.env)

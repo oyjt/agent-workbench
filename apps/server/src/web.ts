@@ -7,7 +7,7 @@ import { mountChat } from './chat.ts'
 const webRoot = new URL('../../web/', import.meta.url)
 const contentSecurityPolicy = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-  "connect-src 'self'", "img-src 'self' blob:", "font-src 'self'",
+  "connect-src 'self'", "img-src 'self' blob: data:", "font-src 'self'",
   "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'",
 ].join('; ')
 

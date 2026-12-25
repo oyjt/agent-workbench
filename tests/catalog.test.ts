@@ -30,6 +30,23 @@ it('无模型可启动设置，模型目录和多工作区即时生效，凭据�
   expect(session.model).toMatchObject({id:'local',model:'fake'})
   expect((await request('/api/sessions',{profile:'local',workspace:'two',root:'/outside'})).status).toBe(400)
   const streamed=await request('/api/sessions/'+session.id+'/chat',{action:'send',text:'你好'});expect(streamed.ok).toBe(true);expect(await streamed.text()).toContain('已处理')
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII='
+  const attached=await request('/api/sessions/'+session.id+'/chat',{action:'send',text:'分析附件',attachments:[{name:'需求.md',data:Buffer.from('真实附件内容').toString('base64')},{name:'pixel.png',data:png}]})
+  expect(attached.ok).toBe(true);await attached.text()
+  expect(JSON.stringify(provider.messages())).toContain('真实附件内容')
+  expect(JSON.stringify(provider.messages())).toContain('data:image/png;base64,'+png)
+  const history=await (await request('/api/sessions/'+session.id)).json() as Session
+  expect(history.history.find(m=>m.text==='分析附件')?.attachments?.map(a=>a.name)).toEqual(['需求.md','pixel.png'])
+  expect((await request('/api/sessions/'+session.id+'/chat',{action:'send',text:'无效附件',attachments:[{name:'fake.png',data:Buffer.from('not png').toString('base64')}]})).status).toBe(400)
+  const question=await request('/api/sessions/'+session.id+'/chat',{action:'send',text:'需要我选择'});expect(question.ok).toBe(true);await question.text()
+  const waiting=await (await request('/api/sessions/'+session.id)).json() as Session
+  const approval=waiting.state.approvals![0];expect(approval.tool).toBe('ask_user')
+  expect((await request('/api/sessions/'+session.id+'/approval',{id:approval.id,allow:true})).status).toBe(400)
+  expect((await request('/api/sessions/'+session.id+'/approval',{id:approval.id,allow:true,answer:'方案 B'})).ok).toBe(true)
+  expect((await request('/api/sessions/'+session.id+'/approval',{id:approval.id,allow:true,answer:'方案 B'})).ok).toBe(true)
+  expect((await request('/api/sessions/'+session.id+'/approval',{id:approval.id,allow:true,answer:'方案 A'})).status).toBe(400)
+  const continuation=await request('/api/sessions/'+session.id+'/chat',{action:'resume'})
+  expect(continuation.ok).toBe(true);expect(await continuation.text()).toContain('已选择：方案 B')
   expect((await request('/api/settings/models',{default:'local',profiles:[{...model,model:'changed'}]})).ok).toBe(true)
   expect((await (await request('/api/sessions/'+session.id)).json() as Session).readOnly).toBe(true)
   expect(logs).not.toContain('DO-NOT-RETURN-ME')

@@ -2,11 +2,12 @@ import { stableHash } from '../agent/prompt.ts'
 import { summarizeUsage,metricSchema,type UsageMetric,type CallMetric,type ToolDelta } from '../agent/metrics.ts'
 import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
+import {questionSchema,validateAnswer} from '@agent-workbench/protocol/question'
 import {initializeSchema} from './schema.ts'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { modelMessageSchema, type ModelMessage, type ToolApprovalResponse } from 'ai'
+import { modelMessageSchema, type ModelMessage, type ToolApprovalResponse, type UserContent } from 'ai'
 import { z } from 'zod'
 import {planSchema,type PlanItem,type RunSummary,type RunEvent,type JobSummary} from '@agent-workbench/protocol/run'
 
@@ -89,7 +90,7 @@ export class AppStore{
       let messages=history
       if(before!==undefined){
         const message=history[before]
-        if(!Number.isInteger(before)||message?.role!=='user'||typeof message.content!=='string'||message.content.startsWith('[Workbench 当前运行上下文数据'))throw Error('仅能从已完成的用户消息创建分支')
+        if(!Number.isInteger(before)||message?.role!=='user'||typeof message.content==='string'&&message.content.startsWith('[Workbench 当前运行上下文数据'))throw Error('仅能从已完成的用户消息创建分支')
         messages=history.slice(0,before)
       }
       sessionIdSchema.parse(target)
@@ -119,12 +120,12 @@ export class AppStore{
     const status=run.status==='running'&&!alive(row.pid)?'paused':run.status
     return {status,id:run.id,approvals:this.pending(run.id)}
   }
-  start(session:string,input:string,delta?:{hash:string;message?:ModelMessage}):ChatRun{
+  start(session:string,input:UserContent,delta?:{hash:string;message?:ModelMessage}):ChatRun{
     return this.transaction(()=>{
       if(this.activeRow(session))throw Error('存在未完成任务，请先恢复或放弃')
       const metadata=this.db.prepare('SELECT archived,title FROM sessions WHERE id=?').get(session)
       if(!metadata||metadata.archived)throw Error('会话不存在或已归档')
-      if(metadata.title==='新对话')this.db.prepare('UPDATE sessions SET title=?,updated=? WHERE id=?').run(input.trim().slice(0,70)||'新对话',Date.now(),session)
+      if(metadata.title==='新对话'){const title=typeof input==='string'?input:input.find(p=>p.type==='text')?.text??'附件对话';this.db.prepare('UPDATE sessions SET title=?,updated=? WHERE id=?').run(title.trim().slice(0,70)||'新对话',Date.now(),session)}
       const id=randomUUID(),messages=[...this.history(session),...(delta?.message?[delta.message]:[]),{role:'user' as const,content:input}]
       this.db.prepare("INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)").run(id,session,JSON.stringify(messages),this.owner,process.pid,Date.now(),Date.now())
       this.event(id,'run.started',{})
@@ -179,16 +180,25 @@ export class AppStore{
   pending(run:string):Approval[]{
     return this.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND consumed=0 ORDER BY rowid').all(run).map(row=>({id:String(row.id),toolCallId:String(row.call_id),tool:String(row.tool),input:JSON.parse(String(row.input)),decision:row.decision===null?undefined:row.decision===1}))
   }
-  decide(session:string,approvalId:string,allow:boolean){
+  decide(session:string,approvalId:string,allow:boolean,answer?:string){
     this.transaction(()=>{
-      const previous=this.db.prepare('SELECT a.run,a.decision,r.status FROM chat_approvals a JOIN chat_runs r ON a.run=r.id WHERE r.session=? AND a.id=? ORDER BY r.rowid DESC LIMIT 1').get(session,approvalId)
+      const previous=this.db.prepare('SELECT a.run,a.decision,a.tool,a.input,a.answer,r.status FROM chat_approvals a JOIN chat_runs r ON a.run=r.id WHERE r.session=? AND a.id=? ORDER BY r.rowid DESC LIMIT 1').get(session,approvalId)
       if(!previous)throw Error('审批不存在')
       const decision=allow?1:0
-      if(previous.decision!==null){if(previous.decision!==decision)throw Error('审批已作出不同决定');return}
+      const response=previous.tool==='ask_user'&&allow?validateAnswer(questionSchema.parse(JSON.parse(String(previous.input))),answer):null
+      if(previous.tool!=='ask_user'&&answer!==undefined||!allow&&answer!==undefined)throw Error('当前审批不接受回答')
+      if(previous.decision!==null){if(previous.decision!==decision||previous.answer!==response)throw Error('审批已作出不同决定');return}
       if(previous.status!=='awaiting')throw Error('审批状态无效')
-      this.db.prepare('UPDATE chat_approvals SET decision=? WHERE run=? AND id=? AND decision IS NULL').run(decision,String(previous.run),approvalId)
+      this.db.prepare('UPDATE chat_approvals SET decision=?,answer=? WHERE run=? AND id=? AND decision IS NULL').run(decision,response,String(previous.run),approvalId)
       this.event(String(previous.run),'approval.decided',{id:approvalId,allow})
     })
+  }
+  /** 已批准且已消费的回答只读、可重复取得，不发起外部操作。 */
+  userAnswer(run:string,callId:string){
+    this.own(run)
+    const row=this.db.prepare("SELECT answer FROM chat_approvals WHERE run=? AND call_id=? AND tool='ask_user' AND decision=1 AND consumed=1").get(run,callId)
+    if(typeof row?.answer!=='string')throw Error('缺少用户的明确回答')
+    return {answer:row.answer}
   }
   complete(run:ChatRun,messages:ModelMessage[]){
     this.transaction(()=>{

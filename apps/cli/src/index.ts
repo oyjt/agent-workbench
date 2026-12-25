@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import {questionSchema,validateAnswer} from '@agent-workbench/protocol/question'
 import type { TextStreamPart, ToolSet } from 'ai'
 import {resolveProfile,profileEnvironment,publicProfile,loadProfiles} from '@agent-workbench/core/config/index'
 import {resolveWorkspace,workspaceEnvironment} from '@agent-workbench/core/config/workspaces'
@@ -15,7 +16,7 @@ import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
 const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
-type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
+type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean|{answer:string}>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
   if(part.type==='tool-call')stdout.write('\n[工具] '+part.toolName+'\n')
@@ -50,7 +51,7 @@ async function main(){
           if(item.decision!==undefined)continue
           const decision=ask?await ask(item,signal):false
           signal.throwIfAborted()
-          store.decide(session,item.id,decision)
+          store.decide(session,item.id,typeof decision==='boolean'?decision:true,typeof decision==='boolean'?undefined:decision.answer)
         }
         signal.throwIfAborted()
         run=store.claim(session)
@@ -71,10 +72,17 @@ async function main(){
     rl.on('SIGINT',()=>active?active.abort():rl.close())
     const ask:Decision=async(item,signal)=>{
       if(!stdin.isTTY||signal.aborted)return false
-      stdout.write('\n批准工具 '+item.tool+'？参数：'+JSON.stringify(item.input)+' [y/N] ')
+      const question=item.tool==='ask_user'?questionSchema.parse(item.input):undefined
+      if(question)stdout.write('\n'+question.question+'\n'+question.options.map((value,i)=>(i+1)+'. '+value).join('\n')+'\n'+(question.allowCustom?'输入选项编号或自定义回答':'输入选项编号')+'（回车拒绝）：')
+      else stdout.write('\n批准工具 '+item.tool+'？参数：'+JSON.stringify(item.input)+' [y/N] ')
       const abort=()=>rl.close(),timer=setTimeout(()=>{active?.abort();rl.close()},60_000)
       signal.addEventListener('abort',abort,{once:true})
-      try{const next=await iterator.next();return !next.done&&next.value.trim().toLowerCase()==='y'&&!signal.aborted}
+      try{const next=await iterator.next();if(next.done||signal.aborted)return false
+       const text=next.value.trim();if(!question)return text.toLowerCase()==='y'
+       if(!text)return false
+       const selected=/^\d+$/.test(text)?question.options[Number(text)-1]:undefined
+       try{return {answer:validateAnswer(question,selected??text)}}catch{return false}
+      }
       finally{clearTimeout(timer);signal.removeEventListener('abort',abort)}
     }
     console.log(`Agent Workbench · ${config.provider}/${config.model} · 会话 ${session}\n${help.split('\n').at(-1)}`)

@@ -5,11 +5,14 @@ export class ContextLimitError extends Error{
  constructor(){super('无法在不丢失用户约束或当前工具/审批链的情况下压缩，请缩短任务或调整 AGENT_CONTEXT_CHARS。')}
 }
 export type Archive=(value:unknown)=>string
-export const contextChars=(messages:readonly ModelMessage[])=>JSON.stringify(messages).length
+// 图片由供应商以视觉 Token 计价，不将 base64 每个字符当作文本 Token。
+const contextJson=(messages:readonly ModelMessage[])=>JSON.stringify(messages,function(this:{type?:string;mediaType?:string},key,value){return key==='data'&&this.type==='file'&&this.mediaType?.startsWith('image/')?'[图像附件估算]'.padEnd(8192,' '):value})
+export const contextChars=(messages:readonly ModelMessage[])=>contextJson(messages).length
 // 明确是本地启发式，绝不用于声称 provider token 命中。
-export const estimatedContextTokens=(messages:readonly ModelMessage[])=>Math.ceil(Buffer.byteLength(JSON.stringify(messages))/4)
+export const estimatedContextTokens=(messages:readonly ModelMessage[])=>Math.ceil(Buffer.byteLength(contextJson(messages))/4)
 function messageText(m:ModelMessage):string{
  if(typeof m.content==='string')return m.content
+ if(m.role==='user')return m.content.map(part=>part.type==='text'?part.text:part.type==='file'&&part.mediaType.startsWith('image/')?'[旧图像附件保留于原始会话，压缩文本不包含视觉内容]':'[附件]').join('\n')
  return JSON.stringify(m.content)
 }
 function summarizeOlder(older:ModelMessage[],archive:Archive):string{

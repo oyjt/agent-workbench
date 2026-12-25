@@ -14,6 +14,8 @@
     "./context": "./src/context.ts",
     "./theme": "./src/theme.ts",
     "./usage": "./src/usage.ts",
-    "./run": "./src/run.ts"
+    "./run": "./src/run.ts",
+    "./attachments": "./src/attachments.ts",
+    "./question": "./src/question.ts"
   }
 }

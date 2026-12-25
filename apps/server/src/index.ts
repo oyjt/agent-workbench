@@ -19,7 +19,7 @@ app.use('*',async(c,next)=>{
  await next()
  if(c.res.status>=400)console.warn(JSON.stringify({event:'http.rejected',requestId,status:c.res.status,method:c.req.method}))
 })
-app.use('/api/*',bodyLimit({maxSize:128*1024,onError:c=>c.json({error:'请求体超过 128 KiB',code:'PAYLOAD_LIMIT'},413)}))
+app.use('/api/*',(c,next)=>{const chat=/^\/api\/sessions\/[A-Za-z0-9_-]+\/chat$/.test(c.req.path);return bodyLimit({maxSize:chat?5*1024*1024:128*1024,onError:ctx=>ctx.json({error:chat?'消息与附件超过 5 MiB':'请求体超过 128 KiB',code:'PAYLOAD_LIMIT'},413)})(c,next)})
 app.get('/health',c=>c.json({ok:true}))
 // 不记录原始错误、URL、消息、审批参数或凭据。
 app.onError((error,c)=>{

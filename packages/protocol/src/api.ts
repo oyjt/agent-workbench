@@ -1,9 +1,10 @@
 import type {CallMetric,summarizeUsage} from './usage.ts'
 import type {ContextChange} from './context.ts'
+import type {AttachmentView} from './attachments.ts'
 import type {Theme} from './theme.ts'
 import type {PlanItem,RunSummary,JobSummary} from './run.ts'
 export type Approval={id:string;toolCallId:string;tool:string;input:unknown;decision?:boolean;key?:string;dynamic?:boolean}
-export type Entry={role:string;text:string;input?:unknown;output?:unknown;callId?:string;messageIndex?:number}
+export type Entry={role:string;text:string;input?:unknown;output?:unknown;callId?:string;messageIndex?:number;attachments?:AttachmentView[]}
 export type Usage={session:ReturnType<typeof summarizeUsage>;turn:ReturnType<typeof summarizeUsage>;calls:CallMetric[];compactions:(ContextChange&{id:number;createdAt:number})[]}
 export type PublicProfile={id:string;label:string;provider:string;model:string;available:boolean;contextWindow:number|null;supportsImages?:boolean}
 export type SessionMeta={id:string;title:string;pinned:boolean;archived:boolean;created:number;updated:number;parentSession?:string;parentMessage?:number;profile?:string;workspace?:string}

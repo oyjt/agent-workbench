@@ -7,7 +7,7 @@ export function guardedTools(tools:ToolSet,store:AppStore,run:string,policy:Poli
   for(const [name,definition] of Object.entries(tools)){
     const execute=definition.execute
     if(!execute){guarded[name]=definition;continue}
-    if(['current_time','load_skill','read_context','search_tools','update_plan','list_files','read_file','search_files','git_status','git_diff','read_project_rules','job_status'].includes(name)){guarded[name]={...definition,execute:async(input,options)=>{if(permission(name,tools,policy)==='deny')throw Error('当前权限已禁止工具');return await execute(input,options)}};continue}
+    if(['current_time','load_skill','read_context','search_tools','update_plan','list_files','read_file','search_files','git_status','git_diff','read_project_rules','job_status','ask_user'].includes(name)){guarded[name]={...definition,execute:async(input,options)=>{if(permission(name,tools,policy)==='deny')throw Error('当前权限已禁止工具');return await execute(input,options)}};continue}
     guarded[name]={...definition,execute:async(input,options)=>{
       // 续跑 SDK 批准历史时防止当前策略拒绝的工具被旧批准绕过。
       if(permission(name,tools,policy)==='deny')throw Error('当前权限已禁止工具')

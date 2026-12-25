@@ -22,7 +22,7 @@ export function initializeSchema(db: DatabaseSync) {
       CREATE UNIQUE INDEX IF NOT EXISTS active_chat ON chat_runs(session) WHERE status IN ('running','awaiting','paused','reconcile');
       CREATE TABLE IF NOT EXISTS chat_approvals(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,id TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input TEXT NOT NULL,
-        decision INTEGER,consumed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,id)
+        decision INTEGER,answer TEXT,consumed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,id)
       );
       CREATE TABLE IF NOT EXISTS model_calls(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,

@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useState } from 'react'
-import { BrainCircuit, Check, Copy, FileCode2, GitBranch, RefreshCw } from 'lucide-react'
+import { BrainCircuit, Check, Copy, FileCode2, GitBranch, RefreshCw, FileText } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
@@ -45,7 +45,8 @@ export const Message = memo(function Message({ entry, streaming = false, onBranc
   return <article className={user ? 'flex justify-end' : 'flex min-w-0 items-start gap-3'}>
     {!user && <span aria-hidden="true" className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl border bg-card text-primary"><BrainCircuit size={17}/></span>}
     <div className={user ? 'max-w-[85%] rounded-2xl bg-message px-4 py-3' : 'min-w-0 flex-1'}>
-      {user ? <p className="whitespace-pre-wrap break-words text-[15px] leading-7">{entry.text}</p>
+      {user ? <><p className="whitespace-pre-wrap break-words text-[15px] leading-7">{entry.text}</p>
+        {!!entry.attachments?.length&&<div className="mt-2 flex flex-wrap gap-2">{entry.attachments.map((file,index)=><details key={index} className="max-w-full rounded-lg border bg-card p-2 text-xs"><summary className="cursor-pointer"><FileText size={14} className="mr-1 inline"/>{file.name} · {Math.ceil(file.size/1024)} KB</summary>{file.image&&<img alt={file.name} src={file.image} loading="lazy" className="mt-2 max-h-60 max-w-full rounded-md object-contain"/>}{file.textPreview&&<pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">{file.textPreview}</pre>}</details>)}</div>}</>
         : <Suspense fallback={<p className="whitespace-pre-wrap break-words text-[15px] leading-7">{entry.text}</p>}><MarkdownMessage text={entry.text} streaming={streaming}/></Suspense>}
       {!streaming && <div className="mt-1 flex gap-1">
         <Button variant="ghost" size="icon-sm" title="复制消息" aria-label="复制消息" onClick={async () => {
