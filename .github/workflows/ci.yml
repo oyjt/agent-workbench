@@ -3,7 +3,28 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  minimum-candidate:
+    # 保留 22.13.0 实测：不安装项目依赖，因为原生 .ts 入口本身无法启动。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.0'
+      - name: Verify unsupported native TypeScript entry
+        run: |
+          node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
+          if node src/cli/index.ts --help > candidate.log 2>&1; then
+            echo 'Unexpected native TypeScript support; review minimum version'
+            exit 1
+          fi
+          cat candidate.log
+          grep -q ERR_UNKNOWN_FILE_EXTENSION candidate.log
   check:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.18.0', '22.23.2', '22.24.0', '24.x', '26.x']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -11,8 +32,11 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
+          check-latest: true
           cache: pnpm
+      - name: Runtime and SQLite version
+        run: node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - name: Install Chromium
@@ -27,5 +51,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.node }}
           path: test-results/

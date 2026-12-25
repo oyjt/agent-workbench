@@ -3,7 +3,8 @@
 ## 快速复现
 
 ```bash
-node --version          # >=24
+nvm use                 # 22.23.2，仅用于开发兼容验证
+node --version          # >=22.18.0
 pnpm --version          # 11.25.0
 pnpm install --frozen-lockfile
 pnpm typecheck
