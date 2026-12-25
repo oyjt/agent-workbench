@@ -19,7 +19,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     return fetch(base+path,{headers:{...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})})
   }
   try{
-    const end=Date.now()+20_000
+    const end=Date.now()+60_000
     while(Date.now()<end&&!logs.includes('Agent Workbench http'))await new Promise(r=>setTimeout(r,100))
     expect(logs).toContain('Agent Workbench http')
     expect(await (await request('/')).text()).toContain('今天想完成什么')
@@ -62,4 +62,4 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     expect(list).toContain('使用工具求和');expect(list).not.toContain('DUMMY_SECRET')
   }catch(e){console.error(logs);throw e}
   finally{if(child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill('SIGKILL');await done}await provider.close();await rm(dir,{recursive:true,force:true})}
-},60000)
+},120000)

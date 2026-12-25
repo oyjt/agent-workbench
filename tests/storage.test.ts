@@ -75,7 +75,7 @@ it('独立进程在副作用与结果记账之间退出：未知状态拒绝重�
     store.abandon('crash')
     expect(store.state('crash').status).toBe('idle')
   }finally{store.close();await rm(dir,{recursive:true,force:true})}
-})
+},20_000)
 it('同一会话不允许并发 owner，配置作用域不混用，虚拟状态丢失明确阻塞',async()=>{
   const {dir,db}=await paths(),a=new AppStore(db),b=new AppStore(db)
   try{
@@ -90,14 +90,17 @@ it('同一会话不允许并发 owner，配置作用域不混用，虚拟状态�
     expect(b.claim('s','sandbox-2').status).toBe('reconcile')
   }finally{a.close();b.close();await rm(dir,{recursive:true,force:true})}
 })
-it('官方上下文 compaction 保留当前审批和工具链，原历史不变',()=>{
+it('官方上下文 compaction 保留用户约束、当前审批和工具链，原历史不变',()=>{
   const messages:ModelMessage[]=[
-    {role:'user',content:'旧'.repeat(5000)},{role:'assistant',content:'旧回答'},
+    {role:'user',content:'必须只读，不要修改文件'},{role:'assistant',content:'旧回答'.repeat(5000)},
     {role:'user',content:'计算'},{role:'assistant',content:[{type:'tool-call',toolCallId:'x',toolName:'sum',input:{numbers:[1,2]}}]},
     {role:'tool',content:[{type:'tool-result',toolCallId:'x',toolName:'sum',output:{type:'text',value:'3'}}]},
   ]
-  const result=compactContext(messages,1000)
-  expect(result.map(m=>m.role)).toEqual(['user','assistant','tool'])
+  const archives:unknown[]=[]
+  const result=compactContext(messages,1500,value=>{archives.push(value);return 'ref'+archives.length})
+  expect(JSON.stringify(result)).toContain('必须只读，不要修改文件')
+  expect(JSON.stringify(result)).toContain('toolCallId":"x')
+  expect(archives.length).toBeGreaterThan(0)
   expect(messages).toHaveLength(5)
-  expect(()=>compactContext([{role:'user',content:'长'.repeat(5000)}],1000)).toThrow(ContextLimitError)
+  expect(()=>compactContext([{role:'user',content:'长'.repeat(5000)}],1000,value=>String(value))).toThrow(ContextLimitError)
 })

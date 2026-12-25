@@ -1,3 +1,6 @@
+import { stableHash } from '../agent/prompt.ts'
+import { summarizeUsage,metricSchema,type UsageMetric,type CallMetric,type ToolDelta } from '../agent/metrics.ts'
+import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -47,11 +50,25 @@ export class AppStore{
         run TEXT NOT NULL REFERENCES chat_runs(id),id TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input TEXT NOT NULL,
         decision INTEGER,consumed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,id)
       );
+      CREATE TABLE IF NOT EXISTS model_calls(
+        run TEXT NOT NULL REFERENCES chat_runs(id),attempt INTEGER NOT NULL,call_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,
+        started INTEGER NOT NULL,tool_count INTEGER NOT NULL,status TEXT NOT NULL,usage TEXT,PRIMARY KEY(run,attempt,call_id)
+      );
+      CREATE TABLE IF NOT EXISTS session_context(session TEXT PRIMARY KEY REFERENCES sessions(id),hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_context(run TEXT PRIMARY KEY REFERENCES chat_runs(id),hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS context_archives(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(session,id));
+      CREATE TABLE IF NOT EXISTS context_snapshots(session TEXT PRIMARY KEY REFERENCES sessions(id),source_count INTEGER NOT NULL,source_hash TEXT NOT NULL,messages TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS context_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),created INTEGER NOT NULL,detail TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS effects(
         run TEXT NOT NULL,call_id TEXT NOT NULL,tool TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,output TEXT,
         PRIMARY KEY(run,call_id)
       );
     `)
+    this.transaction(()=>{
+      const columns=this.db.prepare('PRAGMA table_info(model_calls)').all().map(row=>row.name)
+      if(!columns.includes('tool_manifest'))this.db.exec('ALTER TABLE model_calls ADD COLUMN tool_manifest TEXT')
+      if(!columns.includes('tool_delta'))this.db.exec('ALTER TABLE model_calls ADD COLUMN tool_delta TEXT')
+    })
   }
   close(){this.db.close()}
   transaction<T>(fn:()=>T):T{
@@ -68,6 +85,7 @@ export class AppStore{
   listSessions(scope:string){return this.db.prepare('SELECT id,updated FROM sessions WHERE scope=? ORDER BY updated DESC LIMIT 200').all(scope).map(row=>({id:String(row.id),updated:Number(row.updated)}))}
   history(id:string){return decodeMessages(this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(id)?.messages??'[]')}
   activeRow(session:string){return this.db.prepare("SELECT * FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')").get(session)}
+  contextHash(session:string){const row=this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session);return row?String(row.hash):undefined}
   state(session:string){
     const row=this.activeRow(session)
     if(!row)return {status:'idle' as const}
@@ -75,11 +93,12 @@ export class AppStore{
     const status=run.status==='running'&&!alive(row.pid)?'paused':run.status
     return {status,id:run.id,approvals:this.pending(run.id)}
   }
-  start(session:string,input:string,sandboxId?:string):ChatRun{
+  start(session:string,input:string,sandboxId?:string,delta?:{hash:string;message?:ModelMessage}):ChatRun{
     return this.transaction(()=>{
       if(this.activeRow(session))throw Error('存在未完成任务，请先恢复或放弃')
-      const id=randomUUID(),messages=[...this.history(session),{role:'user' as const,content:input}]
+      const id=randomUUID(),messages=[...this.history(session),...(delta?.message?[delta.message]:[]),{role:'user' as const,content:input}]
       this.db.prepare("INSERT INTO chat_runs(id,session,status,messages,owner,pid,sandbox_id) VALUES (?,?,'running',?,?,?,?)").run(id,session,JSON.stringify(messages),this.owner,process.pid,sandboxId??null)
+      if(delta)this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id,delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
   }
@@ -143,6 +162,7 @@ export class AppStore{
       this.own(run.id)
       if(this.hasUnknown(run.id))throw Error('存在不确定工具结果')
       this.db.prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?').run(JSON.stringify(messages),Date.now(),run.session)
+      const delta=this.db.prepare('SELECT hash FROM run_context WHERE run=?').get(run.id);if(delta)this.db.prepare('INSERT INTO session_context(session,hash) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET hash=excluded.hash').run(run.session,String(delta.hash))
       this.db.prepare("UPDATE chat_runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?").run(JSON.stringify(messages),run.id)
     })
   }
@@ -162,6 +182,62 @@ export class AppStore{
     })
   }
   hasUnknown(run:string){return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)}
+
+  /** 模型调用开始/结束是独立的实际用量边界；不保存 prompt 或 raw provider metadata。 */
+  beginModelCall(run:ChatRun,call:{callId:string;provider:string;modelId:string;toolCount:number;tools?:readonly Record<string,unknown>[]}){
+    this.transaction(()=>{
+      this.own(run.id)
+      const manifest=Object.fromEntries((call.tools??[]).map((tool,i)=>[typeof tool.name==='string'?tool.name:'provider-tool-'+i,stableHash(tool)]))
+      const prior=this.db.prepare('SELECT m.tool_manifest FROM model_calls m JOIN chat_runs r ON m.run=r.id WHERE r.session=? ORDER BY m.rowid DESC LIMIT 1').get(run.session)
+      const previous=(prior?.tool_manifest?JSON.parse(String(prior.tool_manifest)):null) as Record<string,string>|null
+      const delta:ToolDelta|null=previous?{added:Object.keys(manifest).filter(n=>!Object.hasOwn(previous,n)),removed:Object.keys(previous).filter(n=>!Object.hasOwn(manifest,n)),changed:Object.keys(manifest).filter(n=>Object.hasOwn(previous,n)&&previous[n]!==manifest[n])}:null
+      this.db.prepare("INSERT OR IGNORE INTO model_calls(run,attempt,call_id,provider,model,started,tool_count,status,tool_manifest,tool_delta) VALUES(?,?,?,?,?,?,?,'started',?,?)").run(run.id,run.attempts,call.callId,call.provider,call.modelId,Date.now(),call.toolCount,JSON.stringify(manifest),delta?JSON.stringify(delta):null)
+    })
+  }
+  finishModelCall(run:ChatRun,callId:string,usage:UsageMetric){
+    this.transaction(()=>{
+      this.own(run.id)
+      this.db.prepare("UPDATE model_calls SET status='completed',usage=? WHERE run=? AND attempt=? AND call_id=? AND status='started'").run(JSON.stringify(metricSchema.parse(usage)),run.id,run.attempts,callId)
+    })
+  }
+  modelCalls(session:string):CallMetric[]{
+    return this.db.prepare('SELECT m.* FROM model_calls m JOIN chat_runs r ON r.id=m.run WHERE r.session=? ORDER BY m.rowid').all(session).map(row=>({
+      id:String(row.call_id),run:String(row.run),attempt:Number(row.attempt),provider:String(row.provider),model:String(row.model),
+      startedAt:Number(row.started),toolCount:Number(row.tool_count),toolDelta:row.tool_delta?JSON.parse(String(row.tool_delta)) as ToolDelta:null,status:row.status==='completed'?'completed':'started',usage:row.usage?metricSchema.parse(JSON.parse(String(row.usage))):null,
+    }))
+  }
+  usage(session:string){
+    const calls=this.modelCalls(session)
+    const latestRun=this.db.prepare('SELECT id FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 1').get(session)?.id
+    return {session:summarizeUsage(calls),turn:summarizeUsage(calls.filter(c=>c.run===latestRun)),calls:calls.slice(-100),compactions:this.db.prepare('SELECT id,created,detail FROM context_changes WHERE session=? ORDER BY id DESC LIMIT 50').all(session).map(r=>({id:Number(r.id),createdAt:Number(r.created),...JSON.parse(String(r.detail)) as ContextChange}))}
+  }
+  archiveContext(session:string,value:unknown){
+    const body=JSON.stringify(value)
+    if(!body||body.length>1_000_000)throw Error('归档数据超出安全上限')
+    const id=stableHash(value)
+    this.db.prepare('INSERT OR IGNORE INTO context_archives(session,id,content) VALUES(?,?,?)').run(session,id,body)
+    return id
+  }
+  readContextArchive(session:string,id:string,offset=0){
+    const row=this.db.prepare('SELECT content FROM context_archives WHERE session=? AND id=?').get(session,id)
+    if(!row)throw Error('当前会话无此归档')
+    const content=String(row.content)
+    return {id,offset,text:content.slice(offset,offset+4000),nextOffset:offset+4000<content.length?offset+4000:null,totalChars:content.length}
+  }
+  contextSnapshot(session:string){
+    const row=this.db.prepare('SELECT source_count,source_hash,messages FROM context_snapshots WHERE session=?').get(session)
+    return row?{sourceCount:Number(row.source_count),sourceHash:String(row.source_hash),messages:decodeMessages(row.messages)}:null
+  }
+  recordContextChange(session:string,change:ContextChange){
+    this.db.prepare('INSERT INTO context_changes(session,created,detail) VALUES(?,?,?)').run(session,Date.now(),JSON.stringify(change))
+  }
+  saveContextSnapshot(session:string,raw:ModelMessage[],messages:ModelMessage[],change:ContextChange){
+    this.transaction(()=>{
+      if(stableHash(this.history(session))!==stableHash(raw))throw Error('会话历史已经更新，压缩未提交')
+      this.db.prepare('INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages').run(session,raw.length,stableHash(raw),JSON.stringify(messageSchema.parse(messages)))
+      this.recordContextChange(session,change)
+    })
+  }
 
   // 副作用不依赖 SDK callback：实际执行前事务性记账。已成功的同一调用只能复用结果。
   claimEffect(run:string,call:string,tool:string,input:unknown):{kind:'execute'}|{kind:'cached';output:unknown}|{kind:'blocked'}{

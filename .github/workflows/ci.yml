@@ -26,7 +26,7 @@ jobs:
       matrix:
         node: ['22.18.0', '22.23.2', '22.24.0', '24.x', '26.x']
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -39,3 +39,17 @@ jobs:
         run: node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Install Chromium
+        run: |
+          if ! pnpm exec playwright install --with-deps chromium; then
+            chrome="$(command -v google-chrome || command -v chromium)"
+            "$chrome" --version
+            echo "CHROMIUM_PATH=$chrome" >> "$GITHUB_ENV"
+          fi
+      - run: pnpm exec playwright test
+      - run: pnpm benchmark
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-results-${{ matrix.node }}
+          path: test-results/

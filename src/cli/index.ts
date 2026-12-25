@@ -1,3 +1,4 @@
+import {compactSession} from '../agent/context-snapshot.ts'
 import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
@@ -6,12 +7,12 @@ import type { TextStreamPart, ToolSet } from 'ai'
 import { loadConfig } from '../config/index.ts'
 import { createModel } from '../providers/index.ts'
 import { openEnvironment } from '../agent/environment.ts'
-import { streamChat } from '../agent/chat.ts'
+import { streamChat,contextForTurn } from '../agent/chat.ts'
 import { contextBudget } from '../agent/context.ts'
 import { openStore, type Approval } from '../storage/index.ts'
 import { sessionScope } from '../storage/scope.ts'
 
-const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /resume 恢复 · /abandon 放弃'
+const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
 type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
@@ -27,7 +28,7 @@ async function main(){
   let environment=await openEnvironment()
   const store=openStore()
   let session=values.session||process.env.AGENT_SESSION||'default'
-  let scope=await sessionScope(config,environment.tools)
+  let scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
   store.ensureSession(session,scope)
   let active:AbortController|undefined
   async function drive(input:string|undefined,ask?:Decision){
@@ -36,7 +37,7 @@ async function main(){
     const signal=AbortSignal.any([active.signal,AbortSignal.timeout(180_000)])
     stdout.write('助手：')
     try{
-      let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId)
+      let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId,await contextForTurn(store,session,environment))
       while(true){
         const result=await streamChat(store,run,model,environment,budget,emit,signal)
         if(result.status==='completed'){stdout.write('\n');return true}
@@ -87,13 +88,16 @@ async function main(){
             const text=typeof message.content==='string'?message.content:message.content.filter(p=>p.type==='text').map(p=>p.text).join('')
             if(text)console.log((message.role==='user'?'你：':'助手：')+text.replaceAll('\x1b',''))
           }
+        }else if(input==='/usage'){console.log(JSON.stringify(store.usage(session),null,2))
+        }else if(input==='/compact'){try{console.log(JSON.stringify(compactSession(store,session,budget,'manual')??{message:'没有可安全压缩的历史'},null,2))}catch(e){console.log(e instanceof Error?e.message:'压缩失败')}
         }else if(input==='/abandon'){
           try{store.abandon(session);console.log('已放弃。已执行的外部操作不会撤销。')}catch{console.log('任务正在运行，不能放弃。')}
         }else if(input==='/new'){
           if(store.state(session).status!=='idle'){console.log('请先恢复或放弃未完成任务。');continue}
-          await environment.close();environment=await openEnvironment();scope=await sessionScope(config,environment.tools)
+          await environment.close();environment=await openEnvironment();scope=await sessionScope(config,environment.tools,process.env,environment.harness?.scope)
           session=randomUUID();store.ensureSession(session,scope);console.log('新会话：'+session)
         }else if(input==='/resume')await drive(undefined,ask)
+        else if(input.startsWith('/')&&environment.harness?.extensions.commands.has(input.split(/\s+/)[0].slice(1))){const [command,...args]=input.split(/\s+/);try{console.log(await environment.harness.extensions.commands.get(command.slice(1))!(args.join(' '),{session}))}catch{console.log('扩展命令执行失败')}}
         else if(input)await drive(input,ask)
       }
     }finally{rl.close()}

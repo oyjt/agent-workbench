@@ -1,9 +1,10 @@
+import { compactSession } from '../agent/context-snapshot.ts'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { createUIMessageStreamResponse, toUIMessageStream, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { openEnvironment } from '../agent/environment.ts'
-import { streamChat, type Environment } from '../agent/chat.ts'
+import { streamChat,contextForTurn,type Environment } from '../agent/chat.ts'
 import { contextBudget } from '../agent/context.ts'
 import { loadConfig } from '../config/index.ts'
 import { createModel } from '../providers/index.ts'
@@ -19,7 +20,7 @@ const inputSchema=z.discriminatedUnion('action',[
 // 历史只从可信 SQLite 读取；不下发供应商元数据、密钥或推理内容。
 export function visibleHistory(messages:ModelMessage[]){
   return messages.flatMap(message=>{
-    if(typeof message.content==='string')return message.role==='user'||message.role==='assistant'?[{role:message.role,text:message.content}]:[]
+    if(typeof message.content==='string')return message.role==='user'||message.role==='assistant'?[{role:message.role==='user'&&message.content.startsWith('[Workbench 当前运行上下文数据')?'context':message.role,text:message.content}]:[]
     return message.content.flatMap(part=>{
       if(part.type==='text')return [{role:message.role,text:part.text}]
       if(part.type==='tool-call')return [{role:'tool',text:'调用 '+part.toolName,input:part.input,callId:part.toolCallId}]
@@ -34,7 +35,8 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   const config=loadConfig(),model=createModel(config),budget=contextBudget(process.env.AGENT_CONTEXT_CHARS)
   let first:Environment|undefined=await openEnvironment()
   const toolTypes=Object.fromEntries(Object.entries(first.tools).map(([name,t])=>[name,t.type]))
-  const scope=await sessionScope(config,first.tools),environments=new Map<string,Promise<Environment>>()
+  const harnessInfo={preset:first.harness?.preset.id??'general',...first.harness?.extensions.info()}
+  const scope=await sessionScope(config,first.tools,process.env,first.harness?.scope),environments=new Map<string,Promise<Environment>>()
   const running=new Map<string,AbortController>()
   async function environment(id:string){
     if(!environments.has(id)){
@@ -55,11 +57,13 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const state=store.state(id),row=store.activeRow(id)
     const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
     const resumeTools=row?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    return {id,state,resumeTools,history:visibleHistory(messages)}
+    return {id,state,resumeTools,history:visibleHistory(messages),usage:store.usage(id)}
   }
-  app.get('/api/sessions',c=>c.json({sessions:store.listSessions(scope).map(s=>({...s,title:detail(s.id).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model}}))
+  app.get('/api/sessions',c=>c.json({sessions:store.listSessions(scope).map(s=>({...s,title:detail(s.id).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model},harness:harnessInfo}))
   app.post('/api/sessions',c=>{const id=randomUUID();store.ensureSession(id,scope);return c.json(detail(id),201)})
   app.get('/api/sessions/:id',c=>c.json(detail(check(c.req.param('id')))))
+  app.get('/api/sessions/:id/usage',c=>c.json(store.usage(check(c.req.param('id')))))
+  app.post('/api/sessions/:id/compact',async c=>{const id=check(c.req.param('id'));z.object({}).strict().parse(await c.req.json());return c.json({change:compactSession(store,id,budget,'manual'),...detail(id)})})
   app.post('/api/sessions/:id/approval',async c=>{
     const id=check(c.req.param('id')),body=z.object({id:z.string().min(1).max(500),allow:z.boolean()}).strict().parse(await c.req.json())
     store.decide(id,body.id,body.allow);return c.json(detail(id))
@@ -70,8 +74,8 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     const id=check(c.req.param('id')),body=inputSchema.parse(await c.req.json())
     if(running.has(id))return c.json({error:'当前会话正在执行'},409)
     const env=await environment(id)
-    if(await sessionScope(config,env.tools)!==scope)return c.json({error:'执行环境配置已变化'},409)
-    const run=body.action==='send'?store.start(id,body.text,env.sandboxId):store.claim(id,env.sandboxId)
+    if(await sessionScope(config,env.tools,process.env,env.harness?.scope)!==scope)return c.json({error:'执行环境配置已变化'},409)
+    const run=body.action==='send'?store.start(id,body.text,env.sandboxId,await contextForTurn(store,id,env)):store.claim(id,env.sandboxId)
     if(run.status!=='running')return c.json({error:'请检查待审批或待核实状态'},409)
     const abort=new AbortController()
     running.set(id,abort)

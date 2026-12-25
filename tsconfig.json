@@ -1,1 +1,22 @@
-{"compilerOptions":{"target":"ES2024","module":"NodeNext","strict":true,"types":["node"],"skipLibCheck":true,"verbatimModuleSyntax":true,"erasableSyntaxOnly":true,"rewriteRelativeImportExtensions":true},"include":["src/**/*.ts","tests/**/*.ts","workflows/**/*.ts"]}
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "strict": true,
+    "types": [
+      "node"
+    ],
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "workflows/**/*.ts",
+    "benchmarks/**/*.ts",
+    "extensions/**/*.ts",
+    "playwright.config.ts"
+  ]
+}

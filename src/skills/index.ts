@@ -11,7 +11,7 @@ const metadata = z.object({name:nameSchema,description:z.string().trim().min(1).
 export async function discoverSkills(directory: string) {
   const root = await realpath(directory)
   const skills: {name:string;description:string;path:string}[] = []
-  for (const entry of (await readdir(root,{withFileTypes:true})).slice(0,100)) {
+  for (const entry of (await readdir(root,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).slice(0,100)) {
     if (!entry.isDirectory() || !nameSchema.safeParse(entry.name).success) continue
     const path = join(root,entry.name,'SKILL.md')
     try {

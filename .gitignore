@@ -12,3 +12,5 @@ coverage/
 *.sqlite*
 mcp.local.json
 web/dist/
+test-results/
+playwright-report/
