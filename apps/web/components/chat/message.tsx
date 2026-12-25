@@ -1,5 +1,16 @@
 import { lazy, memo, Suspense, useState } from 'react'
-import { BrainCircuit, Check, Copy, FileCode2, GitBranch, RefreshCw, FileText } from 'lucide-react'
+import {
+  BrainCircuit,
+  Check,
+  Copy,
+  FileCode2,
+  GitBranch,
+  RefreshCw,
+  FileText,
+  UserRound,
+  ChevronRight,
+  Download,
+} from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
@@ -47,10 +58,13 @@ export const Message = memo(function Message({
   const [copied, setCopied] = useState(false)
   if (entry.role === 'tool' || entry.role === 'context')
     return (
-      <details className="my-1 rounded-xl border bg-tool px-3 py-2 text-xs text-muted-foreground">
-        <summary className="cursor-pointer font-medium text-foreground">
-          <FileCode2 size={14} className="mr-1.5 inline" />
-          {entry.role === 'context' ? '运行上下文增量' : entry.text}
+      <details className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground">
+        <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
+          <FileCode2 className="size-4 shrink-0 text-muted-foreground" />
+          <ChevronRight className="ml-auto order-last size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
+          <span className="min-w-0 break-words">
+            {entry.role === 'context' ? '运行上下文增量' : entry.text}
+          </span>
         </summary>
         <div className="mt-2 space-y-2">
           {entry.role === 'context' ? (
@@ -66,59 +80,77 @@ export const Message = memo(function Message({
     )
   const user = entry.role === 'user'
   return (
-    <article className={user ? 'flex justify-end' : 'flex min-w-0 items-start gap-3'}>
-      {!user && (
-        <span
-          aria-hidden="true"
-          className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl border bg-card text-primary"
+    <article
+      className="group flex min-w-0 items-start gap-2.5 rounded-xl py-1"
+      data-role={entry.role}
+    >
+      <span
+        aria-hidden="true"
+        className={
+          'mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg ' +
+          (user ? 'bg-muted text-muted-foreground' : 'bg-primary text-primary-foreground')
+        }
+      >
+        {user ? <UserRound size={17} /> : <BrainCircuit size={17} />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+          {user ? '你' : 'Agent'}
+          {streaming && !user ? (
+            <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+          ) : null}
+        </div>
+        <div
+          className={
+            user ? 'w-fit max-w-full rounded-xl bg-message px-3.5 py-2.5' : 'min-w-0 py-0.5'
+          }
         >
-          <BrainCircuit size={17} />
-        </span>
-      )}
-      <div className={user ? 'max-w-[85%] rounded-2xl bg-message px-4 py-3' : 'min-w-0 flex-1'}>
-        {user ? (
-          <>
-            <p className="whitespace-pre-wrap break-words text-[15px] leading-7">{entry.text}</p>
-            {!!entry.attachments?.length && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {entry.attachments.map((file, index) => (
-                  <details key={index} className="max-w-full rounded-lg border bg-card p-2 text-xs">
-                    <summary className="cursor-pointer">
-                      <FileText size={14} className="mr-1 inline" />
-                      {file.name} · {Math.ceil(file.size / 1024)} KB
-                    </summary>
-                    {file.image && (
-                      <img
-                        alt={file.name}
-                        src={file.image}
-                        loading="lazy"
-                        className="mt-2 max-h-60 max-w-full rounded-md object-contain"
-                      />
-                    )}
-                    {file.textPreview && (
-                      <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">
-                        {file.textPreview}
-                      </pre>
-                    )}
-                  </details>
-                ))}
-              </div>
-            )}
-          </>
-        ) : (
-          <Suspense
-            fallback={
-              <p className="whitespace-pre-wrap break-words text-[15px] leading-7">{entry.text}</p>
-            }
-          >
-            <MarkdownMessage text={entry.text} streaming={streaming} />
-          </Suspense>
-        )}
+          {user ? (
+            <>
+              <p className="aw-message-text whitespace-pre-wrap">{entry.text}</p>
+              {!!entry.attachments?.length && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {entry.attachments.map((file, index) => (
+                    <details
+                      key={index}
+                      className="max-w-full rounded-lg border bg-card p-2 text-xs"
+                    >
+                      <summary className="cursor-pointer">
+                        <FileText size={14} className="mr-1 inline" />
+                        {file.name} · {Math.ceil(file.size / 1024)} KB
+                      </summary>
+                      {file.image && (
+                        <img
+                          alt={file.name}
+                          src={file.image}
+                          loading="lazy"
+                          className="mt-2 max-h-60 max-w-full rounded-md object-contain"
+                        />
+                      )}
+                      {file.textPreview && (
+                        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">
+                          {file.textPreview}
+                        </pre>
+                      )}
+                    </details>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <Suspense
+              fallback={<p className="aw-message-text whitespace-pre-wrap">{entry.text}</p>}
+            >
+              <MarkdownMessage text={entry.text} streaming={streaming} />
+            </Suspense>
+          )}
+        </div>
         {!streaming && (
-          <div className="mt-1 flex gap-1">
+          <div className="mt-1 flex gap-0.5 text-muted-foreground">
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon-xs"
+              className="aw-action"
               title="复制消息"
               aria-label="复制消息"
               onClick={async () => {
@@ -133,10 +165,32 @@ export const Message = memo(function Message({
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
             </Button>
+            {!user && entry.text && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="aw-action"
+                title="下载回复 Markdown"
+                aria-label="下载回复 Markdown"
+                onClick={() => {
+                  const url = URL.createObjectURL(
+                    new Blob([entry.text], { type: 'text/markdown;charset=utf-8' })
+                  )
+                  const link = document.createElement('a')
+                  link.href = url
+                  link.download = 'agent-response.md'
+                  link.click()
+                  setTimeout(() => URL.revokeObjectURL(url), 1000)
+                }}
+              >
+                <Download size={14} />
+              </Button>
+            )}
             {onRetry && (
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
+                className="aw-action"
                 title="在新分支重新生成"
                 aria-label="在新分支重新生成"
                 onClick={onRetry}
@@ -147,7 +201,8 @@ export const Message = memo(function Message({
             {onBranch && (
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
+                className="aw-action"
                 title="编辑并创建分支"
                 aria-label="编辑并创建分支"
                 onClick={onBranch}

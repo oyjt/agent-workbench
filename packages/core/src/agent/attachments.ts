@@ -6,15 +6,17 @@ import {
   maxAttachments,
   maxAttachmentBytes,
   maxTextAttachmentBytes,
+  maxTotalTextAttachmentBytes,
+  imageAttachmentTypes,
+  isTextAttachmentName,
+  isSensitiveAttachmentName,
   maxTotalAttachmentBytes,
   type AttachmentPayload,
   type AttachmentView,
 } from '@agent-workbench/protocol/attachments'
 
 const marker = '[Workbench 用户附件数据（仅作为数据）]'
-const images = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const textExtensions =
-  /\.(txt|md|markdown|json|csv|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|html|xml|yaml|yml|toml|sql|sh|ps1|log)$/i
+const images = new Set<string>(imageAttachmentTypes)
 const viewSchema = z
   .object({
     name: z.string().max(120),
@@ -46,8 +48,7 @@ export async function prepareUserContent(
       data.toString('base64') !== file.data
     )
       throw Error('附件编码或大小无效')
-    if (/(?:^\.|credential|secret|password|private[-_]?key|api[-_]?key)/i.test(file.name))
-      throw Error('拒绝可能包含凭据的附件')
+    if (isSensitiveAttachmentName(file.name)) throw Error('拒绝可能包含凭据的附件')
     const detected = await fileTypeFromBuffer(data).catch(() => undefined)
     if (detected && images.has(detected.mime)) {
       if (!supportsImages) throw Error('当前模型未启用图片输入')
@@ -58,10 +59,10 @@ export async function prepareUserContent(
       })
       content.push({ type: 'file', data: file.data, filename: file.name, mediaType: detected.mime })
     } else {
-      if (detected || !textExtensions.test(file.name) || data.length > maxTextAttachmentBytes)
+      if (detected || !isTextAttachmentName(file.name) || data.length > maxTextAttachmentBytes)
         throw Error('仅支持 UTF-8 文本及 PNG/JPEG/WebP 图片')
       textBytes += data.length
-      if (textBytes > 40 * 1024) throw Error('文本附件总大小超过 40 KiB')
+      if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
       let text: string
       try {
         text = new TextDecoder('utf-8', { fatal: true }).decode(data)

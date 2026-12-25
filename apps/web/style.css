@@ -8,6 +8,7 @@
 @source "./node_modules/@streamdown/math/dist";
 @custom-variant dark (&:is(.dark *));
 @theme inline {
+ --radius-sm:6px;--radius-md:8px;--radius-lg:10px;--radius-xl:12px;--radius-2xl:16px;--radius-3xl:20px;
  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
  --color-background:var(--background);--color-foreground:var(--foreground);--color-card:var(--card);
  --color-card-foreground:var(--foreground);--color-primary:var(--primary);--color-primary-foreground:var(--primary-foreground);
@@ -21,9 +22,9 @@
  --color-popover:var(--card);--color-popover-foreground:var(--foreground);
 }
 :root {
- --background:#ffffff;--foreground:#20242d;--card:#ffffff;--primary:#263f87;--primary-foreground:#ffffff;
- --accent:#edf1fa;--border:#e0e4eb;--muted:#f4f6f9;--muted-foreground:#657184;--success:#16845b;--warning:#b67512;--error:#be3a48;
- --sidebar:#f6f7fa;--message:#eaf0fb;--tool:#f3f5f9;--code:#f2f4f8;--code-foreground:#242e3f;
+ --background:#ffffff;--foreground:#25282d;--card:#ffffff;--primary:#1669b8;--primary-foreground:#ffffff;
+ --accent:#edf3fa;--border:#e2e5ea;--muted:#f4f5f7;--muted-foreground:#636b78;--success:#16845b;--warning:#b67512;--error:#be3a48;
+ --sidebar:#f7f8fa;--message:#f0f4f9;--tool:#f5f6f8;--code:#f4f5f7;--code-foreground:#242e3f;
  --diff-add:#e4f5dc;--diff-remove:#fbe4e6;--syntax-keyword:#7139ad;--syntax-string:#14714f;--syntax-comment:#687386;
 }
 @layer base {
@@ -34,4 +35,57 @@
  pre{white-space:pre;overflow-x:auto}
  code{font-family:ui-monospace, SFMono-Regular, Consolas, monospace}
  a{color:var(--primary)}
+}
+
+/* 所有预设主题共享结构、尺寸和交互；主题仅设置语义颜色。 */
+:root {
+  --aw-sidebar-width: 264px;
+  --aw-content-width: 800px;
+  --aw-header-height: 56px;
+  --aw-message-font: 15px;
+  --aw-message-leading: 1.75;
+}
+@layer components {
+  .aw-header {
+    height: var(--aw-header-height);
+    @apply flex shrink-0 items-center justify-between gap-2 border-b bg-background px-3 md:px-5;
+  }
+  .aw-sidebar {
+    width: min(88vw, var(--aw-sidebar-width));
+    @apply shrink-0 flex-col border-r bg-sidebar px-3 py-3;
+  }
+  .aw-content {
+    width: 100%;
+    max-width: var(--aw-content-width);
+    @apply mx-auto;
+  }
+  .aw-message-text {
+    font-size: var(--aw-message-font);
+    line-height: var(--aw-message-leading);
+    @apply min-w-0 break-words;
+  }
+  .aw-composer {
+    @apply rounded-xl border bg-card p-2.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
+  }
+  .aw-field {
+    @apply w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none transition-colors focus:border-ring;
+  }
+  .aw-surface {
+    @apply rounded-xl border bg-card;
+  }
+  .aw-panel {
+    @apply border-l bg-background;
+  }
+  .aw-action {
+    @apply text-muted-foreground hover:text-foreground;
+  }
+}
+@layer base {
+  html { scrollbar-color: var(--border) transparent; }
+  button, input, textarea, select { font-family: inherit; }
+  textarea { scrollbar-width: thin; }
+  input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }

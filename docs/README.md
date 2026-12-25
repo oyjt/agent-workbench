@@ -18,6 +18,7 @@
 - [缓存策略](performance/cache-optimization.md)
 - [确定性缓存实验](performance/cache-benchmark.md)
 - [参考项目与设计选择](research/reference-designs.md)
+- [Web Agent 产品对标与界面收敛](research/web-product-comparison.md)
 - [早期 SDK 审计证据（历史调研，非当前架构规范）](research/sdk-capability-audit.md)
 - [早期 Harness 调研（历史研究）](research/harness-research.md)
 

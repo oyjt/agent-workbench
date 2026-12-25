@@ -7,14 +7,18 @@ import {
   ArrowUp,
   Activity,
   ListChecks,
-  BrainCircuit,
   Square,
   ShieldAlert,
+  FolderOpen,
+  MessageSquarePlus,
+  LoaderCircle,
 } from 'lucide-react'
 import { useStickToBottom } from 'use-stick-to-bottom'
+import { Welcome, WelcomeSuggestions } from './components/chat/welcome.tsx'
 import { QuestionCard } from './components/chat/question-card.tsx'
 import {
   AttachmentPicker,
+  prepareAttachments,
   DraftAttachments,
   type DraftAttachment,
 } from './components/chat/attachments.tsx'
@@ -57,6 +61,9 @@ function App() {
     [prompt, setPrompt] = useState(''),
     [notice, setNotice] = useState('重要工具操作需要确认；请核实 Agent 的输出。'),
     [sidebar, setSidebar] = useState(false),
+    [desktopCollapsed, setDesktopCollapsed] = useState(
+      () => localStorage.getItem('aw-sidebar-collapsed') === '1'
+    ),
     [usagePanel, setUsagePanel] = useState(false),
     [runPanel, setRunPanel] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
@@ -66,8 +73,27 @@ function App() {
     [query, setQuery] = useState(''),
     [archived, setArchived] = useState(false),
     [attachments, setAttachments] = useState<DraftAttachment[]>([]),
+    [attachmentBusy, setAttachmentBusy] = useState(false),
+    [dropActive, setDropActive] = useState(false),
     [sentAttachments, setSentAttachments] = useState<AttachmentView[]>([]),
     [historyWindow, setHistoryWindow] = useState({ id: '', start: 0 })
+  const searchRef = useRef<HTMLInputElement>(null)
+  const attachmentLock = useRef(false)
+  useEffect(() => {
+    localStorage.setItem('aw-sidebar-collapsed', desktopCollapsed ? '1' : '0')
+  }, [desktopCollapsed])
+  useEffect(() => {
+    function handle(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setDesktopCollapsed(false)
+        if (matchMedia('(max-width: 767px)').matches) setSidebar(true)
+        requestAnimationFrame(() => searchRef.current?.focus())
+      }
+    }
+    window.addEventListener('keydown', handle)
+    return () => window.removeEventListener('keydown', handle)
+  }, [])
   const filters = useRef({ query: '', archived: false }),
     listGeneration = useRef(0),
     selectionGeneration = useRef(0)
@@ -81,6 +107,12 @@ function App() {
     busyRef = useRef(false),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const input = promptRef.current
+    if (!input) return
+    input.style.height = 'auto'
+    input.style.height = Math.min(input.scrollHeight, 184) + 'px'
+  }, [prompt])
   const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({
     initial: 'instant',
     resize: 'instant',
@@ -460,9 +492,40 @@ function App() {
   }
   const disabled =
     busy || !current || current.archived || current.readOnly || current.state.status !== 'idle'
+  async function attachFiles(list: File[]) {
+    if (!list.length || disabled || attachmentLock.current) return
+    const session = currentRef.current
+    if (!session) return
+    attachmentLock.current = true
+    setAttachmentBusy(true)
+    try {
+      const result = await prepareAttachments(
+        draftRef.current.files,
+        list,
+        session.model?.supportsImages === true
+      )
+      if (currentRef.current?.id === session.id) {
+        draftRef.current = { ...draftRef.current, files: result }
+        setAttachments(result)
+      } else if (drafts.current.has(session.id)) {
+        drafts.current.set(session.id, {
+          text: drafts.current.get(session.id)?.text ?? '',
+          files: result,
+        })
+        setNotice('附件已保留在原会话草稿')
+      }
+    } catch (error) {
+      fail(error)
+    } finally {
+      attachmentLock.current = false
+      setAttachmentBusy(false)
+      setDropActive(false)
+    }
+  }
+  const empty = !current?.history.length && !busy && !userText
   const submit = () => {
     const text = prompt.trim()
-    if ((!text && !attachments.length) || disabled) return
+    if ((!text && !attachments.length) || disabled || attachmentBusy) return
     const files = attachments
     setPrompt('')
     setAttachments([])
@@ -474,13 +537,18 @@ function App() {
       <SessionSidebar
         listing={listing}
         current={current}
-        busy={busy}
+        busy={busy || attachmentBusy}
         open={sidebar}
+        collapsed={desktopCollapsed}
+        searchRef={searchRef}
         profile={chosenProfile}
         workspace={chosenWorkspace}
         query={query}
         archived={archived}
-        onClose={() => setSidebar(false)}
+        onClose={() => {
+          setSidebar(false)
+          if (matchMedia('(min-width: 768px)').matches) setDesktopCollapsed(true)
+        }}
         onWorkspace={(id) => {
           workspaceChoice.current = id
           setChosenWorkspace(id)
@@ -497,21 +565,41 @@ function App() {
         onAction={sessionAction}
       />
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 md:px-6">
+        <header className="aw-header">
           <div className="flex min-w-0 items-center gap-2">
             <Button
               id="open-sidebar"
               size="icon-sm"
               variant="ghost"
               aria-label="打开侧栏"
-              className="md:hidden"
-              onClick={() => setSidebar(true)}
+              className={desktopCollapsed ? 'aw-action' : 'aw-action md:hidden'}
+              onClick={() => {
+                setDesktopCollapsed(false)
+                setSidebar(matchMedia('(max-width: 767px)').matches)
+              }}
             >
               <PanelLeft size={17} />
             </Button>
+            {desktopCollapsed && (
+              <Button
+                className="aw-action hidden md:inline-flex"
+                size="icon-sm"
+                variant="ghost"
+                title="新对话"
+                aria-label="新对话"
+                disabled={busy || attachmentBusy}
+                onClick={() => void newChat().catch(fail)}
+              >
+                <MessageSquarePlus size={16} />
+              </Button>
+            )}
             <div className="min-w-0">
-              <h1 id="title" className="truncate text-sm font-semibold">
-                Agent Workbench
+              <h1
+                id="title"
+                className="truncate text-sm font-semibold"
+                title={current?.title ?? 'Agent Workbench'}
+              >
+                {current?.title ?? 'Agent Workbench'}
               </h1>
               <p id="model" className="truncate text-xs text-muted-foreground">
                 {current?.model
@@ -519,33 +607,30 @@ function App() {
                   : listing
                     ? listing.model.provider + ' / ' + listing.model.id
                     : '连接本地模型…'}
-                {listing?.harness?.preset ? ' · ' + listing.harness.preset : ''}
                 {current?.workspaceInfo
                   ? ' · ' + current.workspaceInfo.label + ' / ' + current.workspaceInfo.mode
                   : ''}
+                {current?.readOnly ? ' · 只读' : ''}
               </p>
-              {current?.workspaceInfo?.root && (
-                <p
-                  className="truncate text-[11px] text-muted-foreground"
-                  title={current.workspaceInfo.root}
-                >
-                  {current.workspaceInfo.root}
-                </p>
-              )}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
             <span
               id="connection"
-              className="hidden rounded-full bg-muted px-2 py-1 text-[11px] text-success sm:inline-flex"
+              className="hidden items-center gap-1.5 text-[11px] text-muted-foreground lg:inline-flex"
             >
-              <span className="mr-1">●</span>
+              <span
+                className={
+                  busy ? 'size-1.5 rounded-full bg-warning' : 'size-1.5 rounded-full bg-success'
+                }
+              />
               {busy ? '运行中' : '本地'}
             </span>
             <Button
               aria-label="运行详情"
               title="运行详情"
-              size="sm"
+              size="icon-sm"
+              className="aw-action"
               variant={runPanel ? 'secondary' : 'ghost'}
               onClick={() => {
                 setUsagePanel(false)
@@ -553,7 +638,6 @@ function App() {
               }}
             >
               <ListChecks size={16} />
-              <span className="hidden sm:inline">运行</span>
             </Button>
             <ThemeManager extensionThemes={listing?.harness?.themes} />
             <SettingsDialog
@@ -567,7 +651,8 @@ function App() {
             <Button
               aria-label="Token 用量"
               title="Token 用量"
-              size="sm"
+              size="icon-sm"
+              className="aw-action"
               variant={usagePanel ? 'secondary' : 'ghost'}
               onClick={() => {
                 setRunPanel(false)
@@ -575,66 +660,32 @@ function App() {
               }}
             >
               <Activity size={16} />
-              <span className="hidden sm:inline">用量</span>
             </Button>
           </div>
         </header>
         <div className="relative flex min-h-0 flex-1">
-          <section id="chat-view" className="flex min-w-0 flex-1 flex-col">
+          <section
+            id="chat-view"
+            className={
+              'flex min-w-0 flex-1 flex-col ' +
+              (empty ? 'justify-center-safe overflow-y-auto py-5' : '')
+            }
+          >
             <div
               id="conversation"
               ref={scrollRef}
               role="log"
               aria-live="polite"
-              className="min-h-0 flex-1 overflow-y-auto px-4 py-6"
+              className={
+                empty
+                  ? 'shrink-0 overflow-visible px-4 pb-5'
+                  : 'min-h-0 flex-1 overflow-y-auto px-4 py-6'
+              }
             >
               <div ref={contentRef}>
-                {!current?.history.length && !busy && !userText ? (
-                  <div id="welcome" className="mx-auto mt-[12vh] max-w-xl text-center">
-                    <div className="mx-auto mb-5 grid size-14 place-items-center rounded-2xl bg-primary text-primary-foreground">
-                      <BrainCircuit size={29} />
-                    </div>
-                    <div className="text-[11px] font-semibold tracking-widest text-primary">
-                      YOUR LOCAL AGENT
-                    </div>
-                    <h2 className="mt-2 text-3xl font-semibold tracking-tight md:text-4xl">
-                      今天想完成什么？
-                    </h2>
-                    <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                      与多模型 Agent 对话，按需调用工具，按实际进展跟踪任务计划。
-                    </p>
-                    <div className="mt-7 grid gap-3 sm:grid-cols-2">
-                      {[
-                        [
-                          '分析项目',
-                          '理解现有代码、模块与约束',
-                          '分析当前项目架构，列出关键模块与潜在风险',
-                        ],
-                        [
-                          '审查变更',
-                          '读取真实 Diff，提出改进建议',
-                          '审查当前工作区的 Git 变更并给出建议，不修改文件',
-                        ],
-                      ].map(([title, description, text]) => (
-                        <button
-                          key={title}
-                          className="rounded-2xl border bg-card p-4 text-left text-sm hover:border-primary"
-                          onClick={() => {
-                            setPrompt(text)
-                            promptRef.current?.focus()
-                          }}
-                        >
-                          <span className="block font-medium">{title}</span>
-                          <span className="mt-1 block text-xs text-muted-foreground">
-                            {description}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
+                {empty && <Welcome ready={Boolean(current)} />}
                 {current?.runs?.[0]?.children?.length ? (
-                  <div className="mx-auto mb-3 max-w-[800px] rounded-xl border bg-card p-3">
+                  <div className="aw-content aw-surface mb-3 p-3">
                     <h2 className="text-sm font-medium">子 Agent（只读）</h2>
                     {current.runs[0].children.map((child) => (
                       <button
@@ -644,18 +695,18 @@ function App() {
                         onClick={() => void select(child.session)}
                         className="mt-1 block text-xs underline"
                       >
-                        {child.session.slice(0, 8)} · {child.status}
+                        {child.session.slice(0, 8)} · {statusName(child.status)}
                       </button>
                     ))}
                   </div>
                 ) : null}
                 {current?.jobs?.length ? (
-                  <div className="mx-auto mb-3 max-w-[800px] rounded-xl border bg-card p-3">
+                  <div className="aw-content aw-surface mb-3 p-3">
                     <h2 className="text-sm font-medium">后台任务</h2>
                     {current.jobs.slice(0, 10).map((job) => (
                       <details key={job.id} className="mt-2 text-xs">
                         <summary>
-                          {job.name} · {job.status}
+                          {job.name} · {statusName(job.status)}
                         </summary>
                         {job.output != null && (
                           <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
@@ -676,10 +727,7 @@ function App() {
                   </div>
                 ) : null}
                 {current?.plan?.length ? (
-                  <div
-                    className="mx-auto mb-4 max-w-[800px] rounded-xl border bg-card p-3"
-                    aria-label="当前执行计划"
-                  >
+                  <div className="aw-content aw-surface mb-4 p-3" aria-label="当前执行计划">
                     <Task>
                       <TaskTrigger title="当前执行计划">
                         <button type="button" className="text-sm font-medium">
@@ -690,7 +738,9 @@ function App() {
                       <TaskContent>
                         {current.plan.map((i) => (
                           <TaskItem key={i.id}>
-                            <span className="mr-2 text-xs text-muted-foreground">{i.status}</span>
+                            <span className="mr-2 text-xs text-muted-foreground">
+                              {statusName(i.status)}
+                            </span>
                             {i.title}
                           </TaskItem>
                         ))}
@@ -698,7 +748,7 @@ function App() {
                     </Task>
                   </div>
                 ) : null}
-                <div id="messages" className="mx-auto max-w-[800px] space-y-5">
+                <div id="messages" className="aw-content space-y-5">
                   {historyStart > 0 && (
                     <Button
                       variant="ghost"
@@ -763,7 +813,7 @@ function App() {
                 </div>
               </div>
             </div>
-            {!isAtBottom && (
+            {!empty && !isAtBottom && (
               <div className="relative h-0">
                 <Button
                   variant="outline"
@@ -777,7 +827,7 @@ function App() {
               </div>
             )}
             <div className="shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              <div id="approval" className="mx-auto mb-2 max-w-[800px] space-y-2">
+              <div id="approval" className="aw-content mb-2 space-y-2">
                 {!busy &&
                   current?.state.approvals?.map((a) =>
                     a.tool === 'ask_user' ? (
@@ -857,15 +907,50 @@ function App() {
               </div>
               <form
                 id="composer"
-                className="mx-auto max-w-[800px] rounded-3xl border bg-card p-3 shadow-sm focus-within:border-ring"
+                className={
+                  'aw-content aw-composer ' +
+                  (dropActive ? 'border-primary ring-2 ring-primary/20' : '')
+                }
+                onDragOver={(event) => {
+                  if (!disabled && event.dataTransfer.types.includes('Files')) {
+                    event.preventDefault()
+                    setDropActive(true)
+                  }
+                }}
+                onDragLeave={(event) => {
+                  if (
+                    !(event.relatedTarget instanceof Node) ||
+                    !event.currentTarget.contains(event.relatedTarget)
+                  )
+                    setDropActive(false)
+                }}
+                onDrop={(event) => {
+                  if (event.dataTransfer.types.includes('Files')) {
+                    event.preventDefault()
+                    setDropActive(false)
+                    void attachFiles(Array.from(event.dataTransfer.files))
+                  }
+                }}
+                onPaste={(event) => {
+                  if (event.clipboardData?.files.length) {
+                    event.preventDefault()
+                    void attachFiles(Array.from(event.clipboardData.files))
+                  }
+                }}
                 onSubmit={(e) => {
                   e.preventDefault()
                   submit()
                 }}
               >
+                {dropActive && (
+                  <p className="my-1 text-center text-xs text-primary">释放文件添加附件</p>
+                )}
                 <DraftAttachments
                   files={attachments}
-                  onRemove={(i) => setAttachments((old) => old.filter((_, index) => index !== i))}
+                  onRemove={(i) => {
+                    if (!attachmentBusy)
+                      setAttachments((old) => old.filter((_, index) => index !== i))
+                  }}
                 />
                 <label className="sr-only" htmlFor="prompt">
                   输入消息
@@ -873,11 +958,11 @@ function App() {
                 <textarea
                   id="prompt"
                   ref={promptRef}
-                  rows={2}
+                  rows={1}
                   maxLength={32000}
                   disabled={disabled}
                   placeholder="给 Agent Workbench 发送消息"
-                  className="block max-h-36 w-full resize-none bg-transparent px-2 py-1 text-sm outline-none focus-visible:outline-none"
+                  className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   onKeyDown={(e) => {
@@ -887,53 +972,63 @@ function App() {
                     }
                   }}
                 />
-                <div className="flex items-center justify-between px-1">
+                <div className="mt-1 flex items-center justify-between gap-2 px-1">
                   <div className="flex items-center gap-1">
                     <AttachmentPicker
-                      files={attachments}
-                      disabled={disabled}
+                      disabled={disabled || attachmentBusy}
                       supportsImages={current?.model?.supportsImages === true}
-                      onChange={(files) => {
-                        if (currentRef.current?.id === current?.id) setAttachments(files)
-                        else if (current?.id) {
-                          drafts.current.set(current.id, {
-                            text: drafts.current.get(current.id)?.text ?? '',
-                            files,
-                          })
-                          setNotice('附件已保留在原会话草稿')
-                        }
-                      }}
-                      onError={setNotice}
+                      onFiles={(files) => void attachFiles(files)}
                     />
-                    <span className="hidden text-xs text-muted-foreground sm:inline">
-                      Enter 发送 · Shift+Enter 换行
+                    {attachmentBusy && (
+                      <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+                    )}
+                    <span className="h-4 border-l" aria-hidden="true" />
+                    <span
+                      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                      title={current?.workspaceInfo?.root ?? '当前工作区'}
+                    >
+                      <FolderOpen className="size-3.5 shrink-0" />
+                      <span className="max-w-32 truncate sm:max-w-48">
+                        {current?.workspaceInfo?.label ?? '聊天'}
+                      </span>
                     </span>
                   </div>
                   <Button
                     id="send"
                     size="icon"
                     type="submit"
-                    className="rounded-full"
+                    className="rounded-lg"
                     aria-label="发送消息"
-                    disabled={disabled || (!prompt.trim() && !attachments.length)}
+                    disabled={disabled || attachmentBusy || (!prompt.trim() && !attachments.length)}
                   >
-                    <ArrowUp size={19} />
+                    {busy ? (
+                      <LoaderCircle className="animate-spin" size={18} />
+                    ) : (
+                      <ArrowUp size={18} />
+                    )}
                   </Button>
                 </div>
               </form>
-              <p
-                id="notice"
-                role="status"
-                className="mx-auto mt-2 min-h-5 max-w-[800px] text-center text-xs text-muted-foreground"
-              >
-                {notice}
-              </p>
+              {empty && current && (
+                <WelcomeSuggestions
+                  onSelect={(text) => {
+                    setPrompt(text)
+                    promptRef.current?.focus()
+                  }}
+                />
+              )}
+              <div className="aw-content mt-2 flex flex-wrap items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground">
+                <p id="notice" role="status">
+                  {notice}
+                </p>
+                <span className="hidden sm:inline">Enter 发送 · Shift+Enter 换行</span>
+              </div>
             </div>
           </section>
           {usagePanel && (
             <aside
               aria-label="用量面板"
-              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,340px)] border-l bg-card shadow-md lg:static lg:w-80 lg:shrink-0 lg:shadow-none"
+              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,340px)] aw-panel shadow-md lg:static lg:w-80 lg:shrink-0 lg:shadow-none"
             >
               <div className="absolute right-2 top-2">
                 <Button
@@ -969,7 +1064,7 @@ function App() {
           {runPanel && current && (
             <aside
               aria-label="运行面板"
-              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,360px)] border-l bg-card shadow-md lg:static lg:w-88 lg:shrink-0 lg:shadow-none"
+              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,360px)] aw-panel shadow-md lg:static lg:w-88 lg:shrink-0 lg:shadow-none"
             >
               <div className="absolute right-2 top-2">
                 <Button

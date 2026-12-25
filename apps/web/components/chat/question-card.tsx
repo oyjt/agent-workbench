@@ -27,7 +27,7 @@ export function QuestionCard({
     )
   const q = result.data
   return (
-    <fieldset className="rounded-xl border bg-card p-3">
+    <fieldset className="aw-surface p-3">
       <legend className="px-1 text-sm font-medium">
         <MessageCircleQuestion size={15} className="mr-1 inline" />
         Agent 需要你的回答
@@ -66,7 +66,7 @@ export function QuestionCard({
                   rows={2}
                   maxLength={1000}
                   placeholder="请输入你的回答"
-                  className="mt-1 w-full resize-y rounded-lg border bg-background p-2 text-sm text-foreground"
+                  className="aw-field mt-1 resize-y text-foreground"
                   value={custom ? answer : ''}
                   onChange={(e) => {
                     setCustom(true)

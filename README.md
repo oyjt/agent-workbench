@@ -27,9 +27,9 @@ pnpm chat --help
 
 ## 功能
 
-- **对话界面**：独立风格和明暗模式、流式 Markdown、代码复制下载、KaTeX 公式、Mermaid、中文排版、安全图片策略。
-- **会话管理**：搜索、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
-- **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置、图片及 UTF-8 文本附件。
+- **对话界面**：统一双栏布局、可折叠侧栏、独立配色和明暗模式、流式 Markdown、单条回复 Markdown 下载、代码复制下载、KaTeX 公式、Mermaid、中文排版、安全图片策略。
+- **会话管理**：标题及正文搜索（Cmd/Ctrl+K）、日期分组、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
+- **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置、图片及 UTF-8 文本附件（选择、拖放或粘贴）。
 - **Agent**：官方 ToolLoopAgent、Skills、MCP、动态计划、结构化人工提问、受限子 Agent 与后台固定命令、执行详情及 Token 用量。
 - **可靠性**：SQLite 权威历史、Run 检查点、幂等调用账本、审批后继续或人工核实，模型资源预算与并发上限。
 - **安全**：默认普通聊天或只读文件工具；写入及外部工具审批，资源级路径和命令权限，Linux 可选 Bubblewrap；隔离自检失败不回退宿主执行。
@@ -74,6 +74,6 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 - [配置指南](docs/guides/configuration.md) · [使用指南](docs/guides/usage.md)
 - [安全边界](docs/security.md) · [开发测试](docs/development/README.md)
 - [扩展开发](docs/development/extensions.md) · [Node.js 兼容性](docs/runtime/node-compatibility.md)
-- [开发约定](AGENTS.md)
+- [Web 产品对标](docs/research/web-product-comparison.md) · [开发约定](AGENTS.md)
 
 MIT License。

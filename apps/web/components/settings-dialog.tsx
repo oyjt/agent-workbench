@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from './ui/dialog.tsx'
 
-const inputClass = 'mt-1 h-9 w-full rounded-lg border bg-card px-2.5 text-sm'
+const inputClass = 'aw-field mt-1 h-9'
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block text-xs text-muted-foreground">
@@ -89,7 +89,8 @@ export function SettingsDialog({
   return (
     <>
       <Button
-        size="sm"
+        size="icon-sm"
+        className="aw-action"
         variant="ghost"
         title="设置"
         aria-label="设置"
@@ -151,7 +152,7 @@ export function SettingsDialog({
                 </select>
               </Field>
               {settings.models.profiles.map((profile, index) => (
-                <section key={index} className="rounded-xl border p-4">
+                <section key={index} className="aw-surface p-4">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="text-sm font-semibold">
                       {profile.label || '模型 ' + (index + 1)}
@@ -328,7 +329,7 @@ export function SettingsDialog({
                 </select>
               </Field>
               {settings.workspaces.workspaces.map((workspace, index) => (
-                <section key={index} className="rounded-xl border p-4">
+                <section key={index} className="aw-surface p-4">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="text-sm font-semibold">{workspace.label}</h3>
                     <Button
