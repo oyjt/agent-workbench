@@ -82,3 +82,13 @@ export function summarizeUsage(calls: readonly CallMetric[]) {
     last,
   }
 }
+
+export type ToolTiming = {
+  id: string
+  run: string
+  attempt: number
+  tool: string
+  startedAt: number
+  status: 'started' | 'completed' | 'failed' | 'cancelled'
+  durationMs: number | null
+}

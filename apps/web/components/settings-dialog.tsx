@@ -5,6 +5,7 @@ import {
   type Settings,
   type WorkspaceSetting,
 } from '@agent-workbench/protocol/api'
+import type { SearchSettings } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
 import {
@@ -33,7 +34,7 @@ export function SettingsDialog({
 }) {
   const [open, setOpen] = useState(false),
     [settings, setSettings] = useState<Settings>()
-  const [tab, setTab] = useState<'models' | 'workspaces'>('models'),
+  const [tab, setTab] = useState<'models' | 'workspaces' | 'search'>('models'),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   async function show() {
@@ -72,6 +73,23 @@ export function SettingsDialog({
           },
         }
     )
+  const [testResult, setTestResult] = useState('')
+  function patchSearch(patch: Partial<SearchSettings>) {
+    setSettings((old) => old && { ...old, search: { ...old.search, ...patch } })
+    setTestResult('')
+  }
+  async function testSearch() {
+    if (!settings) return
+    setBusy(true)
+    try {
+      const result = await api<{ message: string }>('/api/settings/search/test', settings.search)
+      setTestResult(result.message)
+    } catch (error) {
+      setTestResult(error instanceof Error ? error.message : '连通性测试失败')
+    } finally {
+      setBusy(false)
+    }
+  }
   async function save() {
     if (!settings) return
     setBusy(true)
@@ -119,6 +137,16 @@ export function SettingsDialog({
               onClick={() => setTab('workspaces')}
             >
               工作区
+            </Button>
+            <Button
+              className="flex-1"
+              variant={tab === 'search' ? 'secondary' : 'ghost'}
+              onClick={() => {
+                setTab('search')
+                setTestResult('')
+              }}
+            >
+              联网搜索
             </Button>
           </div>
           {error && (
@@ -448,6 +476,80 @@ export function SettingsDialog({
                 添加工作区
               </Button>
             </>
+          )}
+          {settings && tab === 'search' && (
+            <section className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                每轮只选择一个搜索服务。原生搜索在模型服务商执行，选择即授权允许在启用的消息中搜索；若策略要求单次审批则禁止原生工具。独立服务通过现有工具审批调用。密钥只在服务端环境变量中配置。
+              </p>
+              <Field label="搜索服务">
+                <select
+                  className={inputClass}
+                  aria-label="搜索服务"
+                  value={settings.search.provider}
+                  onChange={(e) => {
+                    const provider = e.target.value as SearchSettings['provider']
+                    patchSearch({
+                      provider,
+                      endpoint:
+                        provider === 'searxng'
+                          ? settings.search.endpoint || 'http://localhost:8080'
+                          : undefined,
+                      apiKeyEnv: provider === 'tavily' ? 'TAVILY_API_KEY' : undefined,
+                    })
+                  }}
+                >
+                  <option value="none">未配置</option>
+                  <option value="native">模型原生搜索</option>
+                  <option value="tavily">Tavily</option>
+                  <option value="searxng">SearXNG</option>
+                </select>
+              </Field>
+              <Field label="默认搜索模式">
+                <select
+                  className={inputClass}
+                  aria-label="默认搜索模式"
+                  value={settings.search.mode}
+                  onChange={(e) => patchSearch({ mode: e.target.value as SearchSettings['mode'] })}
+                >
+                  <option value="auto">自动</option>
+                  <option value="on">开启</option>
+                  <option value="off">关闭</option>
+                </select>
+              </Field>
+              {settings.search.provider === 'searxng' && (
+                <Field label="SearXNG 服务地址">
+                  <input
+                    className={inputClass}
+                    aria-label="SearXNG 服务地址"
+                    value={settings.search.endpoint || ''}
+                    onChange={(e) => patchSearch({ endpoint: e.target.value })}
+                  />
+                </Field>
+              )}
+              {settings.search.provider === 'tavily' && (
+                <Field label="Tavily 密钥环境变量名">
+                  <input
+                    className={inputClass}
+                    aria-label="Tavily 密钥环境变量名"
+                    value={settings.search.apiKeyEnv || ''}
+                    onChange={(e) => patchSearch({ apiKeyEnv: e.target.value })}
+                  />
+                </Field>
+              )}
+              <Button
+                variant="outline"
+                disabled={busy || settings.search.provider === 'none'}
+                onClick={() => void testSearch()}
+              >
+                测试连接
+              </Button>
+              {testResult && (
+                <p aria-live="polite" className="text-xs text-muted-foreground">
+                  {testResult}
+                </p>
+              )}
+            </section>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>

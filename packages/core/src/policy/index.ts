@@ -25,13 +25,17 @@ export type Policy = z.infer<typeof policySchema>
 export type Permission = z.infer<typeof decisionSchema>
 const safeTools = new Set([
   'current_time',
+  'artifact_list',
+  'artifact_read',
   'load_skill',
   'read_context',
+  'search_memory',
   'search_tools',
   'update_plan',
   'list_files',
   'read_file',
   'search_files',
+  'glob_files',
   'git_status',
   'git_diff',
   'read_project_rules',
@@ -41,13 +45,22 @@ const fileTools = new Set([
   'list_files',
   'read_file',
   'search_files',
+  'glob_files',
   'git_status',
   'git_diff',
   'read_project_rules',
   'replace_text',
   'create_file',
 ])
-const localTools = new Set([...safeTools, ...fileTools, 'ask_user', 'delegate', 'cancel_job'])
+const localTools = new Set([
+  ...safeTools,
+  ...fileTools,
+  'ask_user',
+  'delegate',
+  'cancel_job',
+  'artifact_create',
+  'artifact_update',
+])
 export function readPolicy(value?: string): Policy {
   return value ? policySchema.parse(JSON.parse(value)) : {}
 }
@@ -87,8 +100,23 @@ export function permission(
   input?: unknown
 ): Permission {
   if (!Object.hasOwn(tools, name)) return 'deny'
+  const definition = tools[name]
+  return registeredPermission(
+    name,
+    policy,
+    input,
+    definition.type === 'provider' && definition.isProviderExecuted === true
+  )
+}
+/** 注册目录中的工具策略说明；执行入口仍须先检查工具实际存在。 */
+export function registeredPermission(
+  name: string,
+  policy: Policy,
+  input?: unknown,
+  providerExecuted = false
+): Permission {
   const values = [
-    safeTools.has(name) ? 'allow' : 'ask',
+    safeTools.has(name) || (name === 'web_search' && providerExecuted) ? 'allow' : 'ask',
     policy.tools?.['*'],
     policy.tools?.[name],
   ] as (Permission | undefined)[]

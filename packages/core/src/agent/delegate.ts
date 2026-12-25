@@ -12,6 +12,7 @@ const readonlyTools = new Set([
   'list_files',
   'read_file',
   'search_files',
+  'glob_files',
   'git_status',
   'git_diff',
   'read_project_rules',

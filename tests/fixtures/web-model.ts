@@ -8,6 +8,24 @@ export async function startWebModel() {
   let requests = 0,
     lastMessages: unknown[] = []
   const server = createServer(async (req, res) => {
+    if (req.url?.startsWith('/search?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          results: [
+            {
+              url: 'https://example.com/source',
+              title: 'E2E 来源',
+              content: '真实本地搜索 fixture',
+            },
+          ],
+        })
+      )
+      return
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(404).end()
+      return
+    }
     const buffers: Buffer[] = []
     for await (const part of req) buffers.push(Buffer.from(part))
     const body = JSON.parse(Buffer.concat(buffers).toString())
@@ -16,8 +34,13 @@ export async function startWebModel() {
     const last = body.messages.at(-1)
     if (last?.role === 'user' && String(last.content).includes('并发请求'))
       await new Promise((r) => setTimeout(r, 600))
+    const wantsSearch =
+      last?.role === 'user' &&
+      String(last.content).includes('联网检索') &&
+      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'web_search')
     const wantsQuestion = last?.role === 'user' && String(last.content).includes('需要我选择')
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
+    const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
     const wantsTool = last?.role === 'user' && String(last.content).includes('工具')
     const call = {
@@ -25,34 +48,44 @@ export async function startWebModel() {
       id: 'tool_' + requests,
       type: 'function',
       function: {
-        name: wantsQuestion
-          ? 'ask_user'
-          : wantsJob
-            ? 'start_job'
-            : wantsPlan
-              ? 'update_plan'
-              : 'replace_text',
-        arguments: wantsQuestion
-          ? JSON.stringify({
-              question: '请选择实施方案',
-              options: ['方案 A', '方案 B'],
-              allowCustom: false,
-            })
-          : wantsJob
-            ? JSON.stringify({ name: 'check' })
-            : wantsPlan
-              ? JSON.stringify({
-                  items: [
-                    { id: 'read', title: '阅读需求', status: 'succeeded' },
-                    { id: 'verify', title: '检查结果', status: 'pending' },
-                  ],
-                })
-              : JSON.stringify({
-                  path: 'sample.txt',
-                  expectedSha: fixtureHash,
-                  oldText: 'version=1',
-                  newText: 'version=2',
-                }),
+        name: wantsSearch
+          ? 'web_search'
+          : wantsQuestion
+            ? 'ask_user'
+            : wantsJob
+              ? 'start_job'
+              : wantsPlan
+                ? 'update_plan'
+                : wantsArtifact
+                  ? 'artifact_create'
+                  : 'replace_text',
+        arguments: JSON.stringify(
+          wantsSearch
+            ? { query: 'E2E 搜索' }
+            : wantsQuestion
+              ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+              : wantsJob
+                ? { name: 'check' }
+                : wantsPlan
+                  ? {
+                      items: [
+                        { id: 'read', title: '阅读需求', status: 'succeeded' },
+                        { id: 'verify', title: '检查结果', status: 'pending' },
+                      ],
+                    }
+                  : wantsArtifact
+                    ? {
+                        name: '交付.md',
+                        content:
+                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
+                      }
+                    : {
+                        path: 'sample.txt',
+                        expectedSha: fixtureHash,
+                        oldText: 'version=1',
+                        newText: 'version=2',
+                      }
+        ),
       },
     }
     const wantsMarkdown = last?.role === 'user' && String(last.content).includes('展示 Markdown')
@@ -87,7 +120,7 @@ export async function startWebModel() {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsTool || wantsPlan || wantsJob || wantsQuestion
+        wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsSearch || wantsArtifact
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],

@@ -32,6 +32,19 @@ export const textAttachmentExtensions = [
   'ps1',
   'log',
 ] as const
+export const documentMediaTypes = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+} as const
+export type DocumentMediaType = (typeof documentMediaTypes)[keyof typeof documentMediaTypes]
+export const documentAttachmentExtensions = ['pdf', 'docx', 'xlsx'] as const
+export const documentMediaTypeForName = (name: string): DocumentMediaType | undefined => {
+  const extension = documentAttachmentExtensions.find((ext) =>
+    name.toLowerCase().endsWith('.' + ext)
+  )
+  return extension ? documentMediaTypes[extension] : undefined
+}
 export const imageAttachmentTypes = ['image/png', 'image/jpeg', 'image/webp'] as const
 export const imageAttachmentExtensions = ['png', 'jpg', 'jpeg', 'webp'] as const
 export const isTextAttachmentName = (name: string) =>
@@ -67,4 +80,5 @@ export type AttachmentView = {
   size: number
   image?: string
   textPreview?: string
+  extracted?: boolean
 }

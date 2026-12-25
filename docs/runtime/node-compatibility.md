@@ -13,6 +13,10 @@
 
 逐项以 semver 检查锁文件中的直接、间接、可选包 engines：main 原有 530 个包条目（373 声明 Node 版本），Harness 分支原有 613 个包条目（384 声明 Node 版本），对 22.13.0、22.18.0、22.23.2、22.24.0、24.24.0、26.15.1 均无声明冲突；未声明 engines 的包以实际安装和运行矩阵验证。仅变更开发类型依赖：@types/node 24.19.5 → 22.20.8（范围 ^22.0.0），其间接依赖 undici-types 7.24.6 → 6.21.0；Vitest/Vite 的 peer snapshot 随类型版本更新，实际运行依赖版本不变，Vercel AI SDK 仍为 7.1.20。
 
+### 内置工具和文档读取增量审计
+
+本轮冻结锁文件共 707 个 package entries，其中 360 个声明 Node engines。通过 semver 对 22.18.0、22.23.2、22.24.0、24.24.0、26.15.1 逐项检查，均无声明冲突。Readability、linkedom、Turndown、Undici、ipaddr.js、PDF.js、yauzl、saxes 与类型依赖保持现有最低兼容要求；Node 22.23.2 实际安装、63 项核心测试、构建及 SQLite FTS5 trigram 验证成功。SQLite 仍为原生 node:sqlite，不新增驱动。PDF.js 可选 canvas 平台二进制仅在服务端依赖图中。
+
 ## SQLite Engine
 
 以 Node 自带 SQLite 为准，不依赖系统 SQLite。各精确版本如下：
@@ -36,7 +40,7 @@ node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const d
 
 候选 22.13.0 的独立探针必须确认 SQLite 可用且原生 TS 默认入口不能启动；功能矩阵 22.18.0、22.23.2、22.24.0、24.x、26.x 的任务均必须通过，不使用 continue-on-error。24.x/26.x 选取最新补丁版，CI 打印 Node 和 SQLite 版本。
 
-每个受支持版本均执行 `pnpm install --frozen-lockfile` 与 `pnpm check`：类型检查、lint、测试、构建；测试包含真实 CLI/HTTP、SQLite 初始化/持久化、独立子进程、模型工具审批和 Workflow 恢复。支持 React 工作台的分支另执行真实 Chromium E2E 与本地 benchmark，不调用付费模型。
+每个受支持版本均执行 `pnpm install --frozen-lockfile` 与 `pnpm check`：类型检查、lint、测试、构建；测试包含真实 CLI/HTTP、SQLite 初始化/持久化、独立子进程、模型工具审批和 Run 恢复。支持 React 工作台的分支另执行真实 Chromium E2E 与本地 benchmark，不调用付费模型。
 
 ## 官方参考
 

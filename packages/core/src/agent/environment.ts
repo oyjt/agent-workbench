@@ -9,13 +9,22 @@ import { readPolicy } from '../policy/index.ts'
 import { Workspace, workspaceConfig } from '../workspace/index.ts'
 import { runLimits } from './limits.ts'
 import { JobManager } from './jobs.ts'
+import { loadSearchSettings } from '../config/search.ts'
+import { webSearchTool } from '../tools/web-search.ts'
+import { webFetchTool } from '../tools/web-fetch.ts'
 import { globalRules } from '../workspace/rules.ts'
 
 export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
   runLimits(env)
   const tools: ToolSet = { ...builtinTools }
+  const search = loadSearchSettings(env)
   const preset = resolvePreset(env.AGENT_PRESET)
   const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
+  if (preset.tools !== 'no-external') {
+    tools.web_fetch = webFetchTool
+    if (search.provider === 'tavily' || search.provider === 'searxng')
+      tools.web_search = webSearchTool(search, env)
+  }
   const restrictedPaths = policy.paths?.some((rule) => rule.decision !== 'allow') === true
   const extensions = await loadExtensions(
     restrictedPaths ? { ...env, AGENT_EXTENSIONS: undefined } : env
@@ -73,7 +82,8 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
       Object.assign(tools, mcp.tools)
     }
     for (const [name, definition] of Object.entries(extensions.tools)) {
-      if (Object.hasOwn(tools, name)) throw Error('工具名称冲突')
+      if (Object.hasOwn(tools, name) || ['web_search', 'web_fetch'].includes(name))
+        throw Error('工具名称冲突')
       tools[name] = definition
     }
     if (preset.tools === 'no-external')
@@ -85,6 +95,7 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
             'list_files',
             'read_file',
             'search_files',
+            'glob_files',
             'git_status',
             'git_diff',
             'read_project_rules',
@@ -137,13 +148,11 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
       workspace && Object.keys(workspace.commands).length ? new JobManager(workspace) : undefined
     const harness = {
       preset,
+      search,
       extensions,
       sections,
       projectContext,
-      scope:
-        preset.id === 'general' && !extensions.fingerprints.length
-          ? ''
-          : stableHash([preset.id, extensions.fingerprints, sections]),
+      scope: stableHash([preset.id, extensions.fingerprints, sections, search]),
       env,
     }
     return {

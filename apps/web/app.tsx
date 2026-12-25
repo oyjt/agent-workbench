@@ -10,6 +10,7 @@ import {
   Square,
   ShieldAlert,
   FolderOpen,
+  Globe,
   MessageSquarePlus,
   LoaderCircle,
 } from 'lucide-react'
@@ -27,6 +28,9 @@ import { SessionSidebar } from './components/chat/session-sidebar.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
+import type { SearchMode } from '@agent-workbench/protocol/search'
+import { ToolManager } from './components/tool-manager.tsx'
+import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { UsagePanel } from './components/usage-panel.tsx'
@@ -59,6 +63,7 @@ function App() {
     [live, setLive] = useState<UIMessage | null>(null),
     [userText, setUserText] = useState(''),
     [prompt, setPrompt] = useState(''),
+    [searchMode, setSearchMode] = useState<SearchMode | undefined>(undefined),
     [notice, setNotice] = useState('重要工具操作需要确认；请核实 Agent 的输出。'),
     [sidebar, setSidebar] = useState(false),
     [desktopCollapsed, setDesktopCollapsed] = useState(
@@ -318,7 +323,12 @@ function App() {
       prepareSendMessagesRequest: () => ({
         body:
           mode === 'send'
-            ? { action: mode, text, attachments: files.map((f) => f.payload) }
+            ? {
+                action: mode,
+                text,
+                attachments: files.map((f) => f.payload),
+                searchMode: searchMode ?? listing?.search?.mode ?? 'auto',
+              }
             : { action: mode },
       }),
     })
@@ -639,7 +649,17 @@ function App() {
             >
               <ListChecks size={16} />
             </Button>
+            {current && (
+              <ArtifactDialog
+                key={current.id}
+                session={current.id}
+                editable={
+                  !busy && !current.readOnly && !current.archived && current.state.status === 'idle'
+                }
+              />
+            )}
             <ThemeManager extensionThemes={listing?.harness?.themes} />
+            <ToolManager session={current?.id} />
             <SettingsDialog
               disabled={busy}
               onSaved={async () => {
@@ -982,6 +1002,23 @@ function App() {
                     {attachmentBusy && (
                       <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
                     )}
+                    <label
+                      className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted"
+                      title="联网搜索模式"
+                    >
+                      <Globe className="size-4 shrink-0" />
+                      <select
+                        disabled={disabled}
+                        aria-label="联网搜索模式"
+                        className="bg-transparent py-1 text-xs outline-none"
+                        value={searchMode ?? listing?.search?.mode ?? 'auto'}
+                        onChange={(event) => setSearchMode(event.target.value as SearchMode)}
+                      >
+                        <option value="auto">自动联网</option>
+                        <option value="on">开启联网</option>
+                        <option value="off">关闭联网</option>
+                      </select>
+                    </label>
                     <span className="h-4 border-l" aria-hidden="true" />
                     <span
                       className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"

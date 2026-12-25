@@ -15,6 +15,12 @@ import { permission } from '../policy/index.ts'
 import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
+import { nativeSearchTool } from '../providers/index.ts'
+import type { Config } from '../config/index.ts'
+import { source } from '../tools/web-search.ts'
+import { artifactTools } from '../tools/artifacts.ts'
+import { memorySearchTool } from '../storage/memory.ts'
+import { timedTools } from './tool-timing.ts'
 
 type Opened = Awaited<ReturnType<typeof openEnvironment>>
 export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
@@ -55,7 +61,7 @@ export async function streamChat(
   budget: number,
   emit: (part: TextStreamPart<ToolSet>) => void,
   signal?: AbortSignal,
-  options: { child?: boolean; limits?: ReturnType<typeof runLimits> } = {}
+  options: { child?: boolean; limits?: ReturnType<typeof runLimits>; modelConfig?: Config } = {}
 ): Promise<ChatResult> {
   if (run.status === 'reconcile')
     return { status: 'reconcile', message: '工具结果不确定，请人工核实后放弃任务。' }
@@ -99,6 +105,8 @@ export async function streamChat(
     const extra: ToolSet = options.child
       ? {}
       : {
+          ...artifactTools(store, run),
+          search_memory: memorySearchTool(store, run.session),
           ask_user: tool({
             description:
               '当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',
@@ -114,18 +122,43 @@ export async function streamChat(
             ? { delegate: delegateTool(store, run, model, env, budget) }
             : {}),
         }
+    const mode = store.searchMode(run.id)
+    const selectedTools = { ...env.tools }
+    if (mode === 'off') {
+      delete selectedTools.web_search
+      delete selectedTools.web_fetch
+    }
+    // 官方 server-side 工具不会经过本地审批。只有用户显式选 native、且 policy 允许时注册。
+    if (
+      !options.child &&
+      mode !== 'off' &&
+      env.harness?.search.provider === 'native' &&
+      env.harness.preset.tools !== 'no-external' &&
+      options.modelConfig
+    ) {
+      const native = nativeSearchTool(options.modelConfig)
+      if (native) {
+        selectedTools.web_search = native
+        if (permission('web_search', selectedTools, env.policy) !== 'allow')
+          delete selectedTools.web_search
+      }
+    }
     const guarded = guardedTools(
-      {
-        ...env.tools,
-        ...extra,
-        read_context: contextArchiveTool(store, run.session),
-        update_plan: tool({
-          description:
-            '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
-          inputSchema: z.object({ items: planSchema }).strict(),
-          execute: ({ items }) => store.updatePlan(run.id, items),
-        }),
-      },
+      timedTools(
+        {
+          ...selectedTools,
+          ...extra,
+          read_context: contextArchiveTool(store, run.session),
+          update_plan: tool({
+            description:
+              '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
+            inputSchema: z.object({ items: planSchema }).strict(),
+            execute: ({ items }) => store.updatePlan(run.id, items),
+          }),
+        },
+        store,
+        run
+      ),
       store,
       run.id,
       env.policy,
@@ -141,7 +174,18 @@ export async function streamChat(
     let lastCompactAt = -3
     const agent = createAgent(model, tools, {
       policy: env.policy,
-      sections: env.harness?.sections,
+      sections: [
+        ...(env.harness?.sections ?? []),
+        ...(mode === 'on' && Object.hasOwn(tools, 'web_search')
+          ? [
+              {
+                id: 'search-mode',
+                order: 45,
+                text: '本轮用户明确开启联网搜索，涉及外部事实时优先实际搜索并引用真实来源。',
+              },
+            ]
+          : []),
+      ],
       env: env.harness?.env,
       activeTools: discovery.active,
       maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
@@ -224,6 +268,37 @@ export async function streamChat(
       if (part.type === 'error')
         throw part.error instanceof ContextLimitError ? part.error : Error('模型运行中断')
       if (part.type === 'abort') throw Error('模型运行中断')
+      if (part.type === 'source') {
+        if (part.sourceType === 'url') {
+          const item = source({ url: part.url, title: (part.title || part.url).slice(0, 500) })
+          if (item) {
+            store.recordWebSource(run.id, item)
+            // 不向 Web/SSE 下发原始供应商 metadata。
+            emit({
+              type: 'source',
+              sourceType: 'url',
+              id: part.id,
+              url: item.url,
+              title: item.title,
+            })
+          }
+        }
+        continue
+      }
+      if (part.type === 'tool-result' && ['web_search', 'web_fetch'].includes(part.toolName)) {
+        const output = part.output as
+          | { sources?: unknown[]; url?: unknown; title?: unknown }
+          | undefined
+        if (Array.isArray(output?.sources))
+          for (const raw of output.sources) {
+            const item = source(raw)
+            if (item) store.recordWebSource(run.id, item)
+          }
+        if (output?.url && output?.title) {
+          const item = source({ url: output.url, title: output.title })
+          if (item) store.recordWebSource(run.id, item)
+        }
+      }
       emit(part)
     }
     active.throwIfAborted()

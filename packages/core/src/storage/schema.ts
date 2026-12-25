@@ -43,6 +43,18 @@ export function initializeSchema(db: DatabaseSync) {
       CREATE TABLE IF NOT EXISTS run_plans(run TEXT PRIMARY KEY REFERENCES chat_runs(id) ON DELETE CASCADE,items TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS run_children(parent TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS background_jobs(id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,name TEXT NOT NULL,status TEXT NOT NULL,owner TEXT NOT NULL,pid INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,output TEXT);
+      CREATE TABLE IF NOT EXISTS artifacts(
+        id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        origin_run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,
+        UNIQUE(session,name)
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5(id UNINDEXED,scope UNINDEXED,text,created UNINDEXED,tokenize='trigram');
+      CREATE TABLE IF NOT EXISTS tool_timings(
+        run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,
+        tool TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,duration INTEGER,
+        PRIMARY KEY(run,attempt,call_id)
+      );
       CREATE TABLE IF NOT EXISTS effects(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,call_id TEXT NOT NULL,tool TEXT NOT NULL,input_hash TEXT NOT NULL,status TEXT NOT NULL,output TEXT,
         PRIMARY KEY(run,call_id)

@@ -1,0 +1,288 @@
+import { useEffect, useState } from 'react'
+import { ClipboardList, Database, RefreshCw, Trash2 } from 'lucide-react'
+import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
+import type { TaskCenterItem } from '@agent-workbench/protocol/run'
+import { api, path, statusName } from '../lib/api.ts'
+import { Button } from './ui/button.tsx'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
+
+const activeStatus = new Set(['running', 'awaiting', 'paused', 'reconcile'])
+
+export function WorkbenchCenter({
+  current,
+  busy,
+  onSelect,
+}: {
+  current: Session | null
+  busy: boolean
+  onSelect: (id: string) => void
+}) {
+  const [dialog, setDialog] = useState<'tasks' | 'memory' | null>(null)
+  const [tasks, setTasks] = useState<TaskCenterItem[]>([])
+  const [memories, setMemories] = useState<MemoryItem[]>([])
+  const [query, setQuery] = useState('')
+  const [draft, setDraft] = useState('')
+  const [showAll, setShowAll] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  const [deleting, setDeleting] = useState('')
+  const session = current?.id
+  useEffect(() => {
+    const abort = new AbortController()
+    if (dialog === 'tasks') {
+      const load = () =>
+        void api<TaskCenterItem[]>('/api/tasks', undefined, abort.signal)
+          .then((items) => {
+            if (!abort.signal.aborted) {
+              setTasks(items)
+              setError('')
+            }
+          })
+          .catch(() => {
+            if (!abort.signal.aborted) setError('无法读取任务')
+          })
+      load()
+      const timer = setInterval(load, 1800)
+      return () => {
+        abort.abort()
+        clearInterval(timer)
+      }
+    }
+    if (dialog === 'memory' && session) {
+      setMemories([])
+      void api<MemoryItem[]>(
+        path(session) + '/memory?q=' + encodeURIComponent(query),
+        undefined,
+        abort.signal
+      )
+        .then((items) => {
+          if (!abort.signal.aborted) {
+            setMemories(items)
+            setError('')
+          }
+        })
+        .catch(() => {
+          if (!abort.signal.aborted) setError('无法读取记忆')
+        })
+    }
+    return () => abort.abort()
+  }, [dialog, session, query, refresh])
+  function show(value: 'tasks' | 'memory') {
+    setQuery('')
+    setDraft('')
+    setDeleting('')
+    setError('')
+    setDialog(value)
+  }
+  async function save() {
+    if (!session || current?.readOnly || !draft.trim() || loading) return
+    setLoading(true)
+    setError('')
+    try {
+      await api<MemoryItem>(path(session) + '/memory', { text: draft })
+      setDraft('')
+      setQuery('')
+      setRefresh((n) => n + 1)
+    } catch {
+      setError('保存失败，请检查长度、敏感凭据或当前记忆数量。')
+    } finally {
+      setLoading(false)
+    }
+  }
+  async function remove(id: string) {
+    if (!session || loading) return
+    setLoading(true)
+    setError('')
+    try {
+      await api(path(session) + '/memory/' + encodeURIComponent(id) + '/delete', {})
+      setDeleting('')
+      setRefresh((n) => n + 1)
+    } catch {
+      setError('删除失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return (
+    <>
+      <div className="mb-3 grid grid-cols-2 gap-1">
+        <Button size="sm" variant="ghost" className="justify-start" onClick={() => show('tasks')}>
+          <ClipboardList size={15} />
+          任务中心
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="justify-start"
+          disabled={!current}
+          onClick={() => show('memory')}
+        >
+          <Database size={15} />
+          记忆
+        </Button>
+      </div>
+      <Dialog
+        open={dialog !== null}
+        onOpenChange={(open) => {
+          if (!open && !loading) setDialog(null)
+        }}
+      >
+        <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-xl">
+          <DialogTitle>{dialog === 'tasks' ? '任务中心' : '跨会话记忆'}</DialogTitle>
+          <DialogDescription>
+            {dialog === 'tasks'
+              ? '查看各会话真实的运行、后台命令及待审批任务。进入对应会话操作，不重复启动任务。'
+              : '只在相同模型与工作区配置内共享，由你显式保存。Agent 只可按需搜索，不能自行修改记忆。不要保存凭据。'}
+          </DialogDescription>
+          {error && (
+            <p role="alert" className="text-sm text-warning">
+              {error}
+            </p>
+          )}
+          {dialog === 'tasks' ? (
+            <>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant={showAll ? 'ghost' : 'secondary'}
+                  onClick={() => setShowAll(false)}
+                >
+                  进行中
+                </Button>
+                <Button
+                  size="sm"
+                  variant={showAll ? 'secondary' : 'ghost'}
+                  onClick={() => setShowAll(true)}
+                >
+                  全部任务
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="ml-auto"
+                  aria-label="刷新任务"
+                  onClick={() => setRefresh((n) => n + 1)}
+                >
+                  <RefreshCw size={15} />
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {!tasks.filter((item) => showAll || activeStatus.has(item.status)).length && (
+                  <p className="py-5 text-center text-sm text-muted-foreground">暂无任务</p>
+                )}
+                {tasks
+                  .filter((item) => showAll || activeStatus.has(item.status))
+                  .map((item) => (
+                    <div
+                      key={item.kind + item.id}
+                      className="flex items-center gap-3 rounded-lg border p-3 text-sm"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium" title={item.title}>
+                          {item.title}
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {item.kind === 'job' ? '后台命令' : '会话运行'} ·{' '}
+                          {statusName(item.status)} ·{' '}
+                          {new Date(item.updatedAt).toLocaleString('zh-CN')}
+                          {item.pendingApprovals
+                            ? ' · 待审批 ' + item.pendingApprovals + ' 项'
+                            : ''}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          setDialog(null)
+                          onSelect(item.session)
+                        }}
+                      >
+                        打开会话
+                      </Button>
+                    </div>
+                  ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="block text-sm">
+                添加记忆
+                <textarea
+                  aria-label="添加记忆"
+                  className="aw-field mt-2 min-h-16 resize-y"
+                  maxLength={1000}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder="例如：项目文档优先使用中文"
+                />
+              </label>
+              <Button
+                className="ml-auto"
+                size="sm"
+                disabled={loading || current?.readOnly || !draft.trim()}
+                onClick={() => void save()}
+              >
+                保存记忆
+              </Button>
+              <label className="block text-sm">
+                搜索已保存记忆
+                <input
+                  aria-label="搜索记忆"
+                  className="aw-field mt-2"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  maxLength={100}
+                />
+              </label>
+              <div className="space-y-2">
+                {!memories.length && (
+                  <p className="py-5 text-center text-sm text-muted-foreground">暂无匹配记忆</p>
+                )}
+                {memories.map((item) => (
+                  <div className="rounded-lg border p-3" key={item.id}>
+                    <div className="flex items-start gap-2">
+                      <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm">
+                        {item.text}
+                      </p>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="删除记忆"
+                        disabled={loading}
+                        onClick={() => setDeleting(item.id)}
+                      >
+                        <Trash2 size={15} />
+                      </Button>
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {new Date(item.createdAt).toLocaleString('zh-CN')}
+                    </div>
+                    {deleting === item.id && (
+                      <div className="mt-2 flex items-center gap-2 text-sm">
+                        <span>确认删除此记忆？</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={loading}
+                          onClick={() => void remove(item.id)}
+                        >
+                          确认删除
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setDeleting('')}>
+                          取消
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

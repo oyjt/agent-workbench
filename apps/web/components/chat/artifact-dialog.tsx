@@ -1,0 +1,227 @@
+import { useState } from 'react'
+import { Download, FileText, Pencil, RefreshCw } from 'lucide-react'
+import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
+import { artifactMaxBytes, artifactContentSchema } from '@agent-workbench/protocol/artifacts'
+import { api, path } from '../../lib/api.ts'
+import { Button } from '../ui/button.tsx'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx'
+
+/** 受信任的会话文件面板；模型生成的内容只作为纯文本显示。 */
+export function ArtifactDialog({ session, editable }: { session: string; editable: boolean }) {
+  const root = path(session) + '/artifacts'
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<ArtifactMeta[]>([])
+  const [selected, setSelected] = useState<Artifact>()
+  const [draft, setDraft] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const dirty = draft !== undefined && draft !== selected?.content
+  const mayDiscard = () => !dirty || window.confirm('放弃未保存的产物修改？')
+
+  function report(e: unknown) {
+    setError(e instanceof Error ? e.message : '无法读取或保存产物')
+  }
+  async function load(id?: string) {
+    setError('')
+    setBusy(true)
+    setDraft(undefined)
+    setSelected(undefined)
+    try {
+      const files = await api<ArtifactMeta[]>(root)
+      setItems(files)
+      if (id && files.some((file) => file.id === id)) {
+        setSelected(await api<Artifact>(root + '/' + id))
+      }
+    } catch (e) {
+      report(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function select(id: string) {
+    if (busy || !mayDiscard()) return
+    setError('')
+    setBusy(true)
+    setSelected(undefined)
+    setDraft(undefined)
+    try {
+      setSelected(await api<Artifact>(root + '/' + id))
+    } catch (e) {
+      report(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function save() {
+    if (!selected || draft === undefined || !editable || busy) return
+    if (!artifactContentSchema.safeParse(draft).success) {
+      setError('产物限 32 KiB UTF-8 文本，禁止控制字符')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const file = await api<Artifact>(root + '/' + selected.id, {
+        expectedVersion: selected.version,
+        content: draft,
+      })
+      setSelected(file)
+      setItems((old) => old.map((item) => (item.id === file.id ? file : item)))
+      setDraft(undefined)
+    } catch (e) {
+      report(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(value) => {
+        if (busy || (!value && !mayDiscard())) return
+        setOpen(value)
+        if (value) void load()
+      }}
+    >
+      <Button
+        aria-label="会话产物"
+        title="会话产物"
+        size="icon-sm"
+        className="aw-action"
+        variant="ghost"
+        onClick={() => {
+          setOpen(true)
+          void load()
+        }}
+      >
+        <FileText size={16} />
+      </Button>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+        <DialogTitle>会话产物</DialogTitle>
+        <DialogDescription>
+          由 Agent 创建的文本文件。仅预览内容，不执行代码；文件更新需要保存。
+        </DialogDescription>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <div className="min-w-0 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">文件 · {items.length}</span>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                title="刷新产物"
+                aria-label="刷新产物"
+                disabled={busy}
+                onClick={() => {
+                  if (mayDiscard()) void load(selected?.id)
+                }}
+              >
+                <RefreshCw size={14} />
+              </Button>
+            </div>
+            {!items.length && (
+              <p className="rounded-lg border p-3 text-sm text-muted-foreground">
+                暂无产物。可以请 Agent 生成报告或代码文件。
+              </p>
+            )}
+            <div className="max-h-64 space-y-1 overflow-y-auto">
+              {items.map((item) => (
+                <Button
+                  key={item.id}
+                  size="sm"
+                  variant={selected?.id === item.id ? 'secondary' : 'ghost'}
+                  className="w-full justify-start"
+                  title={item.name}
+                  disabled={busy}
+                  onClick={() => void select(item.id)}
+                >
+                  <FileText size={14} />
+                  <span className="min-w-0 truncate">{item.name}</span>
+                </Button>
+              ))}
+            </div>
+          </div>
+          <div className="min-w-0 space-y-3 rounded-lg border p-3">
+            {selected ? (
+              <>
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="break-all text-sm font-medium">{selected.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      版本 {selected.version} · {selected.size} B
+                    </p>
+                  </div>
+                  <div className="flex gap-1">
+                    {draft === undefined && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!editable || busy}
+                        onClick={() => setDraft(selected.content)}
+                      >
+                        <Pencil size={14} /> 编辑
+                      </Button>
+                    )}
+                    <Button asChild variant="outline" size="sm">
+                      <a href={root + '/' + selected.id + '/download'} download={selected.name}>
+                        <Download size={14} /> 下载
+                      </a>
+                    </Button>
+                  </div>
+                </div>
+                {draft === undefined ? (
+                  <pre
+                    aria-label="产物正文"
+                    className="min-h-32 max-h-[48dvh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"
+                  >
+                    {selected.content}
+                  </pre>
+                ) : (
+                  <>
+                    <textarea
+                      aria-label="编辑产物正文"
+                      className="aw-field min-h-48 w-full resize-y font-mono text-xs"
+                      value={draft}
+                      disabled={!editable || busy}
+                      onChange={(event) => setDraft(event.target.value)}
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        {new TextEncoder().encode(draft).byteLength}/{artifactMaxBytes} B
+                      </span>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => setDraft(undefined)}
+                        >
+                          取消
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={!editable || busy || !dirty}
+                          onClick={() => void save()}
+                        >
+                          保存产物
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {busy ? '加载中…' : '选择文件以查看内容'}
+              </p>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

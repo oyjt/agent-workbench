@@ -1,6 +1,7 @@
-import type { CallMetric, summarizeUsage } from './usage.ts'
+import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
 import type { ContextChange } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
+import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
 import type { PlanItem, RunSummary, JobSummary } from './run.ts'
 export type Approval = {
@@ -20,11 +21,14 @@ export type Entry = {
   callId?: string
   messageIndex?: number
   attachments?: AttachmentView[]
+  sources?: WebSource[]
 }
+export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
   session: ReturnType<typeof summarizeUsage>
   turn: ReturnType<typeof summarizeUsage>
   calls: CallMetric[]
+  toolTimings?: ToolTiming[]
   compactions: (ContextChange & { id: number; createdAt: number })[]
 }
 export type PublicProfile = {
@@ -80,6 +84,7 @@ export type WorkspaceSetting = {
   commands?: Record<string, string[]>
 }
 export type Settings = {
+  search: SearchSettings
   models: { default: string; profiles: ModelSetting[] }
   workspaces: { default: string; workspaces: WorkspaceSetting[] }
 }
@@ -96,6 +101,7 @@ export type Session = SessionMeta & {
   jobs?: JobSummary[]
 }
 export type Listing = {
+  search?: SearchSettings
   profiles?: PublicProfile[]
   defaultProfile?: string
   defaultWorkspace?: string

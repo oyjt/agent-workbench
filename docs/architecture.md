@@ -12,7 +12,7 @@ CLI / React Web
         │
    Core：工具、审批、上下文、技能、MCP
         │
-   SQLite：Session、Run、Approval、Effect、Plan、Event、Job
+   SQLite：Session、Run、Approval、Effect、Plan、Event、Job、Artifact、Memory、ToolTiming
 ```
 
 - `apps/cli`：Node 原生 CLI，交互、人机提问及运行控制。
@@ -36,6 +36,14 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 模型与工作区由受信任本地目录指定。每个会话固定配置指纹（Provider、Base URL、模型、工作区、工具 Schema、MCP 配置、权限等）；配置发生变化后旧会话只读。配置设置在空闲状态下重新建立验证过的执行环境，只保存 API 密钥的环境变量名称。服务默认最多四个并发父任务、有限执行环境和后台命令。
 
 上下文投影保留用户约束、当前工具链及审批，旧工具结果可归档读取；图像预算是本地估算，实际用量按 Provider 报告，不能将已知预算视为严格账单承诺。
+
+## 内置工具与产品能力
+
+- 联网：`core/tools/web-search.ts` 将单一独立服务适配为统一结果，原生 provider tool 由官方 SDK 构造；`web-fetch.ts` 在每次连接前固定经检查的公网 DNS 地址。运行搜索模式、实际来源保存在现有 Run 事件中。Policy 不因 Web 选项放宽。
+- 文档：`agent/attachments.ts` 统一入口，PDF/OOXML 解析 Worker 限时、限内存。只保存提取文本及附件元数据。
+- 产物：`storage/artifacts.ts` 与 `tools/artifacts.ts` 使用同一 SQLite、Run 权限审批、会话隔离和版本检查；只允许文本，预览不执行。
+- 记忆：`storage/memory.ts` 使用 scope 限定的 FTS5 用户记忆，显式人工保存和删除；Agent 只负责查询。任务中心读取既有 Run/Job/Approval 视图，不新建调度器。
+- 工具耗时：`agent/tool-timing.ts` 在真实本地 execute 周围测量，未知与取消独立显示；模型 Token/cache/cost 沿用原 metrics。浏览器通过已有 MCP 接入。
 
 ## 明确不实现
 

@@ -34,3 +34,14 @@ export type JobSummary = {
   updatedAt: number
   output?: unknown
 }
+
+export type TaskCenterItem = {
+  id: string
+  session: string
+  run: string
+  kind: 'run' | 'job'
+  title: string
+  status: string
+  updatedAt: number
+  pendingApprovals: number
+}
