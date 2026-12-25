@@ -51,6 +51,8 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     AGENT_WORKSPACE_COMMANDS: JSON.stringify({
       check: [process.execPath, '-e', 'setTimeout(()=>console.log("browser-job-ok"),700)'],
     }),
+    AGENT_SEARCH_PROVIDER: 'searxng',
+    AGENT_SEARXNG_URL: new URL(provider.url).origin,
     AGENT_MCP_CONFIG: '',
     AGENT_SKILLS_DIR: '',
     AGENT_EXTENSIONS: '',

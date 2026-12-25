@@ -27,3 +27,7 @@ Streamdown 负责流式与静态 Markdown；代码、数学公式和 Mermaid 增
 ## 产品取舍
 
 [Web 产品对标及缺失能力](docs/research/web-product-comparison.md)：参考 neo-chat 的布局、消息和输入交互，聚焦本地通用 Agent，不复制独立商业产品的全部功能。
+
+## 联网与工具入口
+
+输入框工具行使用统一 Button/语义主题与 Globe 图标，联网模式为轻量选择器；设置页复用现有同一 Dialog/Field 样式。运行中的工具调用继续使用可折叠工具卡；真实来源显示为紧凑链接而非生成远程缩略图。工具管理使用相同 Dialog 与列表，不另建外观系统。

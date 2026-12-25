@@ -15,6 +15,10 @@ import {
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
+import { loadSearchSettings } from '@agent-workbench/core/config/search'
+import { nativeSearchTool } from '@agent-workbench/core/providers/index'
+import { permission } from '@agent-workbench/core/policy/index'
+import type { ToolInfo } from '@agent-workbench/protocol/search'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
 export type ExecutionConfig = {
@@ -24,6 +28,7 @@ export type ExecutionConfig = {
   scope: string
   budget: number
   toolTypes: Record<string, string | undefined>
+  tools: ToolInfo[]
 }
 type Models = ReturnType<typeof loadProfiles>
 type Workspaces = ReturnType<typeof loadWorkspaces>
@@ -33,11 +38,13 @@ const key = (profile: string, workspace: string) => profile + ':' + workspace
 export class ExecutionCatalog {
   private readonly entries = new Map<string, ExecutionConfig>()
   private readonly prototypes = new Map<string, Environment>()
+  readonly search: ReturnType<typeof loadSearchSettings>
   readonly defaultProfile: string
   readonly defaultWorkspace: string
   readonly models: Models
   readonly workspaces: Workspaces
   private constructor(models: Models, workspaces: Workspaces, env: NodeJS.ProcessEnv) {
+    this.search = loadSearchSettings(env)
     this.models = models
     this.workspaces = workspaces
     this.defaultProfile =
@@ -68,6 +75,33 @@ export class ExecutionCatalog {
         )
         for (const profile of models.profiles.filter((p) => p.available)) {
           const runtime = profileEnvironment(base, profile)
+          const availableTools = { ...initial.tools }
+          if (
+            catalog.search.provider === 'native' &&
+            initial.harness?.preset.tools !== 'no-external'
+          ) {
+            const native = nativeSearchTool(profile.config)
+            if (native) availableTools.web_search = native
+          }
+          const tools = Object.entries(availableTools).map(([name, def]) => ({
+            name,
+            description:
+              typeof def.description === 'string'
+                ? def.description
+                : name === 'web_search'
+                  ? '模型供应商原生网页搜索'
+                  : '动态工具说明',
+            permission: permission(name, availableTools, initial.policy),
+            deferred:
+              runtime.AGENT_DEFER_TOOLS !== 'off' &&
+              (!!def.deferLoading ||
+                (name.startsWith('mcp_') &&
+                  Object.keys(availableTools).filter(
+                    (n) =>
+                      n.startsWith('mcp_') &&
+                      permission(n, availableTools, initial.policy) !== 'deny'
+                  ).length >= Number(runtime.AGENT_DEFER_THRESHOLD || 8))),
+          }))
           const scope = await sessionScope(
             profile.config,
             initial.tools,
@@ -81,6 +115,7 @@ export class ExecutionCatalog {
             scope,
             budget: contextBudget(runtime.AGENT_CONTEXT_CHARS),
             toolTypes,
+            tools,
           })
         }
       }
@@ -101,6 +136,7 @@ export class ExecutionCatalog {
   }
   public() {
     return {
+      search: this.search,
       defaultProfile: this.defaultProfile,
       defaultWorkspace: this.defaultWorkspace,
       profiles: this.models.profiles.map(publicProfile),
@@ -108,7 +144,11 @@ export class ExecutionCatalog {
     }
   }
   settings() {
-    return { models: modelSettings(this.models), workspaces: workspaceSettings(this.workspaces) }
+    return {
+      models: modelSettings(this.models),
+      workspaces: workspaceSettings(this.workspaces),
+      search: this.search,
+    }
   }
   harnessConfig() {
     const first = this.prototypes.values().next().value as Environment | undefined

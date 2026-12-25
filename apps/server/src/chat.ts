@@ -18,11 +18,14 @@ import {
   publicWorkspace,
 } from '@agent-workbench/core/config/workspaces'
 import { ExecutionCatalog } from './execution-catalog.ts'
-import { createModel } from '@agent-workbench/core/providers/index'
+import { createModel, nativeSearchTool } from '@agent-workbench/core/providers/index'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import type { Entry, Transcript } from '@agent-workbench/protocol/api'
+import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
+import { saveSearchSettings } from '@agent-workbench/core/config/search'
+import { searchWeb } from '@agent-workbench/core/tools/web-search'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -32,6 +35,7 @@ const inputSchema = z.discriminatedUnion('action', [
       action: z.literal('send'),
       text: z.string().trim().max(32_000),
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
+      searchMode: searchModeSchema.optional(),
     })
     .strict()
     .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
@@ -171,6 +175,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             .decidedApprovals(String(row.id))
             .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
         : []
+    const sources = store.webSources(id)
+    const history = visibleHistory(messages)
+    // 来源仅来自真实工具/provider 事件，不把模型生成的 URL 当作已核验来源。
+    for (const group of sources.toReversed()) {
+      const position = history.findIndex(
+        (entry) => entry.messageIndex !== undefined && entry.messageIndex > group.afterMessage
+      )
+      history.splice(position < 0 ? history.length : position, 0, {
+        role: 'sources',
+        text: '来源',
+        sources: group.sources,
+      })
+    }
     const runs = store.listRuns(id),
       entry = profileFor(id),
       { scope: _, ...metadata } = store.session(id)
@@ -181,7 +198,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       state,
       readOnly,
       resumeTools,
-      history: visibleHistory(messages),
+      history,
       usage: store.usage(id),
       runs,
       plan: runs[0]?.plan ?? [],
@@ -190,6 +207,43 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   }
   app.get('/api/models', (c) => c.json(catalog.public()))
   app.get('/api/settings', (c) => c.json(catalog.settings()))
+  app.get('/api/tools', (c) => {
+    const session = c.req.query('session')
+    const entry = session ? profileFor(idSchema.parse(session)) : catalog.select()
+    return c.json({ tools: entry?.tools ?? [], search: catalog.search.provider })
+  })
+  app.post('/api/settings/search/test', async (c) => {
+    const settings = searchSettingsSchema.parse(await c.req.json())
+    if (settings.provider === 'native') {
+      const selected = catalog.select()
+      const supported = !!selected && !!nativeSearchTool(selected.profile.config)
+      return c.json({
+        status: 'configuration-only',
+        message: supported
+          ? '当前默认 Provider 支持原生搜索工具；模型兼容性由真实对话验证，未发起计费调用。'
+          : '当前默认 Provider 未提供原生搜索工具；请选择支持的模型 Provider 或独立服务。',
+      })
+    }
+    if (settings.provider === 'none')
+      return c.json({ status: 'disabled', message: '未启用搜索服务' })
+    try {
+      const result = await searchWeb(settings, process.env, 'Agent Workbench', c.req.raw.signal)
+      return c.json({
+        status: 'connected',
+        count: result.sources.length,
+        message: '搜索服务已返回有效结果',
+      })
+    } catch (error) {
+      const message =
+        error instanceof Error &&
+        /^(?:Tavily 密钥未配置|独立搜索服务尚未配置|搜索服务连接失败|搜索超时|搜索已取消|搜索服务请求失败（HTTP \d{3}）|搜索服务返回无效 JSON 或结果格式|响应超过大小限制)$/.test(
+          error.message
+        )
+          ? error.message
+          : '搜索服务测试失败'
+      return c.json({ error: message, code: 'SEARCH_UNAVAILABLE' }, 502)
+    }
+  })
   const filters = z.object({
     q: z.string().trim().max(100).default(''),
     archived: z.enum(['0', '1']).default('0'),
@@ -209,7 +263,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     .strict()
   let configuring = false,
     configurationSettled: Promise<void> | undefined
-  async function reconfigure(kind: 'models' | 'workspaces', value: unknown) {
+  async function reconfigure(kind: 'models' | 'workspaces' | 'search', value: unknown) {
     if (configuring || closing || starting.size || running.size || store.hasUnfinishedWork())
       throw Error('请先结束或放弃未完成任务，再调整运行配置')
     configuring = true
@@ -221,11 +275,17 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const models = kind === 'models' ? parseProfiles(value, process.env) : catalog.models
       const workspaces =
         kind === 'workspaces' ? parseWorkspaces(value, process.env) : catalog.workspaces
-      const next = await ExecutionCatalog.build(process.env, models, workspaces)
+      const search = kind === 'search' ? searchSettingsSchema.parse(value) : catalog.search
+      const next = await ExecutionCatalog.build(
+        { ...process.env, AGENT_SEARCH_SETTINGS_JSON: JSON.stringify(search) },
+        models,
+        workspaces
+      )
       try {
         if (closing) throw Error('服务正在关闭')
         if (kind === 'models') saveModelSettings(process.env, value)
-        else saveWorkspaceSettings(process.env, value)
+        else if (kind === 'workspaces') saveWorkspaceSettings(process.env, value)
+        else saveSearchSettings(process.env, value)
       } catch (error) {
         await next.close()
         throw error
@@ -247,6 +307,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   )
   app.post('/api/settings/workspaces', async (c) =>
     c.json(await reconfigure('workspaces', await c.req.json()))
+  )
+  app.post('/api/settings/search', async (c) =>
+    c.json(await reconfigure('search', await c.req.json()))
   )
   app.get('/api/sessions', (c) => {
     const { q, archived } = filters.parse(c.req.query())
@@ -469,7 +532,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
                 body.attachments ?? [],
                 profile.profile.supportsImages === true
               ),
-              await contextForTurn(store, id, env)
+              await contextForTurn(store, id, env),
+              body.searchMode ?? catalog.search.mode
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
@@ -494,7 +558,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             env,
             profile.budget,
             emit,
-            abort.signal
+            abort.signal,
+            { modelConfig: profile.profile.config }
           )
             .then((result) => {
               if (result.message) emit({ type: 'error', error: Error(result.message) })
@@ -521,7 +586,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           stream,
           tools: env.tools,
           sendReasoning: false,
-          sendSources: false,
+          sendSources: true,
           onError: () => '运行中断，请查看会话状态',
         }),
         keepAliveMs: 15000,

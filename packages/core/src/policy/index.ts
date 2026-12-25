@@ -32,6 +32,7 @@ const safeTools = new Set([
   'list_files',
   'read_file',
   'search_files',
+  'glob_files',
   'git_status',
   'git_diff',
   'read_project_rules',
@@ -41,6 +42,7 @@ const fileTools = new Set([
   'list_files',
   'read_file',
   'search_files',
+  'glob_files',
   'git_status',
   'git_diff',
   'read_project_rules',
@@ -88,7 +90,10 @@ export function permission(
 ): Permission {
   if (!Object.hasOwn(tools, name)) return 'deny'
   const values = [
-    safeTools.has(name) ? 'allow' : 'ask',
+    safeTools.has(name) ||
+    (name === 'web_search' && tools[name].type === 'provider' && tools[name].isProviderExecuted)
+      ? 'allow'
+      : 'ask',
     policy.tools?.['*'],
     policy.tools?.[name],
   ] as (Permission | undefined)[]

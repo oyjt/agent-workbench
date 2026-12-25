@@ -77,3 +77,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 - [Web 产品对标](docs/research/web-product-comparison.md) · [开发约定](AGENTS.md)
 
 MIT License。
+
+### 联网搜索与网页读取
+
+在 Web 设置选择模型原生搜索、Tavily 或 SearXNG，输入框切换自动、开启、关闭。独立搜索/网页正文读取使用现有权限审批，实际来源持久化，支持刷新恢复。详见 [联网工具使用指南](docs/guides/web-tools.md) 与 [能力审计](docs/research/builtin-capability-audit.md)。

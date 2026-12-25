@@ -25,6 +25,8 @@ const help =
 type Decision = (request: Approval, signal: AbortSignal) => Promise<boolean | { answer: string }>
 function emit(part: TextStreamPart<ToolSet>) {
   if (part.type === 'text-delta') stdout.write(part.text.replaceAll('\x1b', ''))
+  if (part.type === 'source' && part.sourceType === 'url')
+    stdout.write('\n[来源] ' + part.url.replaceAll('\x1b', '') + '\n')
   if (part.type === 'tool-call') stdout.write('\n[工具] ' + part.toolName + '\n')
   if (part.type === 'tool-result')
     stdout.write('[结果] ' + (JSON.stringify(part.output) ?? '').slice(0, 8000) + '\n')
@@ -97,9 +99,16 @@ async function main() {
       let run =
         input === undefined
           ? store.claim(session)
-          : store.start(session, input, await contextForTurn(store, session, environment))
+          : store.start(
+              session,
+              input,
+              await contextForTurn(store, session, environment),
+              environment.harness.search.mode
+            )
       while (true) {
-        const result = await streamChat(store, run, model, environment, budget, emit, signal)
+        const result = await streamChat(store, run, model, environment, budget, emit, signal, {
+          modelConfig: config,
+        })
         if (result.status === 'completed') {
           stdout.write('\n')
           return true

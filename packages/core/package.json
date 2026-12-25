@@ -13,9 +13,14 @@
     "@ai-sdk/mcp": "2.0.122",
     "@ai-sdk/openai": "4.0.144",
     "@ai-sdk/openai-compatible": "3.0.112",
+    "@mozilla/readability": "0.6.0",
     "ai": "7.1.20",
     "file-type": "22.4.0",
+    "ipaddr.js": "2.5.0",
+    "linkedom": "0.18.15",
     "minimatch": "11.0.23",
+    "turndown": "7.2.5",
+    "undici": "7.30.5",
     "zod": "4.6.7"
   },
   "exports": {
@@ -45,6 +50,12 @@
     "./workspace/index": "./src/workspace/index.ts",
     "./workspace/process": "./src/workspace/process.ts",
     "./config/workspaces": "./src/config/workspaces.ts",
-    "./agent/attachments": "./src/agent/attachments.ts"
+    "./agent/attachments": "./src/agent/attachments.ts",
+    "./config/search": "./src/config/search.ts",
+    "./tools/web-search": "./src/tools/web-search.ts",
+    "./tools/web-fetch": "./src/tools/web-fetch.ts"
+  },
+  "devDependencies": {
+    "@types/turndown": "5.0.6"
   }
 }

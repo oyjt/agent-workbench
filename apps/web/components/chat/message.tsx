@@ -10,8 +10,10 @@ import {
   UserRound,
   ChevronRight,
   Download,
+  Globe,
 } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
+import { webSourceSchema } from '@agent-workbench/protocol/search'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { CodeOutput } from '../code-output.tsx'
@@ -31,6 +33,13 @@ const toolStatus: Record<string, string> = {
 export function liveEntries(message: UIMessage): Entry[] {
   return message.parts.flatMap((part) => {
     if (part.type === 'text') return [{ role: 'assistant', text: part.text }]
+    if (part.type === 'source-url') {
+      const source = webSourceSchema.safeParse({
+        url: part.url,
+        title: (part.title || part.url).slice(0, 500),
+      })
+      return source.success ? [{ role: 'sources', text: '来源', sources: [source.data] }] : []
+    }
     if (!isToolUIPart(part)) return []
     const entry: Entry = {
       role: 'tool',
@@ -38,7 +47,22 @@ export function liveEntries(message: UIMessage): Entry[] {
       input: part.input,
       callId: part.toolCallId,
     }
-    if (part.state === 'output-available') entry.output = part.output
+    if (part.state === 'output-available') {
+      entry.output = part.output
+      if (['web_search', 'web_fetch'].includes(getToolName(part))) {
+        const value = part.output as { sources?: unknown[]; url?: unknown; title?: unknown } | null
+        entry.sources = (
+          Array.isArray(value?.sources)
+            ? value.sources
+            : value?.url
+              ? [{ url: value.url, title: value.title }]
+              : []
+        ).flatMap((raw) => {
+          const parsed = webSourceSchema.safeParse(raw)
+          return parsed.success ? [parsed.data] : []
+        })
+      }
+    }
     if (part.state === 'output-error') entry.output = part.errorText
     return [entry]
   })
@@ -56,6 +80,32 @@ export const Message = memo(function Message({
   onRetry?: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const links = !!entry.sources?.length && (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {entry.sources.map((source, index) => (
+        <a
+          key={source.url}
+          href={source.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 py-1.5 text-xs text-foreground hover:bg-muted"
+          title={source.url}
+        >
+          <Globe className="size-3.5 shrink-0" />
+          <span className="truncate">
+            {index + 1}. {source.title}
+          </span>
+        </a>
+      ))}
+    </div>
+  )
+  if (entry.role === 'sources')
+    return (
+      <div className="ml-10 my-1 text-xs text-muted-foreground">
+        <span>来源</span>
+        {links}
+      </div>
+    )
   if (entry.role === 'tool' || entry.role === 'context')
     return (
       <details className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground">
@@ -73,6 +123,7 @@ export const Message = memo(function Message({
             <>
               {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
               {entry.output !== undefined && <CodeOutput title="输出" value={entry.output} />}
+              {links}
             </>
           )}
         </div>

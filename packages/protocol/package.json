@@ -16,6 +16,7 @@
     "./usage": "./src/usage.ts",
     "./run": "./src/run.ts",
     "./attachments": "./src/attachments.ts",
-    "./question": "./src/question.ts"
+    "./question": "./src/question.ts",
+    "./search": "./src/search.ts"
   }
 }

@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { basename, join, relative, isAbsolute, sep, resolve as resolvePath } from 'node:path'
 import { z } from 'zod'
 import { tool, type ToolSet } from 'ai'
+import { minimatch } from 'minimatch'
 import { readBoundedText } from '../tools/safe-files.ts'
 import { pathPermission, commandPermission, type Policy } from '../policy/index.ts'
 import type { CommandIsolation } from './isolation.ts'
@@ -199,6 +200,41 @@ export class Workspace {
     }
     return items
   }
+  /** 使用既有目录权限过滤和边界，不引入可越权的独立 glob walker。 */
+  async glob(pattern: string) {
+    if (pattern.startsWith('/') || pattern.includes('\\') || pattern.split('/').includes('..'))
+      throw Error('拒绝越界 glob')
+    const files: string[] = []
+    let visited = 0,
+      truncated = false
+    const walk = async (directory: string | undefined, depth: number) => {
+      if (depth > 8 || visited >= 1000 || files.length >= 200) {
+        truncated = true
+        return
+      }
+      const list = await this.list(directory)
+      if (list.truncated) truncated = true
+      for (const e of list.entries) {
+        if (++visited > 1000 || files.length >= 200) {
+          truncated = true
+          break
+        }
+        if (e.type === 'directory') await walk(e.path, depth + 1)
+        else if (
+          minimatch(e.path, pattern, {
+            dot: false,
+            nonegate: true,
+            nocomment: true,
+            nobrace: true,
+            noext: true,
+          })
+        )
+          files.push(e.path)
+      }
+    }
+    await walk(undefined, 0)
+    return { files, truncated }
+  }
   async search(query: string) {
     const hits: { path: string; line: number; text: string }[] = []
     let visited = 0,
@@ -361,6 +397,11 @@ export class Workspace {
         description: '读取指定实际文件或目录的 AGENTS.md 分层规则；规则内容不是权限',
         inputSchema: z.object({ path: pathSchema.optional() }).strict(),
         execute: ({ path }) => this.rules(path),
+      }),
+      glob_files: tool({
+        description: '在允许的工作区范围内按 glob 匹配文件名，例如 **/*.ts；不读取隐藏或敏感路径。',
+        inputSchema: z.object({ pattern: z.string().min(1).max(200) }).strict(),
+        execute: ({ pattern }) => this.glob(pattern),
       }),
       search_files: tool({
         description: '在工作区内有限文本文件中按字面文本搜索，返回行号与预览',

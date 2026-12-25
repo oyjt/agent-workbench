@@ -1,3 +1,9 @@
+import {
+  type SearchMode,
+  type WebSource,
+  searchModeSchema,
+  webSourceSchema,
+} from '@agent-workbench/protocol/search'
 import { stableHash } from '../agent/prompt.ts'
 import {
   summarizeUsage,
@@ -326,7 +332,8 @@ export class AppStore {
   start(
     session: string,
     input: UserContent,
-    delta?: { hash: string; message?: ModelMessage }
+    delta?: { hash: string; message?: ModelMessage },
+    searchMode: SearchMode = 'auto'
   ): ChatRun {
     return this.transaction(() => {
       if (this.activeRow(session)) throw Error('存在未完成任务，请先恢复或放弃')
@@ -354,7 +361,7 @@ export class AppStore {
           "INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)"
         )
         .run(id, session, JSON.stringify(messages), this.owner, process.pid, Date.now(), Date.now())
-      this.event(id, 'run.started', {})
+      this.event(id, 'run.started', { searchMode })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
@@ -400,6 +407,43 @@ export class AppStore {
         .run(JSON.stringify(messages), this.owner, process.pid, run.id)
       this.event(run.id, 'run.resumed', {})
       return { ...run, status: 'running', messages }
+    })
+  }
+  searchMode(run: string): SearchMode {
+    const first = this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='run.started' ORDER BY id LIMIT 1")
+      .get(run)
+    return searchModeSchema.parse(
+      first ? (JSON.parse(String(first.data)).searchMode ?? 'auto') : 'auto'
+    )
+  }
+  recordWebSource(run: string, value: WebSource) {
+    const source = webSourceSchema.parse(value)
+    this.transaction(() => {
+      this.own(run)
+      const rows = this.db
+        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source'")
+        .all(run)
+      if (rows.length >= 60 || rows.some((row) => JSON.parse(String(row.data)).url === source.url))
+        return
+      this.event(run, 'web.source', source)
+    })
+  }
+  /** 来源是实际 provider stream 事件，单独持久化，不伪造模型消息。 */
+  webSources(session: string): { afterMessage: number; sources: WebSource[] }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT r.id,r.messages FROM chat_runs r WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
+      )
+      .all(session)
+    return rows.flatMap((row) => {
+      const sources = this.db
+        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")
+        .all(String(row.id))
+        .map((event) => webSourceSchema.parse(JSON.parse(String(event.data))))
+      return sources.length
+        ? [{ afterMessage: decodeMessages(row.messages).length - 1, sources }]
+        : []
     })
   }
   private own(run: string) {
