@@ -10,6 +10,7 @@ export async function startWebModel(){
     const buffers:Buffer[]=[];for await(const part of req)buffers.push(Buffer.from(part))
     const body=JSON.parse(Buffer.concat(buffers).toString());requests++
     const last=body.messages.at(-1)
+    if(last?.role==='user'&&String(last.content).includes('并发请求'))await new Promise(r=>setTimeout(r,600))
     const wantsJob=last?.role==='user'&&String(last.content).includes('后台检查')
     const wantsPlan=last?.role==='user'&&String(last.content).includes('执行计划')
     const wantsTool=last?.role==='user'&&String(last.content).includes('工具')

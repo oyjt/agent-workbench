@@ -8,6 +8,7 @@ import {resolveProfile,profileEnvironment,publicProfile,loadProfiles} from '@age
 import { createModel } from '@agent-workbench/core/providers/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat,contextForTurn } from '@agent-workbench/core/agent/chat'
+import {runLimits} from '@agent-workbench/core/agent/limits'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
@@ -35,7 +36,7 @@ async function main(){
   async function drive(input:string|undefined,ask?:Decision){
     if(input!==undefined&&(!input.trim()||input.length>32_000)){console.error('请输入 1–32000 字符的消息');return false}
     active=new AbortController()
-    const signal=AbortSignal.any([active.signal,AbortSignal.timeout(180_000)])
+    const signal=AbortSignal.any([active.signal,AbortSignal.timeout(runLimits(runtimeEnv).timeout)])
     stdout.write('助手：')
     try{
       let run=input===undefined?store.claim(session,environment.sandboxId):store.start(session,input,environment.sandboxId,await contextForTurn(store,session,environment))

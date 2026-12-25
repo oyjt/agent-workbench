@@ -2,7 +2,7 @@
 
 基于 Vercel AI SDK 7 的本地优先通用 Agent 工作台（全量重建）。
 
-当前 v0.5.0：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、真实工作区、受控命令与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
+当前开发分支：统一 Provider、官方 ToolLoopAgent、多轮流式 CLI、Skills、官方 MCP、真实工作区、受控命令与工具审批。AI SDK Harness V2 的现有适配器限制 Gateway 认证，因此采用经过验证的 Core + ToolLoopAgent + 最小应用组合，不需要 AI Gateway。
 
 ## 快速开始
 
@@ -23,7 +23,9 @@ pnpm chat --help
 
 若需要多模型，使用 `AGENT_PROFILES_FILE=./models.example.json`，指定实际模型 ID 和密钥环境变量名。CLI `pnpm chat --profile local`、`/models`；Web 可选择新会话的模型，已有会话配置不可静默变更。模型目录只返回公开 ID/名称/能力，不传凭据。
 
-CLI 内置 `current_time`、动态计划和按配置启用的真实工作区工具；模型调用 SDK 负责工具执行/终止，每轮最多 8 个模型步骤，工具顺序执行，默认 180 秒预算，不自动重试模型请求。交互支持 `/new` 创建独立会话、`/exit` 退出、Ctrl+C 取消。会话与批准记录已写入 SQLite；外部 MCP、文件写入与固定命令必须确认。
+CLI 内置 `current_time`、动态计划和按配置启用的真实工作区工具；模型调用 SDK 负责工具执行/终止，每次运行尝试默认最多 8 个模型步骤、180 秒，单次模型输出最多 4096 Token；每个 Run 已报告用量默认预算 200000 Token。工具顺序执行，不自动重试模型请求。供应商可能未报告完整用量，预算不是严格费用承诺。交互支持 `/new` 创建独立会话、`/exit` 退出、Ctrl+C 取消。会话与批准记录已写入 SQLite；外部 MCP、文件写入与固定命令必须确认。
+
+可在 `.env` 设置 `AGENT_MAX_STEPS`、`AGENT_RUN_TIMEOUT_MS`、`AGENT_MAX_OUTPUT_TOKENS` 和 `AGENT_RUN_MAX_TOKENS`，不能通过模型工具自行放宽限制。服务默认限制四个并发运行。
 
 ## Monorepo
 

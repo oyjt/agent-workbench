@@ -44,7 +44,8 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
    profiles.set(profile.id,{profile,env,scope:await sessionScope(profile.config,first.tools,env,first.harness?.scope),budget:contextBudget(env.AGENT_CONTEXT_CHARS)})
   }
   const environments=new Map<string,Promise<Environment>>()
-  const running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
+  let closing=false
+  const starting=new Map<string,Promise<void>>(),running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
   function profileFor(id:string){
    idSchema.parse(id)
    const row=store.db.prepare('SELECT scope,profile FROM sessions WHERE id=?').get(id)
@@ -54,7 +55,11 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   }
   async function environment(id:string,profile:NonNullable<ReturnType<typeof profileFor>>){
     if(!environments.has(id)){
-      if(environments.size>=32)throw Error('本次服务会话数已达上限，请重启服务')
+      if(environments.size>=32){
+       const idle=[...environments.keys()].find(key=>!running.has(key)&&!starting.has(key)&&!store.jobs(key).some(job=>job.status==='running'))
+       if(!idle)throw Error('本次服务会话数已达上限')
+       const old=environments.get(idle)!;environments.delete(idle);await (await old).close()
+      }
       const env=profile.profile.id===defaultProfile!.id?first:undefined
       if(env)first=undefined
       environments.set(id,(env?Promise.resolve(env):openEnvironment(profile.env)).catch(error=>{environments.delete(id);throw error}))
@@ -97,9 +102,15 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   app.post('/api/sessions/:id/stop',c=>{const id=check(c.req.param('id'));running.get(id)?.abort();return c.json(detail(id))})
   app.post('/api/sessions/:id/chat',async c=>{
     const id=check(c.req.param('id')),body=inputSchema.parse(await c.req.json())
-    if(running.has(id))return c.json({error:'当前会话正在执行'},409)
+    if(closing)return c.json({error:'服务正在关闭'},503)
+    if(running.has(id)||starting.has(id))return c.json({error:'当前会话正在执行'},409)
+    if(starting.size+running.size>=4)return c.json({error:'服务并发运行数已达上限'},429)
+    let ready!:()=>void
+    starting.set(id,new Promise<void>(resolve=>{ready=resolve}))
+    try{
     const profile=profileFor(id)!;const env=await environment(id,profile)
     if(await sessionScope(profile.profile.config,env.tools,profile.env,env.harness?.scope)!==profile.scope)return c.json({error:'执行环境配置已变化'},409)
+    if(closing)return c.json({error:'服务正在关闭'},503)
     const run=body.action==='send'?store.start(id,body.text,env.sandboxId,await contextForTurn(store,id,env)):store.claim(id,env.sandboxId)
     if(run.status!=='running')return c.json({error:'请检查待审批或待核实状态'},409)
     const abort=new AbortController()
@@ -119,8 +130,11 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
       cancel(){detached=true}
     })
     return createUIMessageStreamResponse({stream:toUIMessageStream({stream,tools:env.tools,sendReasoning:false,sendSources:false,onError:()=> '运行中断，请查看会话状态'}),keepAliveMs:15000,headers:{'cache-control':'no-store'}})
+    }finally{starting.delete(id);ready()}
   })
   return {async close(){
+    closing=true
+    await Promise.allSettled(starting.values())
     for(const controller of running.values())controller.abort()
     await Promise.allSettled(settling.values())
     await Promise.allSettled([...environments.values()].map(async e=>(await e).close()))

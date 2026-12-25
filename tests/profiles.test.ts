@@ -85,6 +85,11 @@ it('真实 Hono 创建不同模型会话且不能由客户端偷换模型',async
   expect(one.model.model).toBe('model-one');expect(two.model.model).toBe('model-two')
   expect((await call('/api/sessions/'+one.id+'/chat',{action:'send',text:'你好',profile:'two'})).status).toBe(400)
   for(const session of [one,two]){const res=await call('/api/sessions/'+session.id+'/chat',{action:'send',text:'你好'});expect(res.ok).toBe(true);await res.text()}
+  const concurrent=await Promise.all(Array.from({length:5},async()=>await (await call('/api/sessions',{profile:'one'})).json() as {id:string}))
+  const responses=await Promise.all(concurrent.map(session=>call('/api/sessions/'+session.id+'/chat',{action:'send',text:'并发请求'})))
+  expect(responses.filter(r=>r.status===429)).toHaveLength(1)
+  expect(responses.filter(r=>r.ok)).toHaveLength(4)
+  await Promise.all(responses.map(r=>r.text()))
   const listed=await (await call('/api/sessions')).text();expect(listed).toContain(one.id);expect(listed).toContain(two.id)
   expect((await (await call('/api/sessions/'+one.id)).json()).model.model).toBe('model-one')
  }finally{if(child.exitCode===null){const done=once(child,'exit');child.kill('SIGKILL');await done}await provider.close();await rm(dir,{recursive:true,force:true})}

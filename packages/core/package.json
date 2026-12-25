@@ -24,6 +24,7 @@
     "./agent/deferred": "./src/agent/deferred.ts",
     "./agent/environment": "./src/agent/environment.ts",
     "./agent/index": "./src/agent/index.ts",
+    "./agent/limits": "./src/agent/limits.ts",
     "./agent/metrics": "./src/agent/metrics.ts",
     "./agent/prompt": "./src/agent/prompt.ts",
     "./config/index": "./src/config/index.ts",

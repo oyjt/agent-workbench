@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {tool,type LanguageModel,type ToolSet} from 'ai'
 import {z} from 'zod'
+import {runLimits} from './limits.ts'
 import {permission} from '../policy/index.ts'
 import type {AppStore,ChatRun} from '../storage/index.ts'
 import {streamChat,type Environment} from './chat.ts'
@@ -21,7 +22,7 @@ export function delegateTool(store:AppStore,run:ChatRun,model:LanguageModel,env:
    })
    return await Promise.all(children.map(async child=>{
     const signal=AbortSignal.any([AbortSignal.timeout(60_000),...(options.abortSignal?[options.abortSignal]:[])])
-    const result=await streamChat(store,child.run,model,childEnv,Math.min(budget,32000),()=>{},signal,{child:true})
+    const result=await streamChat(store,child.run,model,childEnv,Math.min(budget,32000),()=>{},signal,{child:true,limits:runLimits(env.harness?.env)})
     if(result.status!=='completed'){
      store.abandon(child.session)
      return {session:child.session,run:child.run.id,status:result.status,message:'子任务未完成；不会自动重试'}

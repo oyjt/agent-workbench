@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
@@ -70,9 +70,22 @@ it('真实后台命令需 SDK 审批，完成后持久化，取消只能操作�
 it('真实子进程退出后的任务状态不确定，不会自动启动命令',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-job-crash-')),db=join(dir,'job.sqlite')
  try{
-  const source='import {AppStore} from "@agent-workbench/core/storage/index"; const store=new AppStore(process.argv[1]); store.ensureSession("s","scope"); const run=store.start("s","crash"); store.createJob(run,"check"); process.exit(17);'
-  try{execFileSync(process.execPath,['--input-type=module','-e',source,db],{cwd:process.cwd()});throw Error('expected crash')}catch(e){expect((e as {status?:number}).status).toBe(17)}
+  await writeFile(join(dir,'command.mjs'),"import {appendFileSync} from 'node:fs'; appendFileSync('marker.txt','started\\n'); setTimeout(()=>appendFileSync('marker.txt','done\\n'),400);")
+  const source=`
+   import {AppStore} from '@agent-workbench/core/storage/index';
+   import {openEnvironment} from '@agent-workbench/core/agent/environment';
+   import {existsSync} from 'node:fs';
+   import {join} from 'node:path';
+   const dir=process.argv[2],store=new AppStore(process.argv[1]);
+   const env=await openEnvironment({AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_TRUST_WORKSPACE_COMMANDS:'1',AGENT_WORKSPACE_COMMANDS:JSON.stringify({check:[process.execPath,'command.mjs']})});
+   store.ensureSession('s','scope');const run=store.start('s','crash');
+   env.jobs.start(store,run,'check');
+   while(!existsSync(join(dir,'marker.txt')))await new Promise(r=>setTimeout(r,10));
+   process.exit(17);
+  `
+  try{execFileSync(process.execPath,['--input-type=module','-e',source,db,dir],{cwd:process.cwd(),timeout:10000});throw Error('expected crash')}catch(e){expect((e as {status?:number}).status).toBe(17)}
+  await expect.poll(()=>readFile(join(dir,'marker.txt'),'utf8'),{timeout:5000}).toBe('started\ndone\n')
   const store=new AppStore(db)
   try{expect(store.jobs('s')[0].status).toBe('interrupted');expect(store.jobs('s')).toHaveLength(1);expect(store.events('s',store.jobs('s')[0].run).map(e=>e.type)).toContain('job.interrupted')}finally{store.close()}
  }finally{await rm(dir,{recursive:true,force:true})}
-})
+},20_000)

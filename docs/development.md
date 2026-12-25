@@ -18,7 +18,7 @@ pnpm benchmark
 # 一键：pnpm check（包含 Eval）
 ```
 
-不需要连接真实模型；基础 pnpm check 不需要浏览器，完整 CI 另安装 Chromium 执行 Playwright；Provider、MCP、CLI、HTTP 与 Workflow 恢复测试使用环回服务、临时数据与独立子进程。Eval 是确定性 SDK 回归测试，覆盖工具结果、步数限制、人工审批和 deny 优先级，不等价于真实模型准确率评测。Playwright 浏览器验收：桌面 1440×900 和移动 390×844，覆盖流式消息、工具审批、刷新、切换会话、任务进度、无横向溢出。
+不需要连接真实模型；基础 pnpm check 不需要浏览器，完整 CI 另安装 Chromium 执行 Playwright；Provider、MCP、CLI、HTTP 与统一 Run 恢复测试使用环回服务、临时数据与独立子进程。Eval 是确定性 SDK 回归测试，覆盖工具结果、步数限制、人工审批和 deny 优先级，不等价于真实模型准确率评测。Playwright 浏览器验收：桌面 1440×900 和移动 390×844，覆盖流式消息、工具审批、刷新、切换会话、计划进度、模型配置、后台命令和无横向溢出。
 
 ## 模块职责
 

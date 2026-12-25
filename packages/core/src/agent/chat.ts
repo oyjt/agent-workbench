@@ -11,6 +11,7 @@ import { ContextLimitError,compactContext,contextChars } from './context.ts'
 import { prepareContext,contextChange } from './context-snapshot.ts'
 import { metricConfig,normalizeUsage } from './metrics.ts'
 import {permission} from '../policy/index.ts'
+import {runLimits} from './limits.ts'
 import {delegateTool} from './delegate.ts'
 import { createAgent } from './index.ts'
 
@@ -22,13 +23,17 @@ export function contextArchiveTool(store:AppStore,session:string){
  return tool({description:'只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',inputSchema:z.object({id:z.string().regex(/^[a-f0-9]{64}$/),offset:z.int().min(0).max(1_000_000).default(0)}).strict(),execute:({id,offset})=>store.readContextArchive(session,id,offset)})
 }
 // 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
-export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal,options:{child?:boolean}={}):Promise<ChatResult>{
+export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal,options:{child?:boolean;limits?:ReturnType<typeof runLimits>}={}):Promise<ChatResult>{
  if(run.status==='reconcile')return {status:'reconcile',message:'工具结果或虚拟状态不确定，请人工核实后放弃任务。'}
  if(run.status==='awaiting')return {status:'awaiting'}
+ const limits=options.limits??runLimits(env.harness?.env)
  const abort=new AbortController()
- const active=AbortSignal.any([abort.signal,AbortSignal.timeout(180_000),...(signal?[signal]:[])])
+ let exhausted=false
+ const active=AbortSignal.any([abort.signal,AbortSignal.timeout(options.child?Math.min(60000,limits.timeout):limits.timeout),...(signal?[signal]:[])])
  try{
   store.attempt(run)
+  let consumed=store.modelCalls(run.session).filter(c=>c.run===run.id&&c.usage).reduce((sum,c)=>sum+(c.usage!.totalTokens??((c.usage!.inputTokens??0)+(c.usage!.outputTokens??0))),0)
+  if(consumed>=limits.tokens){exhausted=true;throw Error('Token 预算已耗尽')}
   await env.harness?.extensions.emit('run:start',{session:run.session,run:run.id,attempt:run.attempts})
   const config=metricConfig(env.harness?.env)
   let lastInput=store.usage(run.session).session.last?.inputTokens??null
@@ -41,7 +46,7 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
   const tools=discovery.tools
   const initial=cacheHistory(prepareContext(store,run,budget,overWindow()),model,env.harness?.env)
   let lastCompactAt=-3
-  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,maxSteps:options.child?4:8,
+  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,maxSteps:options.child?Math.min(4,limits.steps):limits.steps,maxOutputTokens:limits.output,
    prepareStep:({messages,stepNumber})=>{
     const over=contextChars(messages)>budget
     const pressure=overWindow()&&lastCompactAt<stepNumber-2
@@ -61,7 +66,9 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
    onLanguageModelCallEnd:async event=>{
     const usage=normalizeUsage(event.usage,event.performance,config.window,config.prices)
     store.finishModelCall(run,event.callId,usage);lastInput=usage.inputTokens
+    consumed+=usage.totalTokens??((usage.inputTokens??0)+(usage.outputTokens??0))
     store.modelIntent(run,event.callId,event.content.flatMap(p=>p.type==='tool-call'?[{id:p.toolCallId,tool:p.toolName,hash:inputHash(p.toolName,p.input)}]:[]))
+    if(consumed>=limits.tokens){exhausted=true;abort.abort()}
     await env.harness?.extensions.emit('run:step',{session:run.session,run:run.id,attempt:run.attempts})
    },
   })
@@ -82,6 +89,6 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
  }catch(error){
   store.pause(run)
   if(store.state(run.session).status==='reconcile')return {status:'reconcile',message:'外部工具结果不确定，不会自动重试，请人工核实后放弃。'}
-  return {status:'paused',message:error instanceof ContextLimitError?error.message:active.aborted?'运行已取消或超时，可恢复或放弃。':'运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。'}
+  return {status:'paused',message:exhausted?'已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。':error instanceof ContextLimitError?error.message:active.aborted?'运行已取消或超时，可恢复或放弃。':'运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。'}
  }finally{try{await env.harness?.extensions.emit('run:end',{session:run.session,run:run.id,attempt:run.attempts,status:store.state(run.session).status})}catch{/* hook 错误不改变已经持久化的运行结果 */}}
 }

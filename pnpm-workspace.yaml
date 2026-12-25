@@ -4,21 +4,12 @@ packages:
 
 allowBuilds:
   '@parcel/watcher': false
-  '@mongodb-js/zstd': false
-  '@swc/core': true
-  cbor-extract: false
   esbuild: true
-  node-liblzma: false
 minimumReleaseAgeExclude:
   - '@ai-sdk/anthropic@4.0.128'
   - '@ai-sdk/gateway@4.0.180'
-  - '@ai-sdk/harness-ai-sdk@1.0.14'
-  - '@ai-sdk/harness@2.0.14'
   - '@ai-sdk/mcp@2.0.122'
   - '@ai-sdk/openai-compatible@3.0.112'
   - '@ai-sdk/openai@4.0.144'
   - '@ai-sdk/provider-utils@5.0.99'
-  - '@ai-sdk/tool-bash@2.0.20'
-  - '@ai-sdk/workflow@2.0.142'
   - ai@7.1.20
-  - '@ai-sdk/sandbox-just-bash@1.0.226'

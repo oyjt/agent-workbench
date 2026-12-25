@@ -14,7 +14,7 @@ await writeFile(profiles,JSON.stringify({default:'browser',profiles:[
 const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,
  AGENT_PROFILES_FILE:profiles,DUMMY_BROWSER_KEY:'MOCK_KEY_ONLY',AGENT_PROFILE:'',AGENT_PORT:process.env.AW_E2E_PORT??'3218',AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'browser-mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'MOCK_KEY_ONLY',
  AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_TRUST_WORKSPACE_COMMANDS:'1',AGENT_WORKSPACE_COMMANDS:JSON.stringify({check:[process.execPath,'-e','setTimeout(()=>console.log("browser-job-ok"),700)']}),AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',
- AGENT_EXTENSIONS:'',AGENT_TRUST_LOCAL_EXTENSIONS:'',AGENT_PRESET:'general',AGENT_CONTEXT_WINDOW:'128000',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')
+ AGENT_EXTENSIONS:'',AGENT_TRUST_LOCAL_EXTENSIONS:'',AGENT_PRESET:'general',AGENT_CONTEXT_WINDOW:'128000'
 },stdio:'inherit'})
 let stopping=false
 async function close(){if(stopping)return;stopping=true;if(child.exitCode===null)child.kill('SIGTERM');await provider.close();await rm(dir,{recursive:true,force:true});process.exit(0)}

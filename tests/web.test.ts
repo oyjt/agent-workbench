@@ -16,7 +16,7 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
   const prior=new AppStore(join(dir,'workbench.sqlite'));prior.ensureSession('old','old-scope');const oldRun=prior.start('old','旧会话历史');prior.complete(oldRun,[...oldRun.messages,{role:'assistant',content:'保留原会话'}]);prior.close()
   const net=createServer().listen(0,'127.0.0.1');await once(net,'listening');const port=(net.address() as AddressInfo).port;await new Promise<void>(r=>net.close(()=>r()))
   const base='http://127.0.0.1:'+port
-  const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')},stdio:['ignore','pipe','pipe']})
+  const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,AGENT_PORT:String(port),AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'DUMMY_SECRET',AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:''},stdio:['ignore','pipe','pipe']})
   let logs='';child.stdout?.on('data',c=>logs+=String(c));child.stderr?.on('data',c=>logs+=String(c))
   async function request(path:string,body?:unknown,headers:Record<string,string>={}){
     return fetch(base+path,{headers:{...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})})
@@ -30,6 +30,14 @@ it('真实 Hono Web：官方传输、流式工具审批、服务端历史、拒�
     expect((await request('/assets/app.js')).ok).toBe(true)
     expect((await request('/api/sessions',{}, {origin:'https://evil.example'})).status).toBe(403)
     expect((await request('/.well-known/workflow/v1/flow',{})).status).toBe(404)
+    expect((await request('/api/sessions',{}, {'sec-fetch-site':'cross-site'})).status).toBe(403)
+    expect((await request('/api/sessions',{text:'x'.repeat(140000)})).status).toBe(413)
+    const invalid=await request('/api/sessions',{unknown:'DO_NOT_LOG_RAW_PAYLOAD'})
+    expect(invalid.status).toBe(400)
+    expect(invalid.headers.get('x-request-id')).toMatch(/^[a-f0-9-]{36}$/)
+    expect(invalid.headers.get('cache-control')).toBe('no-store')
+    expect(await invalid.json()).toMatchObject({code:'INVALID_INPUT',requestId:invalid.headers.get('x-request-id')})
+    expect(logs).not.toContain('DO_NOT_LOG_RAW_PAYLOAD')
     expect(await (await request('/api/legacy-tasks')).json()).toEqual([])
     const old=await (await request('/api/sessions/old')).json() as {readOnly:boolean;history:unknown}
     expect(old.readOnly).toBe(true);expect(JSON.stringify(old.history)).toContain('保留原会话')

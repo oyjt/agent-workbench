@@ -7,10 +7,12 @@ import { discoverSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
 import { readPolicy } from '../policy/index.ts'
 import {Workspace,workspaceConfig} from '../workspace/index.ts'
+import {runLimits} from './limits.ts'
 import {JobManager} from './jobs.ts'
 import {globalRules} from '../workspace/rules.ts'
 
 export async function openEnvironment(env:NodeJS.ProcessEnv=process.env){
+  runLimits(env)
   const tools:ToolSet={...builtinTools}
   const preset=resolvePreset(env.AGENT_PRESET)
   const extensions=await loadExtensions(env)
