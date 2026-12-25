@@ -17,7 +17,7 @@ const env:Environment={tools:builtinTools,policy:{},sandbox:undefined,sandboxId:
 describe('缓存感知核心',()=>{
  it('静态 prompt、工具排序和动态上下文增量确定',()=>{
   expect(stableInstructions([{id:'b',order:2,text:'B'},{id:'a',order:1,text:'A'}])).toEqual(stableInstructions([{id:'a',order:1,text:'A'},{id:'b',order:2,text:'B'}]))
-  expect(Object.keys(orderedTools({z:builtinTools.sum,a:builtinTools.current_time}))).toEqual(['a','z'])
+  expect(Object.keys(orderedTools({z:builtinTools.current_time,a:builtinTools.current_time}))).toEqual(['a','z'])
   const first=contextDelta(undefined,[{id:'cwd',text:'/work'}]);expect(first.message).toBeDefined()
   expect(contextDelta(first.hash,[{id:'cwd',text:'/work'}]).message).toBeUndefined()
   expect(contextDelta(first.hash,[]).message).toBeDefined()

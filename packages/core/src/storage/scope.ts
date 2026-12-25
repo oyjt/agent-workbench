@@ -8,5 +8,5 @@ export async function sessionScope(config:Config,tools:ToolSet,env:NodeJS.Proces
   const mcpHash=env.AGENT_MCP_CONFIG?createHash('sha256').update(await readFile(env.AGENT_MCP_CONFIG)).digest('hex'):''
   const fingerprints=await fingerprintTools(tools)
   // 仅持久化配置指纹；模型或 MCP 密钥不进入应用数据库。
-  return createHash('sha256').update(JSON.stringify([config.provider,config.model,config.baseURL??'',env.AGENT_WORKSPACE?resolve(env.AGENT_WORKSPACE):'',env.AGENT_SANDBOX??'off',env.AGENT_SKILLS_DIR?resolve(env.AGENT_SKILLS_DIR):'',env.AGENT_MCP_CONFIG?resolve(env.AGENT_MCP_CONFIG):'',mcpHash,Object.entries(fingerprints).sort(),...(harnessScope?[harnessScope]:[])])).digest('hex')
+  return createHash('sha256').update(JSON.stringify([config.provider,config.model,config.baseURL??'',env.AGENT_WORKSPACE?resolve(env.AGENT_WORKSPACE):'',env.AGENT_SANDBOX??'off',env.AGENT_SKILLS_DIR?resolve(env.AGENT_SKILLS_DIR):'',env.AGENT_MCP_CONFIG?resolve(env.AGENT_MCP_CONFIG):'',mcpHash,Object.entries(fingerprints).sort(),...(env.AGENT_WORKSPACE_MODE&&env.AGENT_WORKSPACE_MODE!=='off'?[env.AGENT_WORKSPACE_MODE,env.AGENT_TRUST_WORKSPACE_COMMANDS??'',env.AGENT_WORKSPACE_COMMANDS?createHash('sha256').update(env.AGENT_WORKSPACE_COMMANDS).digest('hex'):'']:[]),...(harnessScope?[harnessScope]:[])])).digest('hex')
 }

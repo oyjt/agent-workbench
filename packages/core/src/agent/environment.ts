@@ -1,14 +1,12 @@
 import {loadExtensions} from '../extensions/index.ts'
 import {resolvePreset,presetPolicy} from '../presets/index.ts'
 import {stableHash} from './prompt.ts'
-import { randomUUID } from 'node:crypto'
-import { createBashTool } from '@ai-sdk/tool-bash'
 import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
-import { openVirtualSandbox } from '../sandbox/index.ts'
 import { discoverSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
 import { readPolicy } from '../policy/index.ts'
+import {Workspace,workspaceConfig} from '../workspace/index.ts'
 
 export async function openEnvironment(env:NodeJS.ProcessEnv=process.env){
   const tools:ToolSet={...builtinTools}
@@ -16,12 +14,15 @@ export async function openEnvironment(env:NodeJS.ProcessEnv=process.env){
   const extensions=await loadExtensions(env)
   const policy=presetPolicy(preset,readPolicy(env.AGENT_PERMISSIONS))
   const sandboxMode=env.AGENT_SANDBOX||'off'
-  if(!['off','virtual'].includes(sandboxMode))throw Error('仅支持 off 或 virtual 沙箱模式')
-  if(env.AGENT_WORKSPACE&&sandboxMode!=='virtual')throw Error('工作区需要 AGENT_SANDBOX=virtual')
-  const sandbox=sandboxMode==='virtual'&&preset.tools!=='no-external'?await openVirtualSandbox(env.AGENT_WORKSPACE):undefined
+  if(sandboxMode!=='off')throw Error('旧虚拟沙箱已移除；请显式设置真实工作区模式，不会自动开放宿主命令')
+  const workspaceOptions=workspaceConfig(env)
+  if(env.AGENT_WORKSPACE&&workspaceOptions.mode==='off')throw Error('明确设置 AGENT_WORKSPACE_MODE')
+  const workspace=workspaceOptions.mode==='off'?undefined:await Workspace.open(env.AGENT_WORKSPACE!,
+    ['planning','research'].includes(preset.id)?'read-only':workspaceOptions.mode,
+    ['planning','research'].includes(preset.id)?{}:workspaceOptions.commands)
+  if(workspace)Object.assign(tools,workspace.tools())
   let mcp:Awaited<ReturnType<typeof openMcp>>|undefined
   try{
-    if(sandbox)tools.bash=createBashTool({workingDirectory:'/work',maxOutputLength:8000,timeout:10_000})
     const dirs=[...(env.AGENT_SKILLS_DIR?[env.AGENT_SKILLS_DIR]:[]),...extensions.skillDirectories]
     if(dirs.length){
       const discovered=await Promise.all(dirs.map(discoverSkills))
@@ -40,9 +41,9 @@ export async function openEnvironment(env:NodeJS.ProcessEnv=process.env){
     }
     if(env.AGENT_MCP_CONFIG&&preset.tools!=='no-external'){mcp=await openMcp(env.AGENT_MCP_CONFIG);Object.assign(tools,mcp.tools)}
     for(const [name,definition] of Object.entries(extensions.tools)){if(Object.hasOwn(tools,name))throw Error('工具名称冲突');tools[name]=definition}
-    if(preset.tools==='no-external')for(const name of Object.keys(tools))if(!['sum','current_time','load_skill'].includes(name))delete tools[name]
-    const sections=[...(preset.section?[preset.section]:[]),...extensions.prompts]
+    if(preset.tools==='no-external')for(const name of Object.keys(tools))if(!['current_time','load_skill','list_files','read_file','search_files','git_status','git_diff'].includes(name))delete tools[name]
+    const sections=[...(preset.section?[preset.section]:[]),...(workspace?[{id:'workspace',order:30,text:'当前真实工作区：'+workspace.root+'；访问模式 '+workspace.mode+'。仅使用已登记的工具，禁止越界或未经授权修改。'}]:[]),...extensions.prompts]
     const harness={preset,extensions,sections,scope:preset.id==='general'&&!extensions.fingerprints.length?'':stableHash([preset.id,extensions.fingerprints,sections]),env}
-    return {tools,policy,harness,sandbox:sandbox?.sandbox,sandboxId:sandbox?randomUUID():undefined,fileCount:sandbox?.fileCount,close:async()=>{try{await extensions.emit('close',{})}finally{await mcp?.close();await sandbox?.close()}}}
-  }catch(error){await mcp?.close();await sandbox?.close();throw error}
+    return {tools,policy,harness,workspace:workspace?{root:workspace.root,mode:workspace.mode}:undefined,sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{try{await extensions.emit('close',{})}finally{await mcp?.close()}}}
+  }catch(error){await mcp?.close();throw error}
 }

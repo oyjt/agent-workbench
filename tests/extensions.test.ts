@@ -24,7 +24,7 @@ describe('可信扩展与 SDK 工具发现',()=>{
   expect(r.ui).toHaveLength(1)
   await expect(r.add({id:'other',setup(){}},'x')).rejects.toThrow('关闭')
   const collision=new ExtensionRegistry()
-  await expect(collision.add({id:'bad',setup(api){api.registerTool('sum',builtinTools.sum)}},'x')).rejects.toThrow('冲突')
+  await expect(collision.add({id:'bad',setup(api){api.registerTool('current_time',builtinTools.current_time)}},'x')).rejects.toThrow('冲突')
  })
  it('official toolSearch 实际发现下一步，敏感工具需审批，deny 不进入发现目录',async()=>{
   let effect=0
@@ -43,8 +43,8 @@ describe('可信扩展与 SDK 工具发现',()=>{
   expect(result.responseMessages.some(m=>JSON.stringify(m).includes('tool-approval-request'))).toBe(true)
  })
  it('preset 共享 runtime；planning 不暴露 Bash，research deny 不被 allow 放宽',async()=>{
-  const plan=await openEnvironment({AGENT_PRESET:'planning',AGENT_SANDBOX:'virtual'})
-  try{expect(Object.keys(plan.tools).sort()).toEqual(['current_time','sum']);expect(plan.sandbox).toBeUndefined()}finally{await plan.close()}
+  const plan=await openEnvironment({AGENT_PRESET:'planning'})
+  try{expect(Object.keys(plan.tools).sort()).toEqual(['current_time']);expect(plan.sandbox).toBeUndefined()}finally{await plan.close()}
   const research=await openEnvironment({AGENT_PRESET:'research',AGENT_PERMISSIONS:'{"bash":"allow"}'})
   try{expect(research.policy.bash).toBe('deny')}finally{await research.close()}
  })

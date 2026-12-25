@@ -13,9 +13,7 @@
     "@ai-sdk/anthropic": "4.0.128",
     "@ai-sdk/mcp": "2.0.122",
     "@ai-sdk/openai": "4.0.144",
-    "@ai-sdk/openai-compatible": "3.0.112",
-    "@ai-sdk/sandbox-just-bash": "1.0.226",
-    "@ai-sdk/tool-bash": "2.0.20"
+    "@ai-sdk/openai-compatible": "3.0.112"
   },
   "exports": {
     "./agent/cache": "./src/agent/cache.ts",
@@ -34,12 +32,13 @@
     "./policy/index": "./src/policy/index.ts",
     "./presets/index": "./src/presets/index.ts",
     "./providers/index": "./src/providers/index.ts",
-    "./sandbox/index": "./src/sandbox/index.ts",
     "./skills/index": "./src/skills/index.ts",
     "./storage/index": "./src/storage/index.ts",
     "./storage/scope": "./src/storage/scope.ts",
     "./tools/builtin": "./src/tools/builtin.ts",
     "./tools/effect-guard": "./src/tools/effect-guard.ts",
-    "./tools/safe-files": "./src/tools/safe-files.ts"
+    "./tools/safe-files": "./src/tools/safe-files.ts",
+    "./workspace/index": "./src/workspace/index.ts",
+    "./workspace/process": "./src/workspace/process.ts"
   }
 }

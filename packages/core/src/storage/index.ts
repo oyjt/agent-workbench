@@ -92,6 +92,7 @@ export class AppStore{
     })
   }
   listSessions(scope:string){return this.db.prepare('SELECT id,updated FROM sessions WHERE scope=? ORDER BY updated DESC LIMIT 200').all(scope).map(row=>({id:String(row.id),updated:Number(row.updated)}))}
+  listSessionOverview(scope:string){return this.db.prepare('SELECT id,scope,updated FROM sessions ORDER BY updated DESC LIMIT 200').all().map(row=>({id:String(row.id),updated:Number(row.updated),compatible:row.scope===scope}))}
   history(id:string){return decodeMessages(this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(id)?.messages??'[]')}
   activeRow(session:string){return this.db.prepare("SELECT * FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')").get(session)}
   contextHash(session:string){const row=this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session);return row?String(row.hash):undefined}

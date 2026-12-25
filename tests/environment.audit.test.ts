@@ -1,33 +1,14 @@
 import { expect,it } from 'vitest'
-import { mkdtemp,writeFile,readFile,mkdir,rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
-import { createJustBashNetworkSandboxSession,resumeJustBashNetworkSandboxSession } from '@ai-sdk/sandbox-just-bash'
 import { createMCPClient } from '@ai-sdk/mcp'
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 
-it('官方 just-bash Sandbox：宿主项目只读 overlay、虚拟写入、外部测试文件不可读且无法按 ID 恢复',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'aw-sandbox-audit-'))
-  const root=join(dir,'project');await mkdir(root);await writeFile(join(root,'sample.txt'),'original');await writeFile(join(dir,'outside.txt'),'OUTSIDE_SENTINEL')
-  const sandbox=await createJustBashNetworkSandboxSession({overlayRoot:root,cwd:'/home/user/project',timeoutMs:5000})
-  try{
-    const env=sandbox.restricted()
-    expect((await env.run({command:'cat sample.txt'})).stdout.trim()).toBe('original')
-    await env.run({command:'echo modified > sample.txt'})
-    expect((await env.run({command:'cat sample.txt'})).stdout.trim()).toBe('modified')
-    expect(await readFile(join(root,'sample.txt'),'utf8')).toBe('original')
-    const result=await env.run({command:'cat '+join(dir,'outside.txt')})
-    expect(result.exitCode).not.toBe(0);expect(result.stdout).not.toContain('OUTSIDE_SENTINEL')
-    await expect(resumeJustBashNetworkSandboxSession({sandboxId:sandbox.id})).rejects.toThrow('cannot be resumed')
-  }finally{await sandbox.destroy();await rm(dir,{recursive:true,force:true})}
-})
 it('官方 MCP client 使用 stdio 与 Streamable HTTP 发现和调用实际 echo server',async()=>{
   const stdio=await createMCPClient({transport:new StdioMCPTransport({command:process.execPath,args:[fileURLToPath(new URL('./fixtures/echo-mcp.ts',import.meta.url))]})})
   try{
@@ -56,18 +37,3 @@ it('官方 MCP client 使用 stdio 与 Streamable HTTP 发现和调用实际 ech
     }finally{await client.close()}
   }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()))}
 },20000)
-
-it('官方 createBashTool 经 AI SDK 审批策略和受限 Sandbox 执行真实虚拟命令',async()=>{
-  const {createBashTool}=await import('@ai-sdk/tool-bash')
-  const {generateText,isStepCount}=await import('ai')
-  const {MockLanguageModelV4}=await import('ai/test')
-  const sandbox=await createJustBashNetworkSandboxSession({cwd:'/work'})
-  const usage={inputTokens:{total:3,noCache:3,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:2,text:2,reasoning:undefined}}
-  try{
-    const env=sandbox.restricted()
-    const model=new MockLanguageModelV4({doGenerate:[{content:[{type:'tool-call',toolCallId:'bash-1',toolName:'bash',input:'{"command":"echo ok > audit.txt"}'}],finishReason:{unified:'tool-calls',raw:'tool_calls'},usage,warnings:[]},{content:[{type:'text',text:'ok'}],finishReason:{unified:'stop',raw:'stop'},usage,warnings:[]}]})
-    const result=await generateText({model,prompt:'创建虚拟文件',tools:{bash:createBashTool({timeout:5000,maxOutputLength:4000})},experimental_sandbox:env,toolApproval:{bash:'approved'},stopWhen:isStepCount(2)})
-    expect(result.text).toBe('ok')
-    expect((await env.readTextFile({path:'/work/audit.txt'}))?.trim()).toBe('ok')
-  }finally{await sandbox.destroy()}
-})

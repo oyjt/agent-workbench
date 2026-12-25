@@ -35,3 +35,8 @@
 SQLite 使用增量表 run_events / run_plans 与旧 chat_runs/approvals/effects。Plan 由当前 run 的 update_plan 工具维护，不创建第二个调度器。事件只记录执行 ID、指纹、状态和计划，不额外记录 Provider 原始请求或密钥。原有 tasks / task_approvals / task_artifacts 不删除；只读查询不启动旧 World。旧未完成任务须在旧代码与备份目录安全核实，禁止自动迁移或执行。
 
 移除直接 Workflow/World 依赖与独立运行入口（旧 just-bash 官方适配器暂仍间接带入 Harness/Workflow，不启动后者）和专用演示工具 record_result、旧任务 UI/CLI；测试中已淘汰的 Workflow/Harness PoC 由新的实际子进程中断、计划持久化及真实工具链验证替代。历史审计仍保留在 Git 历史中。
+
+
+## Phase 3：真实工作区
+
+虚拟快照、just-bash 和求和演示工具移除。默认 off；用户显式设置真实根目录和 read-only/edit，安全文件工具不跟随链接，不读取硬链接、二进制、超限及已识别敏感文本；真实修改要求预期 SHA256、原文唯一匹配及人工审批。Git 仅状态和指定文件 diff，无 commit/push 自动化。固定 argv 命令不接收模型参数，且必须用户显式信任和批准，终止受限进程组；不宣称 OS 级隔离。旧作用域不兼容时 session 只读，原始历史和未完成记录保留，不隐式重放。真实临时 Git 项目测试覆盖读取、修改、运行 node:test 和 diff，并以真实网络 mock 和 Chromium 验证前后端审批。

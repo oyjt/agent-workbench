@@ -13,7 +13,7 @@ import { metricConfig,normalizeUsage } from './metrics.ts'
 import { createAgent } from './index.ts'
 
 type Opened=Awaited<ReturnType<typeof openEnvironment>>
-export type Environment=Omit<Opened,'harness'>&{harness?:Opened['harness']}
+export type Environment=Omit<Opened,'harness'|'workspace'>&{harness?:Opened['harness'];workspace?:Opened['workspace']}
 export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),await env.harness.extensions.collectContext(session)):undefined}
 export type ChatResult={status:'completed'|'awaiting'|'paused'|'reconcile';message?:string}
 export function contextArchiveTool(store:AppStore,session:string){
@@ -62,7 +62,7 @@ export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,
     await env.harness?.extensions.emit('run:step',{session:run.session,run:run.id,attempt:run.attempts})
    },
   })
-  const result=await agent.stream({messages:initial,abortSignal:active,experimental_sandbox:env.sandbox})
+  const result=await agent.stream({messages:initial,abortSignal:active})
   const requests:ApprovalRequest[]=[]
   for await(const part of result.stream){
    if(part.type==='tool-approval-request'&&!part.isAutomatic)requests.push({id:part.approvalId,toolCallId:part.toolCall.toolCallId,tool:part.toolCall.toolName,input:part.toolCall.input})

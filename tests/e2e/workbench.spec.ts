@@ -9,9 +9,9 @@ async function start(page:Page){
  await expect(page.getByRole('textbox',{name:'输入消息'})).toBeEnabled({timeout:30_000})
 }
 async function askTool(page:Page){
- await page.getByRole('textbox',{name:'输入消息'}).fill('使用工具求和')
+ await page.getByRole('textbox',{name:'输入消息'}).fill('使用工具修改文件')
  await page.getByRole('button',{name:'发送消息'}).click()
- await expect(page.getByText('工具审批：sum')).toBeVisible({timeout:15000})
+ await expect(page.getByText('工具审批：replace_text')).toBeVisible({timeout:15000})
 }
 test('真实流式审批、切换主题不中断会话、持久用量与刷新',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message))
@@ -21,7 +21,7 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
  await page.getByRole('button',{name:'Dracula',exact:true}).click()
  await expect(page.locator('html')).toHaveAttribute('data-theme','dracula')
  await page.getByRole('button',{name:'应用主题'}).click()
- await expect(page.getByText('工具审批：sum')).toBeVisible()
+ await expect(page.getByText('工具审批：replace_text')).toBeVisible()
  expect(await page.evaluate(()=>localStorage.getItem('aw-session'))).toBe(id)
  await screen(page,'01-approval-dark')
  // 让会话列表请求保持未完成，验证流式消息切换到权威历史时不会重复展示。
@@ -38,18 +38,18 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
   await page.getByRole('button',{name:'批准',exact:true}).click()
   await expect.poll(()=>listPending,{timeout:15000}).toBe(true)
   await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
-  await expect(page.getByText('任务完成：61',{exact:true})).toHaveCount(1)
+  await expect(page.getByText('任务完成：已处理',{exact:true})).toHaveCount(1)
  }finally{releaseList()}
  // 等待请求真正通过及会话恢复可输入，再移除路由。
  await expect(page.getByRole('textbox',{name:'输入消息'})).toBeEnabled()
  await page.unroute('**/api/sessions')
- await expect(page.getByText('任务完成：61',{exact:true})).toBeVisible({timeout:15000})
+ await expect(page.getByText('任务完成：已处理',{exact:true})).toBeVisible({timeout:15000})
  await page.getByRole('button',{name:'Token 用量'}).click()
  await expect(page.getByRole('heading',{name:'Token 与缓存'})).toBeVisible()
  await expect(page.getByText('已返回用量 2/2 次',{exact:false})).toBeVisible()
  await expect(page.getByText('60.0%',{exact:true})).toBeVisible()
  await screen(page,'02-usage-metrics')
- await page.reload();await expect(page.getByText('任务完成：61',{exact:true})).toBeVisible()
+ await page.reload();await expect(page.getByText('任务完成：已处理',{exact:true})).toBeVisible()
  await expect(page.locator('html')).toHaveAttribute('data-theme','dracula')
  expect(errors).toEqual([])
 })

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ToolSet } from 'ai'
 export type Permission='allow'|'ask'|'deny'
 export type Policy=Record<string,Permission>
-const safeTools=new Set(['sum','current_time','load_skill','read_context','search_tools','update_plan'])
+const safeTools=new Set(['current_time','load_skill','read_context','search_tools','update_plan','list_files','read_file','search_files','git_status','git_diff'])
 const schema=z.record(z.string().regex(/^(?:\*|[A-Za-z0-9_-]{1,64})$/),z.enum(['allow','ask','deny']))
 export function readPolicy(value?:string):Policy {
   return value?schema.parse(JSON.parse(value)):{}

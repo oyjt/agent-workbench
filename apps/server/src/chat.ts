@@ -35,7 +35,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   const config=loadConfig(),model=createModel(config),budget=contextBudget(process.env.AGENT_CONTEXT_CHARS)
   let first:Environment|undefined=await openEnvironment()
   const toolTypes=Object.fromEntries(Object.entries(first.tools).map(([name,t])=>[name,t.type]))
-  const harnessInfo={preset:first.harness?.preset.id??'general',...first.harness?.extensions.info()}
+  const harnessInfo={preset:first.harness?.preset.id??'general',workspace:first.workspace,...first.harness?.extensions.info()}
   const scope=await sessionScope(config,first.tools,process.env,first.harness?.scope),environments=new Map<string,Promise<Environment>>()
   const running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
   async function environment(id:string){
@@ -53,15 +53,15 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     if(row?.scope!==scope)throw Error('会话不存在或配置不一致')
     return id
   }
-  function detail(id:string){
-    const state=store.state(id),row=store.activeRow(id)
+  function detail(id:string,readOnly=false){
+    const state=readOnly?{status:'readonly' as const}:store.state(id),row=store.activeRow(id)
     const messages=row?JSON.parse(String(row.messages)) as ModelMessage[]:store.history(id)
-    const resumeTools=row?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
-    const runs=store.listRuns(id);return {id,state,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[]}
+    const resumeTools=row&&!readOnly?store.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL').all(String(row.id)).map(a=>({id:String(a.id),toolCallId:String(a.call_id),tool:String(a.tool),input:JSON.parse(String(a.input)),decision:a.decision===1,dynamic:toolTypes[String(a.tool)]==='dynamic'})):[]
+    const runs=store.listRuns(id);return {id,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[]}
   }
-  app.get('/api/sessions',c=>c.json({sessions:store.listSessions(scope).map(s=>({...s,title:detail(s.id).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model},harness:harnessInfo}))
+  app.get('/api/sessions',c=>c.json({sessions:store.listSessionOverview(scope).map(s=>({...s,title:detail(s.id,!s.compatible).history.find(m=>m.role==='user')?.text.slice(0,70)})),model:{provider:config.provider,id:config.model},harness:harnessInfo}))
   app.post('/api/sessions',c=>{const id=randomUUID();store.ensureSession(id,scope);return c.json(detail(id),201)})
-  app.get('/api/sessions/:id',c=>c.json(detail(check(c.req.param('id')))))
+  app.get('/api/sessions/:id',c=>{const id=idSchema.parse(c.req.param('id')),row=store.db.prepare('SELECT scope FROM sessions WHERE id=?').get(id);if(!row)throw Error('会话不存在');return c.json(detail(id,row.scope!==scope))})
   app.get('/api/legacy-tasks',c=>c.json(store.legacyTasks()))
   app.get('/api/sessions/:id/runs',c=>c.json(store.listRuns(check(c.req.param('id')))))
   app.get('/api/sessions/:id/runs/:run/events',c=>c.json(store.events(check(c.req.param('id')),idSchema.parse(c.req.param('run')),z.coerce.number().int().min(0).parse(c.req.query('after')??0))))

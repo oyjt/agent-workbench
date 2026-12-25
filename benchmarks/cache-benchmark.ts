@@ -2,7 +2,7 @@ import {ToolLoopAgent,isStepCount,simulateReadableStream,tool,type LanguageModel
 import {MockLanguageModelV4} from 'ai/test'
 type StreamChunk=Awaited<ReturnType<MockLanguageModelV4['doStream']>>['stream'] extends ReadableStream<infer P>?P:never
 import {z} from 'zod'
-import {builtinTools} from '@agent-workbench/core/tools/builtin'
+const builtinTools={current_time:tool({description:'模拟 UTC 时间，仅用于固定 Benchmark 输入',inputSchema:z.object({}).strict(),execute:async()=> '2026-01-01T00:00:00.000Z'})}
 import {createAgent} from '@agent-workbench/core/agent/index'
 import {stableInstructions,contextDelta,stableHash,orderedTools} from '@agent-workbench/core/agent/prompt'
 import {compactContext,contextChars} from '@agent-workbench/core/agent/context'
@@ -47,11 +47,11 @@ async function run(s:Scenario,variant:Variant):Promise<Row>{
   if(s.discover&&available.includes('search_tools')&&!available.includes('mcp_mock_00')&&stage===0){
    chunks.push({type:'tool-call',toolCallId:'discover-'+currentTurn,toolName:'search_tools',input:JSON.stringify({query:'mcp_mock_00'})},{type:'finish',finishReason:{unified:'tool-calls',raw:'tool_calls'},usage:u});stage=1
   }else if(s.tools&&stage===0){
-   chunks.push({type:'tool-call',toolCallId:'sum-'+currentTurn,toolName:'sum',input:'{"numbers":[27,34]}'},{type:'finish',finishReason:{unified:'tool-calls',raw:'tool_calls'},usage:u});stage=1
+   chunks.push({type:'tool-call',toolCallId:'time-'+currentTurn,toolName:'current_time',input:'{}'},{type:'finish',finishReason:{unified:'tool-calls',raw:'tool_calls'},usage:u});stage=1
   }else{
-   if(s.tools&&!JSON.stringify(options.prompt).includes('61'))passed=false
+   if(s.tools&&!JSON.stringify(options.prompt).includes('2026-01-01T00:00:00.000Z'))passed=false
    if(s.discover&&!available.includes('mcp_mock_00'))passed=false
-   chunks.push({type:'text-start',id:'txt'},{type:'text-delta',id:'txt',delta:s.tools?'61':s.discover?'FOUND':'OK'},{type:'text-end',id:'txt'},{type:'finish',finishReason:{unified:'stop',raw:'stop'},usage:u});stage=0
+   chunks.push({type:'text-start',id:'txt'},{type:'text-delta',id:'txt',delta:s.tools?'TIME_OK':s.discover?'FOUND':'OK'},{type:'text-end',id:'txt'},{type:'finish',finishReason:{unified:'stop',raw:'stop'},usage:u});stage=0
   }
   return {stream:simulateReadableStream({chunks,initialDelayInMs:0,chunkDelayInMs:0})}
  }})
@@ -61,7 +61,7 @@ async function run(s:Scenario,variant:Variant):Promise<Row>{
   currentTurn=turn;stage=0
   const fact=s.dynamicFacts?[{id:'workdir',text:turn<2?'/work/one':'/work/two'}]:[]
   if(delta&&fact.length){const d=contextDelta(contextHash,fact);contextHash=d.hash;if(d.message)raw.push(d.message)}
-  const message={role:'user' as const,content:s.tools?'计算 27+34，返回结果':s.discover?'只定位 mcp_mock_00 工具，不执行它':'请回答本轮 '+turn}
+  const message={role:'user' as const,content:s.tools?'获取当前 UTC 时间，返回结果':s.discover?'只定位 mcp_mock_00 工具，不执行它':'请回答本轮 '+turn}
   raw.push(message)
   let tools:ToolSet={...builtinTools,...s.largeTools?oldTools:{}}
   if(s.orderChanges&&turn%2)tools=Object.fromEntries(Object.entries(tools).reverse())
@@ -84,7 +84,7 @@ async function run(s:Scenario,variant:Variant):Promise<Row>{
   // SDK actual stream drives tool calls and callbacks
   await result.consumeStream()
   const output=await result.text
-  if(output!==(s.tools?'61':s.discover?'FOUND':'OK'))passed=false
+  if(output!==(s.tools?'TIME_OK':s.discover?'FOUND':'OK'))passed=false
   raw=[...raw,...await result.responseMessages]
   if(s.resume)raw=JSON.parse(JSON.stringify(raw)) as ModelMessage[]
  }

@@ -1,0 +1,29 @@
+import {spawn} from 'node:child_process'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+/** 受信任工作区进程：无 shell、有限输出、超时/取消。不是 OS 沙箱。 */
+export async function runProjectProcess(root:string,argv:readonly string[],signal?:AbortSignal,timeout=60_000){
+ if(process.platform==='win32')throw Error('尚未验证 Windows 进程树终止，禁止启动工作区命令')
+ if(!argv.length)throw Error('命令未配置')
+ signal?.throwIfAborted()
+ const home=await mkdtemp(join(tmpdir(),'aw-process-home-'))
+ try{
+  return await new Promise<{exitCode:number;stdout:string;stderr:string;truncated:boolean}>((resolve,reject)=>{
+   if(signal?.aborted){reject(Error('已取消'));return}
+   const [executable,...args]=argv
+   const child=spawn(executable,args,{cwd:root,shell:false,detached:true,stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH??'/usr/bin:/bin',HOME:home,TMPDIR:home,LANG:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0'}})
+   let out:Buffer=Buffer.alloc(0),err:Buffer=Buffer.alloc(0),truncated=false,stopped=false,settled=false
+   const limit=64*1024
+   const collect=(chunk:Buffer,before:Buffer)=>{const available=limit-before.length;if(chunk.length>available)truncated=true;return available>0?Buffer.concat([before,chunk.subarray(0,available)]):before}
+   const kill=()=>{if(stopped)return;stopped=true;try{if(child.pid)process.kill(-child.pid,'SIGKILL')}catch{/* 已退出 */}}
+   const timer=setTimeout(kill,timeout)
+   signal?.addEventListener('abort',kill,{once:true})
+   const clean=()=>{clearTimeout(timer);signal?.removeEventListener('abort',kill)}
+   child.stdout.on('data',(data:Buffer)=>{out=collect(data,out)})
+   child.stderr.on('data',(data:Buffer)=>{err=collect(data,err)})
+   child.on('error',()=>{if(settled)return;settled=true;clean();reject(Error('命令启动失败'))})
+   child.on('close',code=>{if(settled)return;settled=true;clean();if(stopped||signal?.aborted){reject(Error('命令已终止；实际外部副作用需核实'));return}resolve({exitCode:code??1,stdout:out.toString('utf8'),stderr:err.toString('utf8'),truncated})})
+  })
+ }finally{await rm(home,{recursive:true,force:true})}
+}

@@ -12,7 +12,7 @@ import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 
-const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /plan 计划 · /runs 运行 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
+const help = 'Agent Workbench\n用法：pnpm chat [--session ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /plan 计划 · /runs 运行 · /legacy 旧任务 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
 type Decision=(request:Approval,signal:AbortSignal)=>Promise<boolean>
 function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='text-delta')stdout.write(part.text.replaceAll('\x1b',''))
@@ -21,8 +21,9 @@ function emit(part:TextStreamPart<ToolSet>){
   if(part.type==='tool-error'||part.type==='tool-output-denied')stdout.write('[工具未成功]\n')
 }
 async function main(){
-  const {values}=parseArgs({options:{prompt:{type:'string'},session:{type:'string'},resume:{type:'boolean'},help:{type:'boolean',short:'h'}}})
+  const {values}=parseArgs({options:{prompt:{type:'string'},session:{type:'string'},resume:{type:'boolean'},history:{type:'boolean'},help:{type:'boolean',short:'h'}}})
   if(values.help){console.log(help);return}
+  if(values.history){const store=openStore();try{for(const message of store.history(values.session||process.env.AGENT_SESSION||'default')){if(message.role==='user'||message.role==='assistant'){const text=typeof message.content==='string'?message.content:message.content.filter(p=>p.type==='text').map(p=>p.text).join('');if(text)console.log(message.role+'：'+text.replaceAll('\x1b',''))}}}finally{store.close()}return}
   if(values.prompt!==undefined&&values.resume)throw Error('参数冲突')
   const config=loadConfig(),model=createModel(config),budget=contextBudget(process.env.AGENT_CONTEXT_CHARS)
   let environment=await openEnvironment()
@@ -58,7 +59,7 @@ async function main(){
     }finally{active=undefined}
   }
   try{
-    if(environment.fileCount!==undefined)console.log('虚拟沙箱已启用，已复制 '+environment.fileCount+' 个文本文件；不回写宿主。')
+    if(environment.workspace)console.log('真实工作区：'+environment.workspace.root+' ('+environment.workspace.mode+')')
     if(values.prompt!==undefined||values.resume){
       const abort=()=>active?.abort();process.once('SIGINT',abort)
       try{if(!await drive(values.prompt))process.exitCode=1}finally{process.removeListener('SIGINT',abort)}
