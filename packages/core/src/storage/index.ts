@@ -107,6 +107,7 @@ export class AppStore{
     })
   }
   history(id:string){return decodeMessages(this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(id)?.messages??'[]')}
+  hasUnfinishedWork(){return !!this.db.prepare("SELECT 1 FROM chat_runs WHERE status IN ('running','awaiting','paused','reconcile') LIMIT 1").get()||this.db.prepare("SELECT pid FROM background_jobs WHERE status='running'").all().some(r=>alive(r.pid))}
   sessionMessages(session:string){const active=this.activeRow(session);return active?decodeMessages(active.messages):this.history(session)}
   decidedApprovals(run:string):Approval[]{return this.db.prepare('SELECT id,call_id,tool,input,decision FROM chat_approvals WHERE run=? AND decision IS NOT NULL ORDER BY rowid').all(run).map(row=>({id:String(row.id),toolCallId:String(row.call_id),tool:String(row.tool),input:JSON.parse(String(row.input)),decision:row.decision===1}))}
   activeRow(session:string){return this.db.prepare("SELECT * FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')").get(session)}

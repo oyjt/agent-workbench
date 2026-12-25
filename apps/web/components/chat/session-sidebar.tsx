@@ -13,9 +13,11 @@ interface Props {
   open: boolean
   busy: boolean
   profile: string
+  workspace: string
   query: string
   archived: boolean
   onClose: () => void
+  onWorkspace: (id: string) => void
   onProfile: (id: string) => void
   onQuery: (query: string) => void
   onArchived: (archived: boolean) => void
@@ -27,7 +29,7 @@ interface Props {
 const itemClass = 'flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent data-[disabled]:opacity-40'
 
 export function SessionSidebar(props: Props) {
-  const { listing, current, busy, open, profile, query, archived } = props
+  const { listing, current, busy, open, profile, workspace, query, archived } = props
   const upload = useRef<HTMLInputElement>(null)
   const [dialog, setDialog] = useState<{ session: SessionRow; action: 'rename' | 'delete' } | null>(null)
   const [title, setTitle] = useState('')
@@ -54,6 +56,11 @@ export function SessionSidebar(props: Props) {
         </div>
         <Button variant="ghost" size="icon-sm" aria-label="关闭侧栏" className="md:hidden" onClick={props.onClose}><PanelLeftClose size={17}/></Button>
       </div>
+      {listing?.workspaces&&listing.workspaces.length>1&&<label className="mb-2 block text-xs text-muted-foreground">新会话工作区
+        <select aria-label="新会话工作区" className="mt-1 w-full rounded-lg border bg-card p-2 text-xs text-foreground" value={workspace} disabled={busy} onChange={e=>props.onWorkspace(e.target.value)}>
+          {listing.workspaces.map(w=><option key={w.id} value={w.id}>{w.label} · {w.mode==='off'?'聊天':w.mode==='read-only'?'只读':'编辑'}</option>)}
+        </select>
+      </label>}
       {listing?.profiles && listing.profiles.length > 1 && <label className="mb-2 block text-xs text-muted-foreground">
         新会话模型
         <select aria-label="新会话模型" className="mt-1 w-full rounded-lg border bg-card p-2 text-xs text-foreground"
@@ -82,7 +89,7 @@ export function SessionSidebar(props: Props) {
           <button className="min-w-0 flex-1 truncate rounded-lg px-2.5 py-2.5 text-left text-sm" disabled={busy}
             title={session.title} onClick={() => props.onSelect(session.id)}>
             {session.pinned && <Pin size={13} className="mr-1 inline text-primary"/>}
-            {!session.compatible && <span className="mr-1 text-xs text-muted-foreground">只读</span>}{session.title}
+            {!session.compatible && <span className="mr-1 text-xs text-muted-foreground">只读</span>}{session.title}{listing?.workspaces&&listing.workspaces.length>1&&<span className="block truncate text-[11px] text-muted-foreground">{listing.workspaces.find(w=>w.id===session.workspace)?.label??'独立会话'}</span>}
           </button>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>

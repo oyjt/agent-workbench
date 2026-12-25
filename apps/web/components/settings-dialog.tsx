@@ -1,0 +1,118 @@
+import { useState, type ReactNode } from 'react'
+import { Plus, Settings2, Trash2 } from 'lucide-react'
+import { type ModelSetting, type Settings, type WorkspaceSetting } from '@agent-workbench/protocol/api'
+import { api } from '../lib/api.ts'
+import { Button } from './ui/button.tsx'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from './ui/dialog.tsx'
+
+const inputClass = 'mt-1 h-9 w-full rounded-lg border bg-card px-2.5 text-sm'
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label className="block text-xs text-muted-foreground">{label}{children}</label>
+}
+export function SettingsDialog({ onSaved, disabled }: { onSaved: () => Promise<void>; disabled: boolean }) {
+  const [open, setOpen] = useState(false), [settings, setSettings] = useState<Settings>()
+  const [tab, setTab] = useState<'models' | 'workspaces'>('models'), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  async function show() {
+    setOpen(true); setError(''); setBusy(true)
+    try { setSettings(await api<Settings>('/api/settings')) } catch (e) { setError(e instanceof Error ? e.message : '无法读取配置') }
+    finally { setBusy(false) }
+  }
+  const patchModel = (index: number, patch: Partial<ModelSetting>) => setSettings(old => old && ({
+    ...old, models: { ...old.models, profiles: old.models.profiles.map((p, i) => i === index ? { ...p, ...patch } : p) },
+  }))
+  const patchWorkspace = (index: number, patch: Partial<WorkspaceSetting>) => setSettings(old => old && ({
+    ...old, workspaces: { ...old.workspaces, workspaces: old.workspaces.workspaces.map((w, i) => i === index ? { ...w, ...patch } : w) },
+  }))
+  async function save() {
+    if (!settings) return
+    setBusy(true); setError('')
+    try {
+      setSettings(await api<Settings>('/api/settings/' + tab, settings[tab]))
+      await onSaved(); setOpen(false)
+    } catch (e) { setError(e instanceof Error ? e.message : '保存失败') }
+    finally { setBusy(false) }
+  }
+  return <>
+    <Button size="sm" variant="ghost" title="设置" aria-label="设置" disabled={disabled} onClick={() => void show()}><Settings2 size={17}/></Button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-h-[88dvh] overflow-auto sm:max-w-3xl">
+        <DialogTitle>工作台设置</DialogTitle>
+        <DialogDescription>模型与工作区仅保存在本地服务。修改配置不会让既有会话继承新权限，正在运行或等待审批的任务须先结束。</DialogDescription>
+        <div className="flex gap-1 rounded-xl bg-muted p-1">
+          <Button className="flex-1" variant={tab === 'models' ? 'secondary' : 'ghost'} onClick={() => setTab('models')}>模型供应商</Button>
+          <Button className="flex-1" variant={tab === 'workspaces' ? 'secondary' : 'ghost'} onClick={() => setTab('workspaces')}>工作区</Button>
+        </div>
+        {error && <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">{error}</p>}
+        {settings && tab === 'models' && <>
+          <p className="text-xs leading-relaxed text-muted-foreground">只填写 API Key 环境变量名称，例如 OPENAI_API_KEY；实际密钥应在服务端 .env 中设置。设置保存后立即生效，无需刷新模型凭据。</p>
+          <Field label="默认模型">
+            <select className={inputClass} aria-label="默认模型" value={settings.models.default}
+              onChange={e => setSettings({ ...settings, models: { ...settings.models, default: e.target.value } })}>
+              {settings.models.profiles.map(p => <option key={p.id} value={p.id}>{p.label || p.id}</option>)}
+            </select>
+          </Field>
+          {settings.models.profiles.map((profile, index) => <section key={index} className="rounded-xl border p-4">
+            <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-semibold">{profile.label || '模型 '+(index+1)}</h3>
+              <Button size="icon-sm" variant="ghost" aria-label={'移除模型 '+(index+1)} disabled={settings.models.profiles.length < 2} onClick={() => {
+                const profiles=settings.models.profiles.filter((_,i)=>i!==index)
+                setSettings({...settings,models:{default:profiles.some(p=>p.id===settings.models.default)?settings.models.default:profiles[0].id,profiles}})
+              }}><Trash2 size={15}/></Button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="配置 ID"><input aria-label={'模型 ID '+(index+1)} className={inputClass} value={profile.id} onChange={e=>{
+                const id=e.target.value;setSettings({...settings,models:{default:settings.models.default===profile.id?id:settings.models.default,profiles:settings.models.profiles.map((p,i)=>i===index?{...p,id}:p)}})
+              }}/></Field>
+              <Field label="显示名称"><input aria-label={'模型名称 '+(index+1)} className={inputClass} value={profile.label} onChange={e=>patchModel(index,{label:e.target.value})}/></Field>
+              <Field label="Provider"><select aria-label={'Provider '+(index+1)} className={inputClass} value={profile.provider}
+                onChange={e=>patchModel(index,{provider:e.target.value as ModelSetting['provider']})}>
+                {['openai','openai-responses','anthropic','google','compatible'].map(p=><option key={p}>{p}</option>)}
+              </select></Field>
+              <Field label="模型标识"><input aria-label={'模型标识 '+(index+1)} className={inputClass} value={profile.model} onChange={e=>patchModel(index,{model:e.target.value})}/></Field>
+              <Field label="Base URL（可选）"><input className={inputClass} value={profile.baseURL??''} placeholder="https://api.example.com/v1" onChange={e=>patchModel(index,{baseURL:e.target.value||undefined})}/></Field>
+              <Field label="API Key 环境变量（可选）"><input className={inputClass} value={profile.apiKeyEnv??''} placeholder="OPENAI_API_KEY" onChange={e=>patchModel(index,{apiKeyEnv:e.target.value||undefined})}/></Field>
+              <Field label="上下文窗口（Token）"><input type="number" min={1024} className={inputClass} value={profile.contextWindow??''} onChange={e=>patchModel(index,{contextWindow:e.target.value?Number(e.target.value):undefined})}/></Field>
+              <label className="flex items-center gap-2 self-center text-sm"><input type="checkbox" checked={profile.supportsImages??false} onChange={e=>patchModel(index,{supportsImages:e.target.checked})}/>模型支持图片输入</label>
+            </div>
+          </section>)}
+          <Button variant="outline" onClick={()=>{
+            const id='model-'+crypto.randomUUID().slice(0,8),profiles=[...settings.models.profiles,{id,label:'新模型',provider:'openai' as const,model:'',apiKeyEnv:'OPENAI_API_KEY'}]
+            setSettings({...settings,models:{default:settings.models.default||id,profiles}})
+          }}><Plus size={16}/>添加模型</Button>
+        </>}
+        {settings && tab === 'workspaces' && <>
+          <p className="text-xs leading-relaxed text-muted-foreground">默认普通聊天不访问宿主文件。添加项目目录须明确选择只读或编辑模式。命令仅允许在经过信任的固定配置中登记，前端不执行命令。</p>
+          <Field label="默认工作区">
+            <select className={inputClass} aria-label="默认工作区" value={settings.workspaces.default}
+              onChange={e=>setSettings({...settings,workspaces:{...settings.workspaces,default:e.target.value}})}>
+              {settings.workspaces.workspaces.map(w=><option key={w.id} value={w.id}>{w.label}</option>)}
+            </select>
+          </Field>
+          {settings.workspaces.workspaces.map((workspace,index)=><section key={index} className="rounded-xl border p-4">
+            <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-semibold">{workspace.label}</h3>
+              <Button variant="ghost" size="icon-sm" aria-label={'移除工作区 '+(index+1)} disabled={settings.workspaces.workspaces.length<2} onClick={()=>{
+                const workspaces=settings.workspaces.workspaces.filter((_,i)=>i!==index)
+                setSettings({...settings,workspaces:{default:workspaces.some(w=>w.id===settings.workspaces.default)?settings.workspaces.default:workspaces[0].id,workspaces}})
+              }}><Trash2 size={15}/></Button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="工作区 ID"><input aria-label={'工作区 ID '+(index+1)} className={inputClass} value={workspace.id} onChange={e=>{
+                const id=e.target.value;setSettings({...settings,workspaces:{default:settings.workspaces.default===workspace.id?id:settings.workspaces.default,workspaces:settings.workspaces.workspaces.map((w,i)=>i===index?{...w,id}:w)}})
+              }}/></Field>
+              <Field label="名称"><input aria-label={'工作区名称 '+(index+1)} className={inputClass} value={workspace.label} onChange={e=>patchWorkspace(index,{label:e.target.value})}/></Field>
+              <Field label="访问模式"><select aria-label={'工作区模式 '+(index+1)} className={inputClass} value={workspace.mode} onChange={e=>{
+                const mode=e.target.value as WorkspaceSetting['mode'];patchWorkspace(index,{mode,...(mode==='off'?{root:undefined}:{}),...(mode!=='edit'?{trustCommands:false,commands:undefined}:{})})
+              }}><option value="off">普通聊天</option><option value="read-only">只读</option><option value="edit">编辑（写入需批准）</option></select></Field>
+              <Field label="宿主项目绝对路径"><input aria-label={'工作区路径 '+(index+1)} disabled={workspace.mode==='off'} className={inputClass} value={workspace.root??''} onChange={e=>patchWorkspace(index,{root:e.target.value||undefined})}/></Field>
+            </div>
+            {Object.keys(workspace.commands??{}).length>0&&<p className="mt-3 text-xs text-muted-foreground">固定命令：{Object.keys(workspace.commands!).join('、')}（仅本地配置文件可管理）</p>}
+          </section>)}
+          <Button variant="outline" onClick={()=>{
+            const id='project-'+crypto.randomUUID().slice(0,8)
+            setSettings({...settings,workspaces:{...settings.workspaces,workspaces:[...settings.workspaces.workspaces,{id,label:'新项目',mode:'read-only'}]}})
+          }}><Plus size={16}/>添加工作区</Button>
+        </>}
+        <DialogFooter><Button variant="outline" onClick={()=>setOpen(false)}>取消</Button><Button disabled={!settings||busy} onClick={()=>void save()}>{busy?'处理中…':'保存设置'}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>
+}

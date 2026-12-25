@@ -5,8 +5,9 @@ import { z } from 'zod'
 import { createUIMessageStreamResponse, toUIMessageStream, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat,contextForTurn,type Environment } from '@agent-workbench/core/agent/chat'
-import { contextBudget } from '@agent-workbench/core/agent/context'
-import {loadProfiles,profileEnvironment,publicProfile,type ModelProfile} from '@agent-workbench/core/config/index'
+import {parseProfiles,publicProfile,saveModelSettings} from '@agent-workbench/core/config/index'
+import {parseWorkspaces,saveWorkspaceSettings,publicWorkspace} from '@agent-workbench/core/config/workspaces'
+import {ExecutionCatalog} from './execution-catalog.ts'
 import { createModel } from '@agent-workbench/core/providers/index'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
 import type {Entry,Transcript} from '@agent-workbench/protocol/api'
@@ -33,25 +34,16 @@ export function visibleHistory(messages:ModelMessage[]):Entry[]{
 }
 
 export async function mountChat(app:Hono,store:AppStore=openStore()){
-  const catalog=loadProfiles()
-  const defaultProfile=catalog.profiles.find(p=>p.id===(process.env.AGENT_PROFILE||catalog.defaultId)&&p.available)
-  if(!defaultProfile)throw Error('没有可用的模型配置')
-  let first:Environment|undefined=await openEnvironment(profileEnvironment(process.env,defaultProfile))
-  const toolTypes=Object.fromEntries(Object.entries(first.tools).map(([name,t])=>[name,t.type]))
-  const harnessInfo={preset:first.harness?.preset.id??'general',workspace:first.workspace,...first.harness?.extensions.info()}
-  const profiles=new Map<string,{profile:ModelProfile;env:NodeJS.ProcessEnv;scope:string;budget:number}>()
-  for(const profile of catalog.profiles.filter(p=>p.available)){
-   const env=profileEnvironment(process.env,profile)
-   profiles.set(profile.id,{profile,env,scope:await sessionScope(profile.config,first.tools,env,first.harness?.scope),budget:contextBudget(env.AGENT_CONTEXT_CHARS)})
-  }
+  let catalog=await ExecutionCatalog.build(process.env)
+  let harnessInfo=catalog.harnessConfig()
   const environments=new Map<string,Promise<Environment>>()
   let closing=false
   const starting=new Map<string,Promise<void>>(),running=new Map<string,AbortController>(),settling=new Map<string,Promise<void>>()
   function profileFor(id:string){
    idSchema.parse(id)
    const row=store.session(id)
-   const candidates=row.profile?[profiles.get(String(row.profile))]:[profiles.get(defaultProfile!.id),...profiles.values()]
-   return candidates.find(p=>p?.scope===row.scope)
+   const entry=catalog.select(row.profile??catalog.defaultProfile,row.workspace??catalog.defaultWorkspace)
+   return entry?.scope===row.scope?entry:undefined
   }
   async function environment(id:string,profile:NonNullable<ReturnType<typeof profileFor>>){
     if(!environments.has(id)){
@@ -60,8 +52,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
        if(!idle)throw Error('本次服务会话数已达上限')
        const old=environments.get(idle)!;environments.delete(idle);await (await old).close()
       }
-      const env=profile.profile.id===defaultProfile!.id?first:undefined
-      if(env)first=undefined
+      const env=catalog.take(profile)
       environments.set(id,(env?Promise.resolve(env):openEnvironment(profile.env)).catch(error=>{environments.delete(id);throw error}))
     }
     return await environments.get(id)!
@@ -70,36 +61,60 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   function detail(id:string,readOnly=false){
     const state=readOnly?{status:'readonly' as const}:store.state(id),row=store.activeRow(id)
     const messages=store.sessionMessages(id)
-    const resumeTools=row&&!readOnly?store.decidedApprovals(String(row.id)).map(a=>({...a,dynamic:toolTypes[a.tool]==='dynamic'})):[]
-    const runs=store.listRuns(id),entry=profileFor(id),{scope:_,...metadata}=store.session(id);return {...metadata,model:entry?publicProfile(entry.profile):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[],jobs:store.jobs(id)}
+    const resumeTools=row&&!readOnly?store.decidedApprovals(String(row.id)).map(a=>({...a,dynamic:profileFor(id)?.toolTypes[a.tool]==='dynamic'})):[]
+    const runs=store.listRuns(id),entry=profileFor(id),{scope:_,...metadata}=store.session(id);return {...metadata,model:entry?publicProfile(entry.profile):undefined,workspaceInfo:entry?publicWorkspace(entry.workspace):undefined,state,readOnly,resumeTools,history:visibleHistory(messages),usage:store.usage(id),runs,plan:runs[0]?.plan??[],jobs:store.jobs(id)}
   }
-  app.get('/api/models',c=>c.json({defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile)}))
+  app.get('/api/models',c=>c.json(catalog.public()))
+  app.get('/api/settings',c=>c.json(catalog.settings()))
   const filters=z.object({q:z.string().trim().max(100).default(''),archived:z.enum(['0','1']).default('0')})
   const transcriptSchema=z.object({
     version:z.literal(1),title:z.string().trim().min(1).max(120),
     messages:z.array(z.object({role:z.enum(['user','assistant']),text:z.string().min(1).max(32000)}).strict()).max(1000),
   }).strict()
+  let configuring=false,configurationSettled:Promise<void>|undefined
+  async function reconfigure(kind:'models'|'workspaces',value:unknown){
+    if(configuring||closing||starting.size||running.size||store.hasUnfinishedWork())throw Error('请先结束或放弃未完成任务，再调整运行配置')
+    configuring=true
+    let finished!:()=>void;configurationSettled=new Promise(resolve=>{finished=resolve})
+    try{
+      const models=kind==='models'?parseProfiles(value,process.env):catalog.models
+      const workspaces=kind==='workspaces'?parseWorkspaces(value,process.env):catalog.workspaces
+      const next=await ExecutionCatalog.build(process.env,models,workspaces)
+      try{
+        if(closing)throw Error('服务正在关闭')
+        if(kind==='models')saveModelSettings(process.env,value)
+        else saveWorkspaceSettings(process.env,value)
+      }catch(error){await next.close();throw error}
+      await Promise.allSettled([...environments.values()].map(async env=>(await env).close()))
+      environments.clear();await catalog.close();catalog=next;harnessInfo=catalog.harnessConfig()
+      return catalog.settings()
+    }finally{configuring=false;finished();configurationSettled=undefined}
+  }
+  app.post('/api/settings/models',async c=>c.json(await reconfigure('models',await c.req.json())))
+  app.post('/api/settings/workspaces',async c=>c.json(await reconfigure('workspaces',await c.req.json())))
   app.get('/api/sessions',c=>{
     const {q,archived}=filters.parse(c.req.query())
-    const sessions=store.listSessionOverview(profiles.get(defaultProfile!.id)!.scope,q,archived==='1')
+    const sessions=store.listSessionOverview(catalog.select()?.scope??'',q,archived==='1')
       .map(s=>({...s,compatible:!!profileFor(s.id)}))
-    return c.json({sessions,model:{provider:defaultProfile!.config.provider,id:defaultProfile!.config.model},
-      defaultProfile:defaultProfile!.id,profiles:catalog.profiles.map(publicProfile),harness:harnessInfo})
+    const selected=catalog.select()
+    return c.json({sessions,model:{provider:selected?.profile.config.provider??'',id:selected?.profile.config.model??'请配置模型'},...catalog.public(),harness:harnessInfo})
   })
   app.post('/api/sessions',async c=>{
-    const body=z.object({profile:idSchema.optional()}).strict().parse(await c.req.json())
-    const selected=profiles.get(body.profile??defaultProfile!.id)
+    if(configuring||closing)return c.json({error:'正在更新运行配置'},503)
+    const body=z.object({profile:idSchema.optional(),workspace:idSchema.optional()}).strict().parse(await c.req.json())
+    const selected=catalog.select(body.profile,body.workspace)
     if(!selected)throw Error('模型配置不可用')
     const id=randomUUID()
-    store.ensureSession(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined)
+    store.ensureSession(id,selected.scope,selected.profile.id,selected.workspace.id)
     return c.json(detail(id),201)
   })
   app.post('/api/sessions/import',async c=>{
-    const body=z.object({profile:idSchema.optional(),transcript:transcriptSchema}).strict().parse(await c.req.json())
-    const selected=profiles.get(body.profile??defaultProfile!.id)
+    if(configuring||closing)return c.json({error:'正在更新运行配置'},503)
+    const body=z.object({profile:idSchema.optional(),workspace:idSchema.optional(),transcript:transcriptSchema}).strict().parse(await c.req.json())
+    const selected=catalog.select(body.profile,body.workspace)
     if(!selected)throw Error('模型配置不可用')
     const id=randomUUID()
-    store.importTranscript(id,selected.scope,selected.profile.explicit?selected.profile.id:undefined,undefined,body.transcript.title,body.transcript.messages.map(m=>({role:m.role,content:m.text})))
+    store.importTranscript(id,selected.scope,selected.profile.id,selected.workspace.id,body.transcript.title,body.transcript.messages.map(m=>({role:m.role,content:m.text})))
     return c.json(detail(id),201)
   })
   app.get('/api/sessions/:id',c=>{const id=idSchema.parse(c.req.param('id'));return c.json(detail(id,!profileFor(id)))})
@@ -152,7 +167,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   app.post('/api/sessions/:id/stop',c=>{const id=check(c.req.param('id'));running.get(id)?.abort();return c.json(detail(id))})
   app.post('/api/sessions/:id/chat',async c=>{
     const id=check(c.req.param('id')),body=inputSchema.parse(await c.req.json())
-    if(closing)return c.json({error:'服务正在关闭'},503)
+    if(closing||configuring)return c.json({error:'服务正在关闭或更新配置'},503)
     if(running.has(id)||starting.has(id))return c.json({error:'当前会话正在执行'},409)
     if(starting.size+running.size>=4)return c.json({error:'服务并发运行数已达上限'},429)
     let ready!:()=>void
@@ -160,7 +175,7 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
     try{
     const profile=profileFor(id)!;const env=await environment(id,profile)
     if(await sessionScope(profile.profile.config,env.tools,profile.env,env.harness?.scope)!==profile.scope)return c.json({error:'执行环境配置已变化'},409)
-    if(closing)return c.json({error:'服务正在关闭'},503)
+    if(closing||configuring)return c.json({error:'服务正在关闭或更新配置'},503)
     const run=body.action==='send'?store.start(id,body.text,await contextForTurn(store,id,env)):store.claim(id)
     if(run.status!=='running')return c.json({error:'请检查待审批或待核实状态'},409)
     const abort=new AbortController()
@@ -184,11 +199,12 @@ export async function mountChat(app:Hono,store:AppStore=openStore()){
   })
   return {async close(){
     closing=true
+    await configurationSettled
     await Promise.allSettled(starting.values())
     for(const controller of running.values())controller.abort()
     await Promise.allSettled(settling.values())
     await Promise.allSettled([...environments.values()].map(async e=>(await e).close()))
-    await first?.close()
+    await catalog.close()
     store.close()
   }}
 }

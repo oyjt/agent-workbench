@@ -6,6 +6,7 @@ import {useStickToBottom} from 'use-stick-to-bottom'
 import {SessionSidebar} from './components/chat/session-sidebar.tsx'
 import {Message,liveEntries} from './components/chat/message.tsx'
 import {Button} from './components/ui/button.tsx'
+import {SettingsDialog} from './components/settings-dialog.tsx'
 import {ThemeManager} from './components/theme-manager.tsx'
 import {UsagePanel} from './components/usage-panel.tsx'
 import {Task,TaskTrigger,TaskContent,TaskItem} from './components/ai-elements/task.tsx'
@@ -19,16 +20,16 @@ function seedApproval(session:Session):UIMessage|undefined{
  return {id:'resume-'+session.id,role:'assistant',parts:approvals.map(a=>({...(a.dynamic?{type:'dynamic-tool' as const,toolName:a.tool}:{type:('tool-'+a.tool) as `tool-${string}`}),toolCallId:a.toolCallId,state:'approval-responded',input:a.input,approval:{id:a.id,approved:a.decision===true}}))}
 }
 function App(){
- const [listing,setListing]=useState<Listing|null>(null),[current,setCurrent]=useState<Session|null>(null),[busy,setBusy]=useState(false),[live,setLive]=useState<UIMessage|null>(null),[userText,setUserText]=useState(''),[prompt,setPrompt]=useState(''),[notice,setNotice]=useState('重要工具操作需要确认；请核实 Agent 的输出。'),[sidebar,setSidebar]=useState(false),[usagePanel,setUsagePanel]=useState(false),[usage,setUsage]=useState<Usage|undefined>(undefined),[approvalBusy,setApprovalBusy]=useState(false),[chosenProfile,setChosenProfile]=useState(''),[query,setQuery]=useState(''),[archived,setArchived]=useState(false)
+ const [listing,setListing]=useState<Listing|null>(null),[current,setCurrent]=useState<Session|null>(null),[busy,setBusy]=useState(false),[live,setLive]=useState<UIMessage|null>(null),[userText,setUserText]=useState(''),[prompt,setPrompt]=useState(''),[notice,setNotice]=useState('重要工具操作需要确认；请核实 Agent 的输出。'),[sidebar,setSidebar]=useState(false),[usagePanel,setUsagePanel]=useState(false),[usage,setUsage]=useState<Usage|undefined>(undefined),[approvalBusy,setApprovalBusy]=useState(false),[chosenProfile,setChosenProfile]=useState(''),[chosenWorkspace,setChosenWorkspace]=useState(''),[query,setQuery]=useState(''),[archived,setArchived]=useState(false)
  const filters=useRef({query:'',archived:false}),listGeneration=useRef(0)
- const profileChoice=useRef<string>(''),busyRef=useRef(false),currentRef=useRef<Session|null>(null),promptRef=useRef<HTMLTextAreaElement>(null)
+ const profileChoice=useRef<string>(''),workspaceChoice=useRef<string>(''),busyRef=useRef(false),currentRef=useRef<Session|null>(null),promptRef=useRef<HTMLTextAreaElement>(null)
  const {scrollRef,contentRef,isAtBottom,scrollToBottom}=useStickToBottom({initial:'instant',resize:'instant'})
  const update=useCallback((value:Session)=>{currentRef.current=value;setCurrent(value);setUsage(value.usage);localStorage.setItem('aw-session',value.id)},[])
- const list=useCallback(async()=>{const generation=++listGeneration.current;const params=new URLSearchParams();if(filters.current.query)params.set('q',filters.current.query);if(filters.current.archived)params.set('archived','1');const result=await api<Listing>('/api/sessions'+(params.size?'?'+params.toString():''));if(generation===listGeneration.current)setListing(result);if(!profileChoice.current&&result.defaultProfile){profileChoice.current=result.defaultProfile;setChosenProfile(result.defaultProfile)}return result},[])
+ const list=useCallback(async()=>{const generation=++listGeneration.current;const params=new URLSearchParams();if(filters.current.query)params.set('q',filters.current.query);if(filters.current.archived)params.set('archived','1');const result=await api<Listing>('/api/sessions'+(params.size?'?'+params.toString():''));if(generation===listGeneration.current)setListing(result);if(!profileChoice.current||!result.profiles?.some(p=>p.id===profileChoice.current&&p.available)){profileChoice.current=result.defaultProfile??'';setChosenProfile(profileChoice.current)}if(!workspaceChoice.current||!result.workspaces?.some(w=>w.id===workspaceChoice.current)){workspaceChoice.current=result.defaultWorkspace??'';setChosenWorkspace(workspaceChoice.current)}return result},[])
  const fail=(error:unknown)=>setNotice(error instanceof Error?error.message:'操作失败，请检查本地服务')
  const select=useCallback(async(id:string)=>{if(busyRef.current)return;const s=await api<Session>(path(id));update(s);setLive(null);setUserText('');setSidebar(false);await list()},[list,update])
  const resetFilter=()=>{filters.current={query:'',archived:false};setQuery('');setArchived(false)}
- const newChat=useCallback(async()=>{if(busyRef.current)return;resetFilter();const result=await api<Session>('/api/sessions',profileChoice.current?{profile:profileChoice.current}:{});await select(result.id);return result},[select])
+ const newChat=useCallback(async()=>{if(busyRef.current)return;resetFilter();const result=await api<Session>('/api/sessions',{profile:profileChoice.current||undefined,workspace:workspaceChoice.current||undefined});await select(result.id);return result},[select])
  const reload=useCallback(async(id=currentRef.current?.id,settleStream=false)=>{
   if(!id)return
   const value=await api<Session>(path(id))
@@ -40,7 +41,7 @@ function App(){
   await list()
  },[list,update])
  useEffect(()=>{filters.current={query,archived};const timer=setTimeout(()=>void list().catch(fail),180);return()=>clearTimeout(timer)},[query,archived,list])
- useEffect(()=>{let closed=false;void (async()=>{try{const result=await list();if(closed)return;const last=localStorage.getItem('aw-session');if(last){try{await select(last);setNotice('本地工作台已连接');return}catch{localStorage.removeItem('aw-session')}}if(result.sessions.length)await select(result.sessions[0].id);else await newChat();setNotice('本地工作台已连接')}catch{if(!closed)setNotice('连接失败，请检查本地服务配置')}})();return()=>{closed=true}},[list,select,newChat])
+ useEffect(()=>{let closed=false;void (async()=>{try{const result=await list();if(closed)return;const last=localStorage.getItem('aw-session');if(last){try{await select(last);setNotice('本地工作台已连接');return}catch{localStorage.removeItem('aw-session')}}if(result.sessions.length)await select(result.sessions[0].id);else if(result.defaultProfile)await newChat();else{setNotice('请先在右上角设置中配置模型');return}setNotice('本地工作台已连接')}catch{if(!closed)setNotice('连接失败，请检查本地服务配置')}})();return()=>{closed=true}},[list,select,newChat])
  useEffect(()=>{void scrollToBottom({animation:'instant'})},[current?.id,scrollToBottom])
  useEffect(()=>{
   if(!current)return
@@ -95,7 +96,7 @@ function App(){
   try{
    if(file.size>110*1024)throw Error('导入文件超过 110 KiB')
    const transcript:unknown=JSON.parse(await file.text())
-   const imported=await api<Session>('/api/sessions/import',{profile:profileChoice.current||undefined,transcript})
+   const imported=await api<Session>('/api/sessions/import',{profile:profileChoice.current||undefined,workspace:workspaceChoice.current||undefined,transcript})
    resetFilter();await select(imported.id);setNotice('已导入纯文本会话，不恢复历史工具或审批')
   }catch(error){fail(error)}
  }
@@ -126,12 +127,12 @@ function App(){
  const disabled=busy||!current||current.archived||current.readOnly||current.state.status!=='idle'
  const submit=()=>{const text=prompt.trim();if(!text||disabled)return;setPrompt('');void scrollToBottom();void drive('send',text).catch(fail)}
  return <div className="flex h-dvh overflow-hidden bg-background text-foreground">
- <SessionSidebar listing={listing} current={current} busy={busy} open={sidebar} profile={chosenProfile} query={query} archived={archived}
-  onClose={()=>setSidebar(false)} onProfile={id=>{profileChoice.current=id;setChosenProfile(id)}} onQuery={setQuery} onArchived={setArchived}
+ <SessionSidebar listing={listing} current={current} busy={busy} open={sidebar} profile={chosenProfile} workspace={chosenWorkspace} query={query} archived={archived}
+  onClose={()=>setSidebar(false)} onWorkspace={id=>{workspaceChoice.current=id;setChosenWorkspace(id)}} onProfile={id=>{profileChoice.current=id;setChosenProfile(id)}} onQuery={setQuery} onArchived={setArchived}
   onCreate={()=>void newChat().catch(fail)} onSelect={id=>void select(id).catch(fail)} onImport={importSession} onAction={sessionAction}/>
  <main className="flex min-w-0 flex-1 flex-col">
- <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 md:px-6"><div className="flex min-w-0 items-center gap-2"><Button id="open-sidebar" size="icon-sm" variant="ghost" aria-label="打开侧栏" className="md:hidden" onClick={()=>setSidebar(true)}><PanelLeft size={17}/></Button><div className="min-w-0"><h1 id="title" className="truncate text-sm font-semibold">Agent Workbench</h1><p id="model" className="truncate text-xs text-muted-foreground">{current?.model?current.model.provider+' / '+current.model.model:listing?listing.model.provider+' / '+listing.model.id:'连接本地模型…'}{listing?.harness?.preset?' · '+listing.harness.preset:''}{listing?.harness?.workspace?' · '+listing.harness.workspace.mode:''}</p>{listing?.harness?.workspace&&<p className="truncate text-[11px] text-muted-foreground" title={listing.harness.workspace.root}>{listing.harness.workspace.root}</p>}</div></div>
- <div className="flex shrink-0 items-center gap-1"><span id="connection" className="hidden rounded-full bg-muted px-2 py-1 text-[11px] text-success sm:inline-flex"><span className="mr-1">●</span>{busy?'运行中':'本地'}</span><ThemeManager extensionThemes={listing?.harness?.themes}/><Button aria-label="Token 用量" title="Token 用量" size="sm" variant={usagePanel?'secondary':'ghost'} onClick={()=>setUsagePanel(v=>!v)}><Activity size={16}/><span className="hidden sm:inline">用量</span></Button></div></header>
+ <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 md:px-6"><div className="flex min-w-0 items-center gap-2"><Button id="open-sidebar" size="icon-sm" variant="ghost" aria-label="打开侧栏" className="md:hidden" onClick={()=>setSidebar(true)}><PanelLeft size={17}/></Button><div className="min-w-0"><h1 id="title" className="truncate text-sm font-semibold">Agent Workbench</h1><p id="model" className="truncate text-xs text-muted-foreground">{current?.model?current.model.provider+' / '+current.model.model:listing?listing.model.provider+' / '+listing.model.id:'连接本地模型…'}{listing?.harness?.preset?' · '+listing.harness.preset:''}{current?.workspaceInfo?' · '+current.workspaceInfo.label+' / '+current.workspaceInfo.mode:''}</p>{current?.workspaceInfo?.root&&<p className="truncate text-[11px] text-muted-foreground" title={current.workspaceInfo.root}>{current.workspaceInfo.root}</p>}</div></div>
+ <div className="flex shrink-0 items-center gap-1"><span id="connection" className="hidden rounded-full bg-muted px-2 py-1 text-[11px] text-success sm:inline-flex"><span className="mr-1">●</span>{busy?'运行中':'本地'}</span><ThemeManager extensionThemes={listing?.harness?.themes}/><SettingsDialog disabled={busy} onSaved={async()=>{const updated=await list();if(currentRef.current)await reload(currentRef.current.id);else if(updated.defaultProfile)await newChat()}}/><Button aria-label="Token 用量" title="Token 用量" size="sm" variant={usagePanel?'secondary':'ghost'} onClick={()=>setUsagePanel(v=>!v)}><Activity size={16}/><span className="hidden sm:inline">用量</span></Button></div></header>
  <div className="relative flex min-h-0 flex-1">
  <section id="chat-view" className="flex min-w-0 flex-1 flex-col">
  <div id="conversation" ref={scrollRef} role="log" aria-live="polite" className="min-h-0 flex-1 overflow-y-auto px-4 py-6"><div ref={contentRef}>

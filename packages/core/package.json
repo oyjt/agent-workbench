@@ -41,6 +41,7 @@
     "./tools/effect-guard": "./src/tools/effect-guard.ts",
     "./tools/safe-files": "./src/tools/safe-files.ts",
     "./workspace/index": "./src/workspace/index.ts",
-    "./workspace/process": "./src/workspace/process.ts"
+    "./workspace/process": "./src/workspace/process.ts",
+    "./config/workspaces": "./src/config/workspaces.ts"
   }
 }
