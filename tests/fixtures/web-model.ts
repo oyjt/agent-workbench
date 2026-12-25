@@ -15,10 +15,13 @@ export async function startWebModel(){
     const wantsPlan=last?.role==='user'&&String(last.content).includes('执行计划')
     const wantsTool=last?.role==='user'&&String(last.content).includes('工具')
     const call={index:0,id:'tool_'+requests,type:'function',function:{name:wantsJob?'start_job':wantsPlan?'update_plan':'replace_text',arguments:wantsJob?JSON.stringify({name:'check'}):wantsPlan?JSON.stringify({items:[{id:'read',title:'阅读需求',status:'succeeded'},{id:'verify',title:'检查结果',status:'pending'}]}):JSON.stringify({path:'sample.txt',expectedSha:fixtureHash,oldText:'version=1',newText:'version=2'})}}
-    const text='任务完成：已处理'
+    const wantsMarkdown=last?.role==='user'&&String(last.content).includes('展示 Markdown')
+    const text=wantsMarkdown?[
+      '## Markdown 验证','**重点文字** 与中文。','','| 项目 | 状态 |','| --- | --- |','| 渲染 | 完成 |','','`inline`','','```typescript','const result = 42','```','','$x^2+y^2$','','```mermaid','graph TD','A[开始] --> B[完成]','```','','![远程图片](https://evil.example/pixel.png)','<img src="https://evil.example/raw.png" onerror="alert(1)">'
+    ].join('\n'):'任务完成：已处理'
     if(body.stream){
       res.writeHead(200,{'Content-Type':'text/event-stream'})
-      const rounds=(wantsTool||wantsPlan||wantsJob)?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],[{content:text},null],[{},'stop']]
+      const rounds=(wantsTool||wantsPlan||wantsJob)?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],...text.split(/(?<=\n)/).map(content=>[{content},null]),[{},'stop']]
       for(const [delta,finish] of rounds)res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n')
       res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120,prompt_tokens_details:{cached_tokens:60},completion_tokens_details:{reasoning_tokens:5}}})+'\n\n')
       res.end('data: [DONE]\n\n')
