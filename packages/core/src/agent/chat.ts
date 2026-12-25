@@ -1,0 +1,94 @@
+import {cacheHistory} from './cache.ts'
+import {discoveryTools} from './deferred.ts'
+import {contextDelta} from './prompt.ts'
+import {tool,type LanguageModel,type TextStreamPart,type ToolSet} from 'ai'
+import {z} from 'zod'
+import {planSchema} from '@agent-workbench/protocol/run'
+import {inputHash,type AppStore,type ChatRun,type ApprovalRequest } from '../storage/index.ts'
+import type { openEnvironment } from './environment.ts'
+import { guardedTools } from '../tools/effect-guard.ts'
+import { ContextLimitError,compactContext,contextChars } from './context.ts'
+import { prepareContext,contextChange } from './context-snapshot.ts'
+import { metricConfig,normalizeUsage } from './metrics.ts'
+import {permission} from '../policy/index.ts'
+import {runLimits} from './limits.ts'
+import {delegateTool} from './delegate.ts'
+import { createAgent } from './index.ts'
+
+type Opened=Awaited<ReturnType<typeof openEnvironment>>
+export type Environment=Omit<Opened,'harness'|'workspace'|'jobs'>&{harness?:Opened['harness'];workspace?:Opened['workspace'];jobs?:Opened['jobs']}
+export async function contextForTurn(store:AppStore,session:string,env:Environment){return env.harness?contextDelta(store.contextHash(session),[...await env.harness.extensions.collectContext(session),...await env.harness.projectContext()]):undefined}
+export type ChatResult={status:'completed'|'awaiting'|'paused'|'reconcile';message?:string}
+export function contextArchiveTool(store:AppStore,session:string){
+ return tool({description:'只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',inputSchema:z.object({id:z.string().regex(/^[a-f0-9]{64}$/),offset:z.int().min(0).max(1_000_000).default(0)}).strict(),execute:({id,offset})=>store.readContextArchive(session,id,offset)})
+}
+// 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
+export async function streamChat(store:AppStore,run:ChatRun,model:LanguageModel,env:Environment,budget:number,emit:(part:TextStreamPart<ToolSet>)=>void,signal?:AbortSignal,options:{child?:boolean;limits?:ReturnType<typeof runLimits>}={}):Promise<ChatResult>{
+ if(run.status==='reconcile')return {status:'reconcile',message:'工具结果或虚拟状态不确定，请人工核实后放弃任务。'}
+ if(run.status==='awaiting')return {status:'awaiting'}
+ const limits=options.limits??runLimits(env.harness?.env)
+ const abort=new AbortController()
+ let exhausted=false
+ const active=AbortSignal.any([abort.signal,AbortSignal.timeout(options.child?Math.min(60000,limits.timeout):limits.timeout),...(signal?[signal]:[])])
+ try{
+  store.attempt(run)
+  let consumed=store.modelCalls(run.session).filter(c=>c.run===run.id&&c.usage).reduce((sum,c)=>sum+(c.usage!.totalTokens??((c.usage!.inputTokens??0)+(c.usage!.outputTokens??0))),0)
+  if(consumed>=limits.tokens){exhausted=true;throw Error('Token 预算已耗尽')}
+  await env.harness?.extensions.emit('run:start',{session:run.session,run:run.id,attempt:run.attempts})
+  const config=metricConfig(env.harness?.env)
+  let lastInput=store.usage(run.session).session.last?.inputTokens??null
+  const trigger=env.harness?.preset.contextStrategy==='conservative'?Math.min(.7,config.trigger):config.trigger
+  const overWindow=()=>lastInput!==null&&config.window!==null&&lastInput>=config.window*trigger
+  const extra:ToolSet=options.child?{}:{...(permission('project_command',env.tools,env.policy)==='deny'?{}:env.jobs?.tools(store,run)??{}),...(env.harness&&env.harness.env.AGENT_SUBAGENTS!=='off'&&env.harness.preset.id!=='planning'?{delegate:delegateTool(store,run,model,env,budget)}:{})}
+  const guarded=guardedTools({...env.tools,...extra,read_context:contextArchiveTool(store,run.session),
+    update_plan:tool({description:'更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',inputSchema:z.object({items:planSchema}).strict(),execute:({items})=>store.updatePlan(run.id,items)})},store,run.id,env.policy,abort)
+  const discovery=discoveryTools(guarded,env.policy,env.harness?.env)
+  const tools=discovery.tools
+  const initial=cacheHistory(prepareContext(store,run,budget,overWindow()),model,env.harness?.env)
+  let lastCompactAt=-3
+  const agent=createAgent(model,tools,{policy:env.policy,sections:env.harness?.sections,env:env.harness?.env,activeTools:discovery.active,maxSteps:options.child?Math.min(4,limits.steps):limits.steps,maxOutputTokens:limits.output,
+   prepareStep:({messages,stepNumber})=>{
+    const over=contextChars(messages)>budget
+    const pressure=overWindow()&&lastCompactAt<stepNumber-2
+    if(!over&&!pressure)return {}
+    if(pressure)lastCompactAt=stepNumber
+    const compacted=compactContext(messages,budget,value=>store.archiveContext(run.session,value),pressure)
+    if(compacted!==messages){lastCompactAt=stepNumber;store.recordContextChange(run.session,contextChange(messages,compacted,'step'));return {messages:compacted}}
+    return {}
+   },
+   onStepEnd:event=>{
+    const generated=event.response.messages
+    if(generated.some(m=>m.role==='assistant'&&Array.isArray(m.content)&&m.content.some(p=>p.type==='tool-approval-request')))return
+    // SDK 自己组装的累计 response messages；不使用压缩投影覆盖原始历史。
+    store.checkpoint(run,[...run.messages,...generated],event.callId)
+   },
+   onLanguageModelCallStart:event=>store.beginModelCall(run,{callId:event.callId,provider:event.provider,modelId:event.modelId,toolCount:event.tools?.length??0,tools:event.tools}),
+   onLanguageModelCallEnd:async event=>{
+    const usage=normalizeUsage(event.usage,event.performance,config.window,config.prices)
+    store.finishModelCall(run,event.callId,usage);lastInput=usage.inputTokens
+    consumed+=usage.totalTokens??((usage.inputTokens??0)+(usage.outputTokens??0))
+    store.modelIntent(run,event.callId,event.content.flatMap(p=>p.type==='tool-call'?[{id:p.toolCallId,tool:p.toolName,hash:inputHash(p.toolName,p.input)}]:[]))
+    if(consumed>=limits.tokens){exhausted=true;abort.abort()}
+    await env.harness?.extensions.emit('run:step',{session:run.session,run:run.id,attempt:run.attempts})
+   },
+  })
+  const result=await agent.stream({messages:initial,abortSignal:active})
+  const requests:ApprovalRequest[]=[]
+  for await(const part of result.stream){
+   if(part.type==='tool-approval-request'&&!part.isAutomatic)requests.push({id:part.approvalId,toolCallId:part.toolCall.toolCallId,tool:part.toolCall.toolName,input:part.toolCall.input})
+   if(part.type==='error')throw part.error instanceof ContextLimitError?part.error:Error('模型运行中断')
+   if(part.type==='abort')throw Error('模型运行中断')
+   emit(part)
+  }
+  active.throwIfAborted()
+  const messages=[...run.messages,...await result.responseMessages]
+  if(requests.length){store.waiting(run,messages,requests);return {status:'awaiting'}}
+  if(await result.finishReason!=='stop')throw Error('执行预算或模型未正常结束')
+  store.complete(run,messages)
+  return {status:'completed'}
+ }catch(error){
+  store.pause(run)
+  if(store.state(run.session).status==='reconcile')return {status:'reconcile',message:'外部工具结果不确定，不会自动重试，请人工核实后放弃。'}
+  return {status:'paused',message:exhausted?'已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。':error instanceof ContextLimitError?error.message:active.aborted?'运行已取消或超时，可恢复或放弃。':'运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。'}
+ }finally{try{await env.harness?.extensions.emit('run:end',{session:run.session,run:run.id,attempt:run.attempts,status:store.state(run.session).status})}catch{/* hook 错误不改变已经持久化的运行结果 */}}
+}

@@ -1,22 +1,16 @@
 {
-  "compilerOptions": {
-    "target": "ES2024",
-    "module": "NodeNext",
-    "strict": true,
-    "types": [
-      "node"
-    ],
-    "skipLibCheck": true,
-    "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
-    "rewriteRelativeImportExtensions": true
-  },
+  "extends": "./tsconfig.base.json",
   "include": [
-    "src/**/*.ts",
+    "packages/**/*.ts",
+    "apps/cli/**/*.ts",
+    "apps/server/**/*.ts",
     "tests/**/*.ts",
-    "workflows/**/*.ts",
     "benchmarks/**/*.ts",
     "extensions/**/*.ts",
     "playwright.config.ts"
+  ],
+  "exclude": [
+    "**/dist",
+    "**/node_modules"
   ]
 }

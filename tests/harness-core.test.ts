@@ -2,13 +2,13 @@ import { once } from 'node:events'
 import {describe,it,expect} from 'vitest'
 import {MockLanguageModelV4} from 'ai/test'
 import {simulateReadableStream,type ModelMessage,type LanguageModelUsage} from 'ai'
-import { AppStore } from '../src/storage/index.ts'
-import { stableInstructions,contextDelta,orderedTools } from '../src/agent/prompt.ts'
-import { createBasicAgent } from '../src/agent/index.ts'
-import { normalizeUsage,summarizeUsage } from '../src/agent/metrics.ts'
-import { compactSession,restoreContext } from '../src/agent/context-snapshot.ts'
-import { streamChat,type Environment } from '../src/agent/chat.ts'
-import { builtinTools } from '../src/tools/builtin.ts'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import { stableInstructions,contextDelta,orderedTools } from '@agent-workbench/core/agent/prompt'
+import { createBasicAgent } from '@agent-workbench/core/agent/index'
+import { normalizeUsage,summarizeUsage } from '@agent-workbench/core/agent/metrics'
+import { compactSession,restoreContext } from '@agent-workbench/core/agent/context-snapshot'
+import { streamChat,type Environment } from '@agent-workbench/core/agent/chat'
+import { builtinTools } from '@agent-workbench/core/tools/builtin'
 
 const usage={inputTokens:{total:100,noCache:20,cacheRead:70,cacheWrite:10},outputTokens:{total:12,text:10,reasoning:2}}
 const stop={unified:'stop' as const,raw:'stop'}
@@ -17,7 +17,7 @@ const env:Environment={tools:builtinTools,policy:{},sandbox:undefined,sandboxId:
 describe('缓存感知核心',()=>{
  it('静态 prompt、工具排序和动态上下文增量确定',()=>{
   expect(stableInstructions([{id:'b',order:2,text:'B'},{id:'a',order:1,text:'A'}])).toEqual(stableInstructions([{id:'a',order:1,text:'A'},{id:'b',order:2,text:'B'}]))
-  expect(Object.keys(orderedTools({z:builtinTools.sum,a:builtinTools.current_time}))).toEqual(['a','z'])
+  expect(Object.keys(orderedTools({z:builtinTools.current_time,a:builtinTools.current_time}))).toEqual(['a','z'])
   const first=contextDelta(undefined,[{id:'cwd',text:'/work'}]);expect(first.message).toBeDefined()
   expect(contextDelta(first.hash,[{id:'cwd',text:'/work'}]).message).toBeUndefined()
   expect(contextDelta(first.hash,[]).message).toBeDefined()
@@ -73,7 +73,7 @@ describe('缓存感知核心',()=>{
 
 it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cache_key，不调用付费模型',async()=>{
  const {createServer}=await import('node:http')
- const {createModel}=await import('../src/providers/index.ts'),{createAgent}=await import('../src/agent/index.ts')
+ const {createModel}=await import('@agent-workbench/core/providers/index'),{createAgent}=await import('@agent-workbench/core/agent/index')
  const requests:Record<string,unknown>[]=[]
  const server=createServer(async(req,res)=>{
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk))
@@ -101,8 +101,8 @@ it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约�
  const dir=await mkdtemp(join(tmpdir(),'aw-context-restart-')),db=join(dir,'workbench.sqlite')
  try{
   execFileSync(process.execPath,['--input-type=module','-e',`
-   import {AppStore} from './src/storage/index.ts';
-   import {compactSession} from './src/agent/context-snapshot.ts';
+   import {AppStore} from './packages/core/src/storage/index.ts';
+   import {compactSession} from './packages/core/src/agent/context-snapshot.ts';
    const store=new AppStore(process.argv[1]);
    store.ensureSession('restart','scope');
    const run=store.start('restart','用户约束：禁止写入宿主文件');

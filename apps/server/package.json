@@ -1,0 +1,22 @@
+{
+  "name": "@agent-workbench/server",
+  "private": true,
+  "type": "module",
+  "version": "0.5.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@agent-workbench/core": "workspace:*",
+    "@agent-workbench/protocol": "workspace:*",
+    "ai": "7.1.20",
+    "zod": "4.6.7",
+    "hono": "5.0.5",
+    "@hono/node-server": "2.1.13"
+  },
+  "exports": {
+    "./chat": "./src/chat.ts",
+    "./index": "./src/index.ts",
+    "./web": "./src/web.ts"
+  }
+}

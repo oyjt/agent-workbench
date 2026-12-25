@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream,tool,type ModelMessage } from 'ai'
 import { z } from 'zod'
-import { AppStore } from '../src/storage/index.ts'
-import { streamChat,type Environment } from '../src/agent/chat.ts'
-import { compactContext,ContextLimitError } from '../src/agent/context.ts'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import { streamChat,type Environment } from '@agent-workbench/core/agent/chat'
+import { compactContext,ContextLimitError } from '@agent-workbench/core/agent/context'
 
 const usage={inputTokens:{total:3,noCache:3,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:2,text:2,reasoning:undefined}}
 const stop={unified:'stop' as const,raw:'stop'}

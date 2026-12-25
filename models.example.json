@@ -1,0 +1,26 @@
+{
+  "default": "local",
+  "profiles": [
+    {
+      "id": "local",
+      "label": "本地兼容服务",
+      "provider": "compatible",
+      "model": "your-model",
+      "baseURL": "http://127.0.0.1:11434/v1"
+    },
+    {
+      "id": "google",
+      "label": "Gemini",
+      "provider": "google",
+      "model": "your-google-model",
+      "apiKeyEnv": "GOOGLE_GENERATIVE_AI_API_KEY"
+    },
+    {
+      "id": "openai-responses",
+      "label": "OpenAI Responses",
+      "provider": "openai-responses",
+      "model": "your-openai-model",
+      "apiKeyEnv": "OPENAI_API_KEY"
+    }
+  ]
+}

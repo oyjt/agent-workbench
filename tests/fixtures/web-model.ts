@@ -1,18 +1,24 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
+import {createHash} from 'node:crypto'
+export const fixtureText='version=1\n'
+const fixtureHash=createHash('sha256').update(fixtureText).digest('hex')
 export async function startWebModel(){
   let requests=0
   const server=createServer(async(req,res)=>{
     const buffers:Buffer[]=[];for await(const part of req)buffers.push(Buffer.from(part))
     const body=JSON.parse(Buffer.concat(buffers).toString());requests++
     const last=body.messages.at(-1)
+    if(last?.role==='user'&&String(last.content).includes('并发请求'))await new Promise(r=>setTimeout(r,600))
+    const wantsJob=last?.role==='user'&&String(last.content).includes('后台检查')
+    const wantsPlan=last?.role==='user'&&String(last.content).includes('执行计划')
     const wantsTool=last?.role==='user'&&String(last.content).includes('工具')
-    const call={index:0,id:'tool_'+requests,type:'function',function:{name:'sum',arguments:'{"numbers":[27,34]}'}}
-    const text='任务完成：61'
+    const call={index:0,id:'tool_'+requests,type:'function',function:{name:wantsJob?'start_job':wantsPlan?'update_plan':'replace_text',arguments:wantsJob?JSON.stringify({name:'check'}):wantsPlan?JSON.stringify({items:[{id:'read',title:'阅读需求',status:'succeeded'},{id:'verify',title:'检查结果',status:'pending'}]}):JSON.stringify({path:'sample.txt',expectedSha:fixtureHash,oldText:'version=1',newText:'version=2'})}}
+    const text='任务完成：已处理'
     if(body.stream){
       res.writeHead(200,{'Content-Type':'text/event-stream'})
-      const rounds=wantsTool?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],[{content:text},null],[{},'stop']]
+      const rounds=(wantsTool||wantsPlan||wantsJob)?[[{role:'assistant'},null],[{tool_calls:[call]},null],[{},'tool_calls']]:[[{role:'assistant'},null],[{content:text},null],[{},'stop']]
       for(const [delta,finish] of rounds)res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n')
       res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120,prompt_tokens_details:{cached_tokens:60},completion_tokens_details:{reasoning_tokens:5}}})+'\n\n')
       res.end('data: [DONE]\n\n')

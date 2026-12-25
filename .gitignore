@@ -11,6 +11,6 @@ audit-workflow-manifest.json
 coverage/
 *.sqlite*
 mcp.local.json
-web/dist/
+apps/web/dist/
 test-results/
 playwright-report/

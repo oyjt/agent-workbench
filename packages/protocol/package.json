@@ -1,0 +1,19 @@
+{
+  "name": "@agent-workbench/protocol",
+  "private": true,
+  "type": "module",
+  "version": "0.5.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "exports": {
+    "./api": "./src/api.ts",
+    "./context": "./src/context.ts",
+    "./theme": "./src/theme.ts",
+    "./usage": "./src/usage.ts",
+    "./run": "./src/run.ts"
+  }
+}

@@ -1,5 +1,5 @@
 import { expect,it } from 'vitest'
-import { mkdtemp,writeFile,mkdir,readFile,symlink,link,rm } from 'node:fs/promises'
+import { mkdtemp,writeFile,mkdir,rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,37 +9,13 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { MockLanguageModelV4 } from 'ai/test'
-import { createAgent } from '../src/agent/index.ts'
-import { openEnvironment } from '../src/agent/environment.ts'
-import { openVirtualSandbox,snapshotWorkspace } from '../src/sandbox/index.ts'
-import { discoverSkills } from '../src/skills/index.ts'
-import { permission,readPolicy } from '../src/policy/index.ts'
+import { createAgent } from '@agent-workbench/core/agent/index'
+import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { discoverSkills } from '@agent-workbench/core/skills/index'
+import { permission,readPolicy } from '@agent-workbench/core/policy/index'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-
-it('只复制安全文本，虚拟写入不回写宿主；隐藏、密钥、链接和越界不可见',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'aw-env-'))
-  const root=join(dir,'project');await mkdir(root)
-  await writeFile(join(root,'readme.md'),'中文安全文件')
-  await writeFile(join(root,'.env'),'SECRET_SENTINEL')
-  await writeFile(join(root,'api-key.txt'),'SECRET_SENTINEL')
-  await writeFile(join(root,'config.json'),'{"api_key":"SECRET_SENTINEL"}')
-  await writeFile(join(dir,'outside.txt'),'OUTSIDE_SENTINEL')
-  await symlink(join(dir,'outside.txt'),join(root,'link.txt'))
-  await link(join(dir,'outside.txt'),join(root,'hard.txt'))
-  const env=await openVirtualSandbox(root)
-  try{
-    expect((await snapshotWorkspace(root)).map(f=>f.path)).toEqual(['readme.md'])
-    expect(env.fileCount).toBe(1)
-    expect(await env.sandbox.readTextFile({path:'/work/readme.md'})).toBe('中文安全文件')
-    expect(await env.sandbox.readTextFile({path:'/work/.env'})).toBeNull()
-    expect((await env.sandbox.run({command:'cat '+join(dir,'outside.txt')})).exitCode).not.toBe(0)
-    await env.sandbox.run({command:'echo modified > /work/readme.md'})
-    expect((await env.sandbox.readTextFile({path:'/work/readme.md'}))?.trim()).toBe('modified')
-    expect(await readFile(join(root,'readme.md'),'utf8')).toBe('中文安全文件')
-  }finally{await env.close();await rm(dir,{recursive:true,force:true})}
-})
 
 it('UTF-8 Skills 仅公开元数据，调用 load_skill 后返回完整中文，拒绝未注册项',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'aw-skills-'))
@@ -71,16 +47,16 @@ it('实际产品环境接入官方 stdio 和 HTTP MCP，前缀区分且外部工
     {name:'remote',transport:'http',url:`http://127.0.0.1:${port}/mcp`},
   ]}))
   try{
-    const env=await openEnvironment({AGENT_MCP_CONFIG:config,AGENT_SANDBOX:'virtual',AGENT_PERMISSIONS:'{"*":"allow","mcp_remote_echo":"deny"}'})
+    const env=await openEnvironment({AGENT_MCP_CONFIG:config,AGENT_PERMISSIONS:'{"*":"allow","mcp_remote_echo":"deny"}'})
     try{
       expect(Object.keys(env.tools)).toContain('mcp_local_echo')
       expect(Object.keys(env.tools)).toContain('mcp_remote_echo')
       expect(permission('mcp_local_echo',env.tools,env.policy)).toBe('ask')
       expect(permission('mcp_remote_echo',env.tools,env.policy)).toBe('deny')
-      expect(permission('bash',env.tools,env.policy)).toBe('ask')
-      expect(permission('sum',env.tools,env.policy)).toBe('allow')
+      expect(permission('bash',env.tools,env.policy)).toBe('deny')
+      expect(permission('current_time',env.tools,env.policy)).toBe('allow')
       expect(permission('unknown',env.tools,env.policy)).toBe('deny')
-      expect(permission('sum',env.tools,readPolicy('{"*":"deny","sum":"allow"}'))).toBe('deny')
+      expect(permission('current_time',env.tools,readPolicy('{"*":"deny","current_time":"allow"}'))).toBe('deny')
       const result=await env.tools.mcp_local_echo.execute?.({text:'local'},{toolCallId:'l',messages:[],context:{}})
       expect(JSON.stringify(result)).toContain('"text":"local"')
       const remote=await env.tools.mcp_remote_echo.execute?.({text:'remote'},{toolCallId:'r',messages:[],context:{}})
@@ -92,19 +68,19 @@ it('实际产品环境接入官方 stdio 和 HTTP MCP，前缀区分且外部工
 it('SDK deny 确实拒绝工具执行，不是仅隐藏 UI',async()=>{
   const usage={inputTokens:{total:3,noCache:3,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:2,text:2,reasoning:undefined}}
   const model=new MockLanguageModelV4({doGenerate:[
-    {content:[{type:'tool-call',toolCallId:'s',toolName:'sum',input:'{"numbers":[1,2]}'}],finishReason:{unified:'tool-calls',raw:'tool_calls'},usage,warnings:[]},
+    {content:[{type:'tool-call',toolCallId:'s',toolName:'current_time',input:'{}'}],finishReason:{unified:'tool-calls',raw:'tool_calls'},usage,warnings:[]},
     {content:[{type:'text',text:'已拒绝'}],finishReason:{unified:'stop',raw:'stop'},usage,warnings:[]}
   ]})
-  const env=await openEnvironment({AGENT_PERMISSIONS:'{"sum":"deny"}'})
+  const env=await openEnvironment({AGENT_PERMISSIONS:'{"current_time":"deny"}'})
   try{
-    const result=await createAgent(model,env.tools,{policy:env.policy}).generate({prompt:'求和'})
+    const result=await createAgent(model,env.tools,{policy:env.policy}).generate({prompt:'查询当前时间'})
     expect(result.text).toBe('已拒绝')
     expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toContain('execution-denied')
     expect(JSON.stringify(result.steps)).not.toContain('"output":3')
   }finally{await env.close()}
 })
 
-it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执行官方 Bash',async()=>{
+it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执行固定工作区命令',async()=>{
   const requests:{messages:{role:string;content:unknown}[]}[]=[]
   const server=createServer(async(req,res)=>{
     const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk))
@@ -112,7 +88,7 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
     res.writeHead(200,{'Content-Type':'text/event-stream'})
     const first=!request.messages.some((m:{role:string})=>m.role==='tool')
     const rounds=first
-     ? [[{role:'assistant'},null],[{tool_calls:[{index:0,id:'call_bash',type:'function',function:{name:'bash',arguments:'{"command":"echo VIRTUAL_OK"}'}}]},null],[{},'tool_calls']]
+     ? [[{role:'assistant'},null],[{tool_calls:[{index:0,id:'call_command',type:'function',function:{name:'project_command',arguments:'{"name":"verify"}'}}]},null],[{},'tool_calls']]
      : [[{role:'assistant'},null],[{content:'任务完成'},null],[{},'stop']]
     for(const [delta,reason] of rounds)res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:reason}]})+'\n\n')
     res.end('data: [DONE]\n\n')
@@ -120,15 +96,15 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
   await once(server,'listening')
   const port=(server.address() as AddressInfo).port
   const dataDir=await mkdtemp(join(tmpdir(),'aw-cli-approval-'))
-  const env={...process.env,AGENT_DATA_DIR:dataDir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_SANDBOX:'virtual',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:'{"bash":"allow"}'}
+  const env={...process.env,AGENT_DATA_DIR:dataDir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'mock',AGENT_BASE_URL:`http://127.0.0.1:${port}/v1`,AGENT_API_KEY:'dummy',AGENT_WORKSPACE:dataDir,AGENT_WORKSPACE_MODE:'edit',AGENT_TRUST_WORKSPACE_COMMANDS:'1',AGENT_WORKSPACE_COMMANDS:JSON.stringify({verify:[process.execPath,'-e','console.log("COMMAND_OK")']}),AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',AGENT_PERMISSIONS:'{"project_command":"allow"}'}
   async function cli(tty:boolean,answer='y'){
     const runEnv={...env,AGENT_SESSION:randomUUID()}
-    const child=tty?spawn('script',['-q','-e','-c','pnpm chat','/dev/null'],{env:runEnv,stdio:['pipe','pipe','pipe']}):spawn('pnpm',['chat','--prompt','执行虚拟命令'],{env:runEnv,stdio:['pipe','pipe','pipe']})
+    const child=tty?spawn('script',['-q','-e','-c','pnpm chat','/dev/null'],{env:runEnv,stdio:['pipe','pipe','pipe']}):spawn('pnpm',['chat','--prompt','执行固定命令'],{env:runEnv,stdio:['pipe','pipe','pipe']})
     let output='',stage=0
     function handle(chunk:Buffer){
       output+=String(chunk)
       if(!tty)return
-      if(stage===0&&output.includes('你：')){stage=1;child.stdin.write('执行虚拟命令\n')}
+      if(stage===0&&output.includes('你：')){stage=1;child.stdin.write('执行固定命令\n')}
       if(stage===1&&output.includes('[y/N]')){stage=2;child.stdin.write(answer+'\n')}
       if(stage===2&&output.includes('任务完成')){stage=3;child.stdin.write('/exit\n')}
     }
@@ -148,9 +124,9 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
     if(spawnSync('script',['--version']).status===0){
       const approved=await cli(true)
       expect(approved).toContain('[结果]')
-      expect(approved).toContain('VIRTUAL_OK')
+      expect(approved).toContain('COMMAND_OK')
       expect(approved).toContain('任务完成')
-      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('VIRTUAL_OK')
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('COMMAND_OK')
       const refused=await cli(true,'n')
       expect(refused).not.toContain('[结果] ')
       expect(JSON.stringify(requests.at(-1))).toMatch(/denied|拒绝/i)

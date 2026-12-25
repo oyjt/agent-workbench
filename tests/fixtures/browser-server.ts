@@ -1,14 +1,20 @@
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
-import {startWebModel} from './web-model.ts'
+import {startWebModel,fixtureText} from './web-model.ts'
 const dir=await mkdtemp(join(tmpdir(),'aw-browser-'))
+await writeFile(join(dir,'sample.txt'),fixtureText)
 const provider=await startWebModel()
-const child=spawn(process.execPath,['src/server/index.ts'],{env:{...process.env,
- AGENT_PORT:process.env.AW_E2E_PORT??'3218',AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'browser-mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'MOCK_KEY_ONLY',
- AGENT_PERMISSIONS:'{"sum":"ask"}',AGENT_SANDBOX:'off',AGENT_WORKSPACE:'',AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',
- AGENT_EXTENSIONS:'',AGENT_TRUST_LOCAL_EXTENSIONS:'',AGENT_PRESET:'general',AGENT_CONTEXT_WINDOW:'128000',WORKFLOW_TARGET_WORLD:'local',WORKFLOW_LOCAL_DATA_DIR:join(dir,'world')
+const profiles=join(dir,'models.json')
+await writeFile(profiles,JSON.stringify({default:'browser',profiles:[
+ {id:'browser',provider:'compatible',model:'browser-mock',baseURL:provider.url,apiKeyEnv:'DUMMY_BROWSER_KEY'},
+ {id:'secondary',provider:'compatible',model:'browser-secondary',baseURL:provider.url,apiKeyEnv:'DUMMY_BROWSER_KEY'}
+]}))
+const child=spawn(process.execPath,['apps/server/src/index.ts'],{env:{...process.env,
+ AGENT_PROFILES_FILE:profiles,DUMMY_BROWSER_KEY:'MOCK_KEY_ONLY',AGENT_PROFILE:'',AGENT_PORT:process.env.AW_E2E_PORT??'3218',AGENT_DATA_DIR:dir,AGENT_PROVIDER:'compatible',AGENT_MODEL:'browser-mock',AGENT_BASE_URL:provider.url,AGENT_API_KEY:'MOCK_KEY_ONLY',
+ AGENT_PERMISSIONS:'',AGENT_SANDBOX:'off',AGENT_WORKSPACE:dir,AGENT_WORKSPACE_MODE:'edit',AGENT_TRUST_WORKSPACE_COMMANDS:'1',AGENT_WORKSPACE_COMMANDS:JSON.stringify({check:[process.execPath,'-e','setTimeout(()=>console.log("browser-job-ok"),700)']}),AGENT_MCP_CONFIG:'',AGENT_SKILLS_DIR:'',
+ AGENT_EXTENSIONS:'',AGENT_TRUST_LOCAL_EXTENSIONS:'',AGENT_PRESET:'general',AGENT_CONTEXT_WINDOW:'128000'
 },stdio:'inherit'})
 let stopping=false
 async function close(){if(stopping)return;stopping=true;if(child.exitCode===null)child.kill('SIGTERM');await provider.close();await rm(dir,{recursive:true,force:true});process.exit(0)}

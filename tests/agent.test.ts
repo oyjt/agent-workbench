@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { MockLanguageModelV4 } from 'ai/test'
-import { createBasicAgent } from '../src/agent/index.ts'
-import { loadConfig } from '../src/config/index.ts'
-import { createModel } from '../src/providers/index.ts'
+import { createBasicAgent } from '@agent-workbench/core/agent/index'
+import { loadConfig } from '@agent-workbench/core/config/index'
+import { createModel } from '@agent-workbench/core/providers/index'
 
 it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 URL 内嵌凭据', () => {
   for (const provider of ['openai', 'anthropic', 'compatible']) {
@@ -23,18 +23,18 @@ it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 UR
   expect(() => loadConfig({ AGENT_PROVIDER: 'gateway', AGENT_MODEL: 'mock' })).toThrow('provider')
 })
 
-it('官方 Agent 执行纯工具并返回实际数值，不自行实现循环', async () => {
+it('官方 Agent 执行真实时间工具，不自行实现循环', async () => {
   const usage={inputTokens:{total:3,noCache:3,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:2,text:2,reasoning:undefined}}
   const model = new MockLanguageModelV4({
     doGenerate: [
-      { content: [{ type: 'tool-call', toolCallId:'sum-1', toolName:'sum', input:'{"numbers":[334,584]}' }], finishReason:{unified:'tool-calls',raw:'tool_calls'}, usage, warnings:[] },
-      { content: [{ type:'text',text:'918' }], finishReason:{unified:'stop',raw:'stop'}, usage, warnings:[] },
+      { content: [{ type: 'tool-call', toolCallId:'time-1', toolName:'current_time', input:'{}' }], finishReason:{unified:'tool-calls',raw:'tool_calls'}, usage, warnings:[] },
+      { content: [{ type:'text',text:'已查询时间' }], finishReason:{unified:'stop',raw:'stop'}, usage, warnings:[] },
     ],
   })
-  const result=await createBasicAgent(model).generate({prompt:'计算 334+584'})
-  expect(result.text).toBe('918')
+  const result=await createBasicAgent(model).generate({prompt:'当前 UTC 时间'})
+  expect(result.text).toBe('已查询时间')
   expect(result.steps).toHaveLength(2)
-  expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toContain('918')
+  expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toMatch(/\d{4}-\d{2}-\d{2}T/)
 })
 
 it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对话和退出', async () => {
@@ -46,8 +46,8 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
     requests.push(request)
     res.writeHead(200,{'Content-Type':'text/event-stream'})
     const rounds = requests.length===1
-      ? [[{role:'assistant'},null],[{tool_calls:[{index:0,id:'call_sum',type:'function',function:{name:'sum',arguments:'{"numbers":[27,34]}'}}]},null],[{},'tool_calls']]
-      : [[{role:'assistant'},null],[{content:requests.length===2?'计算结果是 61':'已记住上一轮'},null],[{},'stop']]
+      ? [[{role:'assistant'},null],[{tool_calls:[{index:0,id:'call_time',type:'function',function:{name:'current_time',arguments:'{}'}}]},null],[{},'tool_calls']]
+      : [[{role:'assistant'},null],[{content:requests.length===2?'已查询时间':'已记住上一轮'},null],[{},'stop']]
     for(const [delta,reason] of rounds) res.write('data: '+JSON.stringify({id:'mock',object:'chat.completion.chunk',created:1,model:'mock',choices:[{index:0,delta,finish_reason:reason}]})+'\n\n')
     res.end('data: [DONE]\n\n')
   }).listen(0,'127.0.0.1')
@@ -60,24 +60,24 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
   child.stdout.on('data',chunk=>output+=String(chunk))
   child.stderr.on('data',chunk=>output+=String(chunk))
   const wait=once(child,'close')
-  child.stdin.end('计算 27+34\n上一轮结果是什么？\n/exit\n')
+  child.stdin.end('获取当前时间\n上一轮结果是什么？\n/exit\n')
   try {
     const [code]=await Promise.race([wait,new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('CLI 超时：'+output)),20_000);timer.unref()})])
     expect(code,output).toBe(0)
-    expect(output).toContain('[工具] sum')
-    expect(output).toContain('[结果] 61')
-    expect(output).toContain('计算结果是 61')
+    expect(output).toContain('[工具] current_time')
+    expect(output).toMatch(/\[结果\] "\d{4}-\d{2}-\d{2}T/)
+    expect(output).toContain('已查询时间')
     expect(output).toContain('已记住上一轮')
     expect(requests).toHaveLength(3)
-    expect(requests[1].messages.some(m=>m.role==='tool'&&JSON.stringify(m.content).includes('61'))).toBe(true)
-    expect(JSON.stringify(requests[2].messages)).toContain('计算结果是 61')
+    expect(requests[1].messages.some(m=>m.role==='tool'&&/\d{4}-\d{2}-\d{2}T/.test(JSON.stringify(m.content)))).toBe(true)
+    expect(JSON.stringify(requests[2].messages)).toContain('已查询时间')
     const reopened=spawn('pnpm',['chat'],{env:childEnv,stdio:['pipe','pipe','pipe']})
     let historical=''
     reopened.stdout.on('data',chunk=>historical+=String(chunk))
     reopened.stderr.on('data',chunk=>historical+=String(chunk))
     const closed=once(reopened,'close');reopened.stdin.end('/history\n/exit\n')
     expect((await closed)[0],historical).toBe(0)
-    expect(historical).toContain('计算结果是 61')
+    expect(historical).toContain('已查询时间')
     expect(requests).toHaveLength(3)
   } finally {
     if(child.exitCode===null)child.kill('SIGTERM')
