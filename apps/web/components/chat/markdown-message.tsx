@@ -65,7 +65,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
     }
   }, [needsCode, needsMath, needsMermaid])
   return (
-    <div className="min-w-0 break-words text-[15px] leading-7">
+    <div className="aw-message-text">
       <Streamdown
         mode={streaming ? 'streaming' : 'static'}
         isAnimating={streaming}

@@ -1,9 +1,17 @@
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import { FileText, Paperclip, X } from 'lucide-react'
 import {
   maxAttachments,
   maxAttachmentBytes,
   maxTotalAttachmentBytes,
+  maxTextAttachmentBytes,
+  maxTotalTextAttachmentBytes,
+  textAttachmentExtensions,
+  imageAttachmentExtensions,
+  imageAttachmentTypes,
+  isTextAttachmentName,
+  isSensitiveAttachmentName,
+  attachmentPayloadSchema,
   type AttachmentPayload,
   type AttachmentView,
 } from '@agent-workbench/protocol/attachments'
@@ -17,9 +25,12 @@ async function readFile(file: File): Promise<DraftAttachment> {
     reader.onerror = () => reject(Error('读取附件失败'))
     reader.readAsDataURL(file)
   })
-  const image = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
+  const image = imageAttachmentTypes.some((type) => type === file.type)
   return {
-    payload: { name: file.name, data: url.slice(url.indexOf(',') + 1) },
+    payload: attachmentPayloadSchema.parse({
+      name: file.name,
+      data: url.slice(url.indexOf(',') + 1),
+    }),
     preview: {
       name: file.name,
       size: file.size,
@@ -28,46 +39,48 @@ async function readFile(file: File): Promise<DraftAttachment> {
     },
   }
 }
-export function AttachmentPicker({
-  files,
-  disabled,
-  supportsImages,
-  onChange,
-  onError,
-}: {
-  files: DraftAttachment[]
-  disabled: boolean
+/** 选择、拖放与剪贴板统一使用相同的附件约束；服务端仍会重新校验。 */
+export async function prepareAttachments(
+  files: DraftAttachment[],
+  list: File[],
   supportsImages: boolean
-  onChange: (files: DraftAttachment[]) => void
-  onError: (message: string) => void
-}) {
-  const input = useRef<HTMLInputElement>(null)
-  const [loading, setLoading] = useState(false)
-  async function add(selected: FileList | null) {
-    if (!selected?.length) return
-    setLoading(true)
-    try {
-      const list = [...selected]
-      if (
-        files.length + list.length > maxAttachments ||
-        list.some((f) => !f.size || f.size > maxAttachmentBytes) ||
-        files.reduce((sum, f) => sum + f.preview.size, 0) +
-          list.reduce((sum, f) => sum + f.size, 0) >
-          maxTotalAttachmentBytes
-      )
-        throw Error('最多 3 个附件，每个不超过 2 MiB，总大小不超过 3 MiB')
-      if (
-        !supportsImages &&
-        list.some((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name))
-      )
-        throw Error('当前模型没有启用图片输入')
-      onChange([...files, ...(await Promise.all(list.map(readFile)))])
-    } catch (e) {
-      onError(e instanceof Error ? e.message : '附件读取失败')
-    } finally {
-      setLoading(false)
+): Promise<DraftAttachment[]> {
+  if (!list.length) return files
+  if (
+    files.length + list.length > maxAttachments ||
+    list.some((f) => !f.size || f.size > maxAttachmentBytes) ||
+    files.reduce((sum, f) => sum + f.preview.size, 0) + list.reduce((sum, f) => sum + f.size, 0) >
+      maxTotalAttachmentBytes
+  )
+    throw Error('最多 3 个附件，每个不超过 2 MiB，总大小不超过 3 MiB')
+  let textBytes = files
+    .filter((file) => !file.preview.image && isTextAttachmentName(file.payload.name))
+    .reduce((sum, file) => sum + file.preview.size, 0)
+  for (const file of list) {
+    if (isSensitiveAttachmentName(file.name)) throw Error('拒绝可能包含凭据的附件')
+    const image =
+      imageAttachmentTypes.some((type) => type === file.type) ||
+      imageAttachmentExtensions.some((ext) => file.name.toLowerCase().endsWith('.' + ext))
+    if (image && !supportsImages) throw Error('当前模型没有启用图片输入')
+    if (!image) {
+      if (!isTextAttachmentName(file.name) || file.size > maxTextAttachmentBytes)
+        throw Error('仅支持不超过 32 KiB 的 UTF-8 文本及 PNG/JPEG/WebP 图片')
+      textBytes += file.size
+      if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
     }
   }
+  return [...files, ...(await Promise.all(list.map(readFile)))]
+}
+export function AttachmentPicker({
+  disabled,
+  supportsImages,
+  onFiles,
+}: {
+  disabled: boolean
+  supportsImages: boolean
+  onFiles: (files: File[]) => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
   return (
     <>
       <input
@@ -76,12 +89,12 @@ export function AttachmentPicker({
         multiple
         hidden
         aria-label="选择附件"
-        accept={
-          '.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.css,.html,.xml,.yaml,.yml,.toml,.sql,.sh,.log' +
-          (supportsImages ? ',image/png,image/jpeg,image/webp' : '')
-        }
+        accept={[
+          ...textAttachmentExtensions.map((ext) => '.' + ext),
+          ...(supportsImages ? imageAttachmentTypes : []),
+        ].join(',')}
         onChange={(e) => {
-          void add(e.target.files)
+          onFiles(Array.from(e.target.files ?? []))
           e.target.value = ''
         }}
       />
@@ -89,9 +102,10 @@ export function AttachmentPicker({
         variant="ghost"
         type="button"
         size="icon-sm"
+        className="aw-action"
         aria-label="添加附件"
         title="添加附件"
-        disabled={disabled || loading}
+        disabled={disabled}
         onClick={() => input.current?.click()}
       >
         <Paperclip size={18} />

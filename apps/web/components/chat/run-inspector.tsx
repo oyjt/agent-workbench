@@ -67,7 +67,7 @@ export function RunInspector({
         <>
           <select
             aria-label="运行记录"
-            className="mb-4 w-full rounded-lg border bg-card p-2 text-xs"
+            className="aw-field mb-4 text-xs"
             value={run.id}
             onChange={(e) => setSelected(e.target.value)}
           >

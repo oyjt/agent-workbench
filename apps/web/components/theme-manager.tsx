@@ -190,13 +190,13 @@ export function ThemeManager({ extensionThemes = [] }: { extensionThemes?: Theme
     <>
       <Button
         variant="ghost"
-        size="sm"
+        size="icon-sm"
+        className="aw-action"
         title="主题设置"
         aria-label="主题设置"
         onClick={() => setOpen(true)}
       >
         <Palette className="size-4" />
-        <span className="hidden sm:inline">主题</span>
       </Button>
       <Dialog open={open} onOpenChange={close}>
         <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl">

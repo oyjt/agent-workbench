@@ -39,21 +39,21 @@ export const themeSchema = z.strictObject({
 export type Theme = z.infer<typeof themeSchema>
 const light: Theme['tokens'] = {
   background: '#ffffff',
-  foreground: '#20242d',
+  foreground: '#25282d',
   card: '#ffffff',
-  primary: '#263f87',
+  primary: '#1669b8',
   primaryForeground: '#ffffff',
-  accent: '#edf1fa',
-  border: '#e0e4eb',
-  muted: '#f4f6f9',
-  mutedForeground: '#657184',
+  accent: '#edf3fa',
+  border: '#e2e5ea',
+  muted: '#f4f5f7',
+  mutedForeground: '#636b78',
   success: '#16845b',
   warning: '#b67512',
   error: '#be3a48',
-  sidebar: '#f6f7fa',
-  message: '#eaf0fb',
-  tool: '#f3f5f9',
-  code: '#f2f4f8',
+  sidebar: '#f7f8fa',
+  message: '#f0f4f9',
+  tool: '#f5f6f8',
+  code: '#f4f5f7',
   codeForeground: '#242e3f',
   diffAdd: '#e4f5dc',
   diffRemove: '#fbe4e6',
@@ -114,8 +114,8 @@ export const themeFamilies: ThemeFamily[] = [
   family(
     'workbench',
     'Workbench',
-    { primary: '#334155', accent: '#f1f5f9', message: '#f1f5f9' },
-    { primary: '#cbd5e1', primaryForeground: '#172033', accent: '#293344', message: '#293344' }
+    {},
+    { primary: '#85b8f7', primaryForeground: '#102238', accent: '#29354a', message: '#263246' }
   ),
   family(
     'chatgpt',
