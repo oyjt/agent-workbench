@@ -2,7 +2,7 @@
   "name": "@agent-workbench/protocol",
   "private": true,
   "type": "module",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -14,6 +14,8 @@
     "./context": "./src/context.ts",
     "./theme": "./src/theme.ts",
     "./usage": "./src/usage.ts",
-    "./run": "./src/run.ts"
+    "./run": "./src/run.ts",
+    "./attachments": "./src/attachments.ts",
+    "./question": "./src/question.ts"
   }
 }

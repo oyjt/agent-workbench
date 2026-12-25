@@ -2,29 +2,36 @@
   "name": "@agent-workbench/web",
   "private": true,
   "type": "module",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": {
     "node": ">=22.18.0"
   },
   "dependencies": {
     "@agent-workbench/protocol": "workspace:*",
+    "@streamdown/cjk": "1.0.8",
+    "@streamdown/code": "2.0.2",
+    "@streamdown/math": "1.1.0",
+    "@streamdown/mermaid": "2.0.0",
     "ai": "7.1.20",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "katex": "0.19.1",
+    "lucide-react": "1.96.0",
+    "radix-ui": "1.9.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "radix-ui": "1.9.1",
-    "lucide-react": "1.96.0",
-    "clsx": "2.1.1",
-    "class-variance-authority": "0.7.1",
-    "tailwind-merge": "3.7.3"
+    "streamdown": "2.8.4",
+    "tailwind-merge": "3.7.3",
+    "use-stick-to-bottom": "1.1.6"
   },
   "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@tailwindcss/cli": "4.3.5",
-    "tailwindcss": "4.3.5",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "tailwindcss": "4.3.5"
   },
   "scripts": {
-    "build": "tailwindcss -i style.css -o dist/style.css --minify && esbuild app.tsx --jsx=automatic --bundle --format=esm --platform=browser --minify --outfile=dist/app.js"
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tailwindcss -i style.css -o dist/style.css --minify && esbuild app.tsx math.css --jsx=automatic --bundle --format=esm --platform=browser --splitting --minify --outdir=dist --chunk-names=chunks/[name]-[hash] --asset-names=fonts/[name]-[hash] --loader:.woff2=file --loader:.woff=file --loader:.ttf=file"
   }
 }

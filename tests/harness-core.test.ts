@@ -1,106 +1,249 @@
 import { once } from 'node:events'
-import {describe,it,expect} from 'vitest'
-import {MockLanguageModelV4} from 'ai/test'
-import {simulateReadableStream,type ModelMessage,type LanguageModelUsage} from 'ai'
+import { describe, it, expect } from 'vitest'
+import { MockLanguageModelV4 } from 'ai/test'
+import { simulateReadableStream, type ModelMessage, type LanguageModelUsage } from 'ai'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import { stableInstructions,contextDelta,orderedTools } from '@agent-workbench/core/agent/prompt'
+import { stableInstructions, contextDelta, orderedTools } from '@agent-workbench/core/agent/prompt'
 import { createBasicAgent } from '@agent-workbench/core/agent/index'
-import { normalizeUsage,summarizeUsage } from '@agent-workbench/core/agent/metrics'
-import { compactSession,restoreContext } from '@agent-workbench/core/agent/context-snapshot'
-import { streamChat,type Environment } from '@agent-workbench/core/agent/chat'
+import { normalizeUsage, summarizeUsage } from '@agent-workbench/core/agent/metrics'
+import { compactSession, restoreContext } from '@agent-workbench/core/agent/context-snapshot'
+import { streamChat, type Environment } from '@agent-workbench/core/agent/chat'
 import { builtinTools } from '@agent-workbench/core/tools/builtin'
 
-const usage={inputTokens:{total:100,noCache:20,cacheRead:70,cacheWrite:10},outputTokens:{total:12,text:10,reasoning:2}}
-const stop={unified:'stop' as const,raw:'stop'}
-const streamModel=()=>new MockLanguageModelV4({doStream:async()=>({stream:simulateReadableStream({chunks:[{type:'text-start',id:'text'},{type:'text-delta',id:'text',delta:'结果已完成'},{type:'text-end',id:'text'},{type:'finish',finishReason:stop,usage}]})})})
-const env:Environment={tools:builtinTools,policy:{},sandbox:undefined,sandboxId:undefined,fileCount:undefined,close:async()=>{}}
-describe('缓存感知核心',()=>{
- it('静态 prompt、工具排序和动态上下文增量确定',()=>{
-  expect(stableInstructions([{id:'b',order:2,text:'B'},{id:'a',order:1,text:'A'}])).toEqual(stableInstructions([{id:'a',order:1,text:'A'},{id:'b',order:2,text:'B'}]))
-  expect(Object.keys(orderedTools({z:builtinTools.current_time,a:builtinTools.current_time}))).toEqual(['a','z'])
-  const first=contextDelta(undefined,[{id:'cwd',text:'/work'}]);expect(first.message).toBeDefined()
-  expect(contextDelta(first.hash,[{id:'cwd',text:'/work'}]).message).toBeUndefined()
-  expect(contextDelta(first.hash,[]).message).toBeDefined()
-  expect(stableInstructions([],true)).toMatchObject({role:'system',providerOptions:{anthropic:{cacheControl:{type:'ephemeral'}}}})
- })
- it('同一模型真实 SDK 生成调用拥有稳定 prompt prefix',async()=>{
-  const model=new MockLanguageModelV4({doGenerate:async()=>({content:[{type:'text',text:'ok'}],finishReason:stop,usage,warnings:[]})})
-  const agent=createBasicAgent(model)
-  const first=await agent.generate({prompt:'第一轮'})
-  await agent.generate({messages:[{role:'user',content:'第一轮'},...first.responseMessages,{role:'user',content:'第二轮'}]})
-  const [a,b]=model.doGenerateCalls
-  expect(a?.tools).toEqual(b?.tools)
-  expect(a?.prompt[0]).toEqual(b?.prompt[0])
-  expect(JSON.stringify(b?.prompt)).toContain('第一轮')
- })
- it('实际 streaming callback 按模型调用累计，未报字段不伪造',async()=>{
-  const store=new AppStore()
-  try{
-   store.ensureSession('s','scope')
-   const run=store.start('s','请回复')
-   expect((await streamChat(store,run,streamModel(),env,64_000,()=>{})).status).toBe('completed')
-   const actual=store.usage('s')
-   expect(actual.session.calls).toBe(1);expect(actual.session.totals.inputTokens).toBe(100);expect(actual.session.totals.cacheReadTokens).toBe(70)
-   expect(actual.session.cacheHitRate).toBe(.7)
-   const missing:LanguageModelUsage={inputTokens:undefined,outputTokens:undefined,totalTokens:undefined,inputTokenDetails:{cacheReadTokens:undefined,cacheWriteTokens:undefined,noCacheTokens:undefined},outputTokenDetails:{textTokens:undefined,reasoningTokens:undefined}}
-   const metric=normalizeUsage(missing)
-   expect(metric.inputTokens).toBeNull();expect(metric.cacheReadTokens).toBeNull()
-   const incomplete=summarizeUsage([{id:'x',run:'r',attempt:1,provider:'p',model:'m',startedAt:0,toolCount:0,status:'completed',usage:metric}])
-   expect(incomplete.cacheHitRate).toBeNull();expect(incomplete.totals.totalTokens).toBeNull()
-  }finally{store.close()}
- })
- it('手工压缩保留原始历史、跨调用稳定快照、归档会话隔离',()=>{
-  const store=new AppStore()
-  try{
-   store.ensureSession('s','scope');store.ensureSession('other','scope')
-   const first=store.start('s','用户约束：不要修改文件')
-   const raw:ModelMessage[]=[...first.messages,{role:'assistant',content:'较长工作输出'.repeat(4000)}]
-   store.complete(first,raw)
-   const result=compactSession(store,'s',4000,'manual')
-   expect(result?.afterChars).toBeLessThan(result!.beforeChars)
-   expect(store.history('s')).toEqual(raw)
-   const snapshot=store.contextSnapshot('s')!
-   expect(JSON.stringify(snapshot.messages)).toContain('不要修改文件')
-   const next=store.start('s','继续执行')
-   expect(restoreContext(store,'s',next.messages).slice(0,snapshot.messages.length)).toEqual(snapshot.messages)
-   const id=store.archiveContext('s','secret test text')
-   expect(store.readContextArchive('s',id).text).toContain('secret test text')
-   expect(()=>store.readContextArchive('other',id)).toThrow('当前会话')
-   expect(()=>compactSession(store,'s',4000,'manual')).toThrow('任务')
-  }finally{store.close()}
- })
+const usage = {
+  inputTokens: { total: 100, noCache: 20, cacheRead: 70, cacheWrite: 10 },
+  outputTokens: { total: 12, text: 10, reasoning: 2 },
+}
+const stop = { unified: 'stop' as const, raw: 'stop' }
+const streamModel = () =>
+  new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: 'text-start', id: 'text' },
+          { type: 'text-delta', id: 'text', delta: '结果已完成' },
+          { type: 'text-end', id: 'text' },
+          { type: 'finish', finishReason: stop, usage },
+        ],
+      }),
+    }),
+  })
+const env: Environment = { tools: builtinTools, policy: {}, close: async () => {} }
+describe('缓存感知核心', () => {
+  it('静态 prompt、工具排序和动态上下文增量确定', () => {
+    expect(
+      stableInstructions([
+        { id: 'b', order: 2, text: 'B' },
+        { id: 'a', order: 1, text: 'A' },
+      ])
+    ).toEqual(
+      stableInstructions([
+        { id: 'a', order: 1, text: 'A' },
+        { id: 'b', order: 2, text: 'B' },
+      ])
+    )
+    expect(
+      Object.keys(orderedTools({ z: builtinTools.current_time, a: builtinTools.current_time }))
+    ).toEqual(['a', 'z'])
+    const first = contextDelta(undefined, [{ id: 'cwd', text: '/work' }])
+    expect(first.message).toBeDefined()
+    expect(contextDelta(first.hash, [{ id: 'cwd', text: '/work' }]).message).toBeUndefined()
+    expect(contextDelta(first.hash, []).message).toBeDefined()
+    expect(stableInstructions([], true)).toMatchObject({
+      role: 'system',
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    })
+  })
+  it('同一模型真实 SDK 生成调用拥有稳定 prompt prefix', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'ok' }],
+        finishReason: stop,
+        usage,
+        warnings: [],
+      }),
+    })
+    const agent = createBasicAgent(model)
+    const first = await agent.generate({ prompt: '第一轮' })
+    await agent.generate({
+      messages: [
+        { role: 'user', content: '第一轮' },
+        ...first.responseMessages,
+        { role: 'user', content: '第二轮' },
+      ],
+    })
+    const [a, b] = model.doGenerateCalls
+    expect(a?.tools).toEqual(b?.tools)
+    expect(a?.prompt[0]).toEqual(b?.prompt[0])
+    expect(JSON.stringify(b?.prompt)).toContain('第一轮')
+  })
+  it('实际 streaming callback 按模型调用累计，未报字段不伪造', async () => {
+    const store = new AppStore()
+    try {
+      store.ensureSession('s', 'scope')
+      const run = store.start('s', '请回复')
+      expect((await streamChat(store, run, streamModel(), env, 64_000, () => {})).status).toBe(
+        'completed'
+      )
+      const actual = store.usage('s')
+      expect(actual.session.calls).toBe(1)
+      expect(actual.session.totals.inputTokens).toBe(100)
+      expect(actual.session.totals.cacheReadTokens).toBe(70)
+      expect(actual.session.cacheHitRate).toBe(0.7)
+      const missing: LanguageModelUsage = {
+        inputTokens: undefined,
+        outputTokens: undefined,
+        totalTokens: undefined,
+        inputTokenDetails: {
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+          noCacheTokens: undefined,
+        },
+        outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+      }
+      const metric = normalizeUsage(missing)
+      expect(metric.inputTokens).toBeNull()
+      expect(metric.cacheReadTokens).toBeNull()
+      const incomplete = summarizeUsage([
+        {
+          id: 'x',
+          run: 'r',
+          attempt: 1,
+          provider: 'p',
+          model: 'm',
+          startedAt: 0,
+          toolCount: 0,
+          status: 'completed',
+          usage: metric,
+        },
+      ])
+      expect(incomplete.cacheHitRate).toBeNull()
+      expect(incomplete.totals.totalTokens).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+  it('手工压缩保留原始历史、跨调用稳定快照、归档会话隔离', () => {
+    const store = new AppStore()
+    try {
+      store.ensureSession('s', 'scope')
+      store.ensureSession('other', 'scope')
+      const first = store.start('s', '用户约束：不要修改文件')
+      const raw: ModelMessage[] = [
+        ...first.messages,
+        { role: 'assistant', content: '较长工作输出'.repeat(4000) },
+      ]
+      store.complete(first, raw)
+      const result = compactSession(store, 's', 4000, 'manual')
+      expect(result?.afterChars).toBeLessThan(result!.beforeChars)
+      expect(store.history('s')).toEqual(raw)
+      const snapshot = store.contextSnapshot('s')!
+      expect(JSON.stringify(snapshot.messages)).toContain('不要修改文件')
+      const next = store.start('s', '继续执行')
+      expect(restoreContext(store, 's', next.messages).slice(0, snapshot.messages.length)).toEqual(
+        snapshot.messages
+      )
+      const id = store.archiveContext('s', 'secret test text')
+      expect(store.readContextArchive('s', id).text).toContain('secret test text')
+      expect(() => store.readContextArchive('other', id)).toThrow('当前会话')
+      expect(() => compactSession(store, 's', 4000, 'manual')).toThrow('任务')
+    } finally {
+      store.close()
+    }
+  })
 })
 
-it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cache_key，不调用付费模型',async()=>{
- const {createServer}=await import('node:http')
- const {createModel}=await import('@agent-workbench/core/providers/index'),{createAgent}=await import('@agent-workbench/core/agent/index')
- const requests:Record<string,unknown>[]=[]
- const server=createServer(async(req,res)=>{
-  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk))
-  requests.push(JSON.parse(Buffer.concat(chunks).toString()))
-  res.setHeader('content-type','application/json')
-  if(req.url?.endsWith('/messages'))res.end(JSON.stringify({id:'m',type:'message',role:'assistant',model:'mock',content:[{type:'text',text:'ok'}],stop_reason:'end_turn',stop_sequence:null,usage:{input_tokens:20,cache_read_input_tokens:70,cache_creation_input_tokens:10,output_tokens:4}}))
-  else res.end(JSON.stringify({id:'mock',object:'chat.completion',created:1,model:'mock',choices:[{index:0,message:{role:'assistant',content:'ok'},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:4,total_tokens:104,prompt_tokens_details:{cached_tokens:70}}}))
- }).listen(0,'127.0.0.1')
- await once(server,'listening')
- const port=(server.address() as import('node:net').AddressInfo).port,baseURL='http://127.0.0.1:'+port+'/v1'
- try{
-  const a=await createAgent(createModel({provider:'anthropic',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_MODE:'auto'}}).generate({prompt:'hi'})
-  expect(JSON.stringify(requests[0]?.system)).toContain('cache_control')
-  expect(a.usage.inputTokenDetails.cacheReadTokens).toBe(70);expect(a.usage.inputTokenDetails.cacheWriteTokens).toBe(10)
-  await createAgent(createModel({provider:'openai',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_KEY:'stable'}}).generate({prompt:'hi'})
-  expect(requests[1]?.prompt_cache_key).toMatch(/^aw-/)
-  await createAgent(createModel({provider:'compatible',model:'mock',baseURL,apiKey:'dummy'}),{}, {env:{AGENT_CACHE_KEY:'stable'}}).generate({prompt:'hi'})
-  expect(requests[2]?.prompt_cache_key).toBeUndefined()
- }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()))}
-},20_000)
+it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cache_key，不调用付费模型', async () => {
+  const { createServer } = await import('node:http')
+  const { createModel } = await import('@agent-workbench/core/providers/index'),
+    { createAgent } = await import('@agent-workbench/core/agent/index')
+  const requests: Record<string, unknown>[] = []
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()))
+    res.setHeader('content-type', 'application/json')
+    if (req.url?.endsWith('/messages'))
+      res.end(
+        JSON.stringify({
+          id: 'm',
+          type: 'message',
+          role: 'assistant',
+          model: 'mock',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: {
+            input_tokens: 20,
+            cache_read_input_tokens: 70,
+            cache_creation_input_tokens: 10,
+            output_tokens: 4,
+          },
+        })
+      )
+    else
+      res.end(
+        JSON.stringify({
+          id: 'mock',
+          object: 'chat.completion',
+          created: 1,
+          model: 'mock',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+          ],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 4,
+            total_tokens: 104,
+            prompt_tokens_details: { cached_tokens: 70 },
+          },
+        })
+      )
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const port = (server.address() as import('node:net').AddressInfo).port,
+    baseURL = 'http://127.0.0.1:' + port + '/v1'
+  try {
+    const a = await createAgent(
+      createModel({ provider: 'anthropic', model: 'mock', baseURL, apiKey: 'dummy' }),
+      {},
+      { env: { AGENT_CACHE_MODE: 'auto' } }
+    ).generate({ prompt: 'hi' })
+    expect(JSON.stringify(requests[0]?.system)).toContain('cache_control')
+    expect(a.usage.inputTokenDetails.cacheReadTokens).toBe(70)
+    expect(a.usage.inputTokenDetails.cacheWriteTokens).toBe(10)
+    await createAgent(
+      createModel({ provider: 'openai', model: 'mock', baseURL, apiKey: 'dummy' }),
+      {},
+      { env: { AGENT_CACHE_KEY: 'stable' } }
+    ).generate({ prompt: 'hi' })
+    expect(requests[1]?.prompt_cache_key).toMatch(/^aw-/)
+    await createAgent(
+      createModel({ provider: 'compatible', model: 'mock', baseURL, apiKey: 'dummy' }),
+      {},
+      { env: { AGENT_CACHE_KEY: 'stable' } }
+    ).generate({ prompt: 'hi' })
+    expect(requests[2]?.prompt_cache_key).toBeUndefined()
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((r) => server.close(() => r()))
+  }
+}, 20_000)
 
-it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约束',async()=>{
- const {mkdtemp,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os')
- const {execFileSync}=await import('node:child_process')
- const dir=await mkdtemp(join(tmpdir(),'aw-context-restart-')),db=join(dir,'workbench.sqlite')
- try{
-  execFileSync(process.execPath,['--input-type=module','-e',`
+it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约束', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises'),
+    { join } = await import('node:path'),
+    { tmpdir } = await import('node:os')
+  const { execFileSync } = await import('node:child_process')
+  const dir = await mkdtemp(join(tmpdir(), 'aw-context-restart-')),
+    db = join(dir, 'workbench.sqlite')
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
    import {AppStore} from './packages/core/src/storage/index.ts';
    import {compactSession} from './packages/core/src/agent/context-snapshot.ts';
    const store=new AppStore(process.argv[1]);
@@ -109,15 +252,25 @@ it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约�
    store.complete(run,[...run.messages,{role:'assistant',content:'旧结果'.repeat(5000)}]);
    compactSession(store,'restart',4000,'manual');
    store.close();
-  `,db],{timeout:20_000})
-  const store=new AppStore(db)
-  try{
-   const snapshot=store.contextSnapshot('restart')!
-   expect(store.history('restart').at(-1)?.content).toBe('旧结果'.repeat(5000))
-   expect(JSON.stringify(snapshot.messages)).toContain('禁止写入宿主文件')
-   const run=store.start('restart','继续任务')
-   expect(restoreContext(store,'restart',run.messages).slice(0,snapshot.messages.length)).toEqual(snapshot.messages)
-   expect(store.usage('restart').compactions).toHaveLength(1)
-  }finally{store.close()}
- }finally{await rm(dir,{recursive:true,force:true})}
-},30_000)
+  `,
+        db,
+      ],
+      { timeout: 20_000 }
+    )
+    const store = new AppStore(db)
+    try {
+      const snapshot = store.contextSnapshot('restart')!
+      expect(store.history('restart').at(-1)?.content).toBe('旧结果'.repeat(5000))
+      expect(JSON.stringify(snapshot.messages)).toContain('禁止写入宿主文件')
+      const run = store.start('restart', '继续任务')
+      expect(
+        restoreContext(store, 'restart', run.messages).slice(0, snapshot.messages.length)
+      ).toEqual(snapshot.messages)
+      expect(store.usage('restart').compactions).toHaveLength(1)
+    } finally {
+      store.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30_000)

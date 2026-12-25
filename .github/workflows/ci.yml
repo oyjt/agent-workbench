@@ -38,16 +38,22 @@ jobs:
       - name: Runtime and SQLite version
         run: node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
       - run: pnpm install --frozen-lockfile
+      - name: Bubblewrap capability (Linux)
+        if: matrix.node == '24.x'
+        run: command -v bwrap || sudo apt-get install -y bubblewrap || echo "Bubblewrap unavailable; fail-closed test remains enabled"
       - run: pnpm check
       - name: Install Chromium
+        if: matrix.node == '24.x' || matrix.node == '22.18.0'
         run: |
-          if ! pnpm exec playwright install --with-deps chromium; then
+          if ! timeout 180s pnpm exec playwright install --with-deps chromium; then
             chrome="$(command -v google-chrome || command -v chromium)"
             "$chrome" --version
             echo "CHROMIUM_PATH=$chrome" >> "$GITHUB_ENV"
           fi
       - run: pnpm exec playwright test
+        if: matrix.node == '24.x' || matrix.node == '22.18.0'
       - run: pnpm benchmark
+        if: matrix.node == '24.x'
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

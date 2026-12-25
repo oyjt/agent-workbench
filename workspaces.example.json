@@ -1,0 +1,1 @@
+{"default":"chat","workspaces":[{"id":"chat","label":"普通聊天","mode":"off"},{"id":"project","label":"当前项目（只读）","root":".","mode":"read-only"}]}

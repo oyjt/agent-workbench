@@ -1,6 +1,6 @@
 # Harness Cache Benchmark（本地可重复实验）
 
-运行方式：`pnpm benchmark`（Node 24、AI SDK 7.1.20，完全本地 MockLanguageModelV4，无网络、无计费）。基线代码版本：`4c15c5c5cf1ff80971a139d20ad8068acbfc3ffc`。详见 [实验源码](../benchmarks/cache-benchmark.ts) 与 [逐场景结果](../benchmarks/results.json)。
+运行方式：`pnpm benchmark`（Node 24、AI SDK 7.1.20，完全本地 MockLanguageModelV4，无网络、无计费）。基线代码版本：`4c15c5c5cf1ff80971a139d20ad8068acbfc3ffc`。详见 [实验源码](../../benchmarks/cache-benchmark.ts) 与 [逐场景结果](../../benchmarks/results.json)。
 
 ## 方法
 
@@ -31,7 +31,7 @@
 
 ## 浏览器与回归
 
-Playwright 使用 158 系列 Chromium、本地模型 HTTP 服务、临时 SQLite 和实际 Hono。三条真实 E2E 覆盖：工具审批过程中热切换 Dracula、审批后实际任务结果和两次模型用量（Mock 返回 60% cache read）、刷新恢复；自定义主题 JSON 导入导出、拒绝非法 CSS、刷新后颜色持久化；移动端持久任务入口无横向溢出。截图见 [主题开发指南](theme-development.md#真实浏览器截图)。UI 的 60% 来自测试服务明确报告的 token，并非真实商业模型。
+Playwright 使用 158 系列 Chromium、本地模型 HTTP 服务、临时 SQLite 和实际 Hono。三条真实 E2E 覆盖：工具审批过程中热切换 Dracula、审批后实际任务结果和两次模型用量（Mock 返回 60% cache read）、刷新恢复；自定义主题 JSON 导入导出、拒绝非法 CSS、刷新后颜色持久化；移动端持久任务入口无横向溢出。截图见 [设计规范](../../DESIGN.md)。UI 的 60% 来自测试服务明确报告的 token，并非真实商业模型。
 
 
 ## 生产改造回归（Phase 3）

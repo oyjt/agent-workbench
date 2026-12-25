@@ -1,0 +1,24 @@
+# 文档索引
+
+## 产品与使用
+- [配置：模型、工作区、权限及环境变量](guides/configuration.md)
+- [CLI 与 Web 使用指南](guides/usage.md)
+- [UI 设计规范](../DESIGN.md)
+
+## 架构与安全
+- [架构与运行生命周期](architecture.md)
+- [安全边界与隔离要求](security.md)
+- [Node.js / SQLite 兼容性](runtime/node-compatibility.md)
+
+## 开发
+- [开发与测试](development/README.md)
+- [扩展接口](development/extensions.md)
+
+## 性能与研究
+- [缓存策略](performance/cache-optimization.md)
+- [确定性缓存实验](performance/cache-benchmark.md)
+- [参考项目与设计选择](research/reference-designs.md)
+- [早期 SDK 审计证据（历史调研，非当前架构规范）](research/sdk-capability-audit.md)
+- [早期 Harness 调研（历史研究）](research/harness-research.md)
+
+当前实现以 [README](../README.md)、[架构](architecture.md) 与实际源码为准。

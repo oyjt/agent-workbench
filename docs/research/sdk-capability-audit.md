@@ -1,6 +1,8 @@
+> 历史能力审计：记录当时实测结果，不是当前项目规范；当前实现以 ../architecture.md 为准。
+
 # SDK 能力审计（Phase 0）
 
-> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [最新架构](production-architecture.md) 为准。
+> 此文包含 v0.5.0 历史决策与审计结果；生产级 Monorepo 及统一 Runtime 以 [当前架构](../architecture.md) 为准。
 
 审计日期：2026-12-24。以 npm registry 的实际 latest 稳定发布、安装的版本化源码/文档以及本地可重复运行的 PoC 为依据。真实服务使用本地 HTTP / stdio mock，不用真实模型密钥；结论仅覆盖测试的场景，不声称真实模型效果或全面安全认证。
 

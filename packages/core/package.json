@@ -2,7 +2,7 @@
   "name": "@agent-workbench/core",
   "private": true,
   "type": "module",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -14,6 +14,8 @@
     "@ai-sdk/openai": "4.0.144",
     "@ai-sdk/openai-compatible": "3.0.112",
     "ai": "7.1.20",
+    "file-type": "22.4.0",
+    "minimatch": "11.0.23",
     "zod": "4.6.7"
   },
   "exports": {
@@ -41,6 +43,8 @@
     "./tools/effect-guard": "./src/tools/effect-guard.ts",
     "./tools/safe-files": "./src/tools/safe-files.ts",
     "./workspace/index": "./src/workspace/index.ts",
-    "./workspace/process": "./src/workspace/process.ts"
+    "./workspace/process": "./src/workspace/process.ts",
+    "./config/workspaces": "./src/config/workspaces.ts",
+    "./agent/attachments": "./src/agent/attachments.ts"
   }
 }
