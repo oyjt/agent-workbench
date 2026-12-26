@@ -22,9 +22,9 @@
  --color-popover:var(--card);--color-popover-foreground:var(--foreground);
 }
 :root {
- --background:#ffffff;--foreground:#25282d;--card:#ffffff;--primary:#1669b8;--primary-foreground:#ffffff;
- --accent:#edf3fa;--border:#e2e5ea;--muted:#f4f5f7;--muted-foreground:#636b78;--success:#16845b;--warning:#b67512;--error:#be3a48;
- --sidebar:#f7f8fa;--message:#f0f4f9;--tool:#f5f6f8;--code:#f4f5f7;--code-foreground:#242e3f;
+ --background:#ffffff;--foreground:#171717;--card:#ffffff;--primary:#333333;--primary-foreground:#ffffff;
+ --accent:#efefef;--border:#e5e5e5;--muted:#f5f5f5;--muted-foreground:#737373;--success:#16845b;--warning:#b67512;--error:#be3a48;
+ --sidebar:#fafafa;--message:#f5f5f5;--tool:#f5f6f8;--code:#f4f5f7;--code-foreground:#242e3f;
  --diff-add:#e4f5dc;--diff-remove:#fbe4e6;--syntax-keyword:#7139ad;--syntax-string:#14714f;--syntax-comment:#687386;
 }
 @layer base {
@@ -41,7 +41,7 @@
 :root {
   --aw-sidebar-width: 264px;
   --aw-content-width: 800px;
-  --aw-header-height: 56px;
+  --aw-header-height: 64px;
   --aw-message-font: 15px;
   --aw-message-leading: 1.75;
 }
@@ -69,7 +69,8 @@
   .aw-message-list > .aw-trace + .aw-trace { margin-block-start: .3rem; }
   .aw-message-list > .aw-trace + .aw-message { margin-block-start: 1rem; }
   .aw-composer {
-    @apply rounded-2xl border bg-card p-2.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
+    min-height: 118px; border-radius: 18px;
+    @apply border bg-background p-3 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
   }
   .aw-field {
     @apply w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none transition-colors focus:border-ring;

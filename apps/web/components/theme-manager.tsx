@@ -22,7 +22,7 @@ import {
 
 type DisplayMode = ThemeMode | 'system'
 type Appearance = { style: string; mode: DisplayMode }
-const defaultAppearance: Appearance = { style: 'workbench', mode: 'system' }
+const defaultAppearance: Appearance = { style: 'neutral', mode: 'system' }
 const labels: Record<keyof Theme['tokens'], string> = {
   background: '背景',
   foreground: '正文',

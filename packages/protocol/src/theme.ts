@@ -111,6 +111,11 @@ function family(id: string, name: string, day: Palette = {}, night: Palette = {}
   }
 }
 export const themeFamilies: ThemeFamily[] = [
+  family('neutral', 'Neutral · 默认', {
+    foreground:'#171717',sidebar:'#fafafa',primary:'#333333',accent:'#efefef',muted:'#f5f5f5',border:'#e5e5e5',mutedForeground:'#737373',message:'#f5f5f5',tool:'#f5f5f5',code:'#f5f5f5'
+  }, {
+    background:'#0a0a0a',foreground:'#fafafa',card:'#171717',sidebar:'#171717',primary:'#dedede',primaryForeground:'#171717',muted:'#202020',accent:'#292929',border:'#303030',mutedForeground:'#a3a3a3',message:'#202020',tool:'#202020',code:'#171717'
+  }),
   family(
     'workbench',
     'Workbench',
