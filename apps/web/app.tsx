@@ -1045,20 +1045,28 @@ function App() {
             <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
           ) : (
             <UsagePanel
+              key={current.id}
               usage={usage}
               section={panel === 'context' ? 'context' : 'usage'}
               disabled={disabled}
               onCompact={async () => {
-                if (!currentRef.current) return
+                const id = currentRef.current?.id
+                if (!id || busyRef.current) return false
                 try {
                   const result = await api<Session & { change: unknown }>(
-                    paged(path(currentRef.current.id) + '/compact'),
+                    paged(path(id) + '/compact'),
                     {}
                   )
-                  update(result)
-                  setNotice(result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史')
+                  if (currentRef.current?.id === id) {
+                    update(result)
+                    setNotice(
+                      result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史'
+                    )
+                  }
+                  return !!result.change
                 } catch (e) {
-                  fail(e)
+                  if (currentRef.current?.id === id) fail(e)
+                  return false
                 }
               }}
             />

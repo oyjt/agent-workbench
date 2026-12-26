@@ -3,7 +3,12 @@ import { describe, it, expect } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, type ModelMessage, type LanguageModelUsage } from 'ai'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import { stableInstructions, contextDelta, orderedTools } from '@agent-workbench/core/agent/prompt'
+import {
+  stableInstructions,
+  contextDelta,
+  orderedTools,
+  stableHash,
+} from '@agent-workbench/core/agent/prompt'
 import { createBasicAgent } from '@agent-workbench/core/agent/index'
 import { normalizeUsage, summarizeUsage } from '@agent-workbench/core/agent/metrics'
 import { compactSession, restoreContext } from '@agent-workbench/core/agent/context-snapshot'
@@ -30,6 +35,63 @@ const streamModel = () =>
   })
 const env: Environment = { tools: builtinTools, policy: {}, close: async () => {} }
 describe('缓存感知核心', () => {
+  it('默认不自动压缩，纯文本决策不能通过截断降低预算', async () => {
+    const store = new AppStore()
+    try {
+      store.ensureSession('safe', 'scope')
+      const first = store.start('safe', '原始约束')
+      const raw: ModelMessage[] = [
+        ...first.messages,
+        { role: 'assistant', content: '关键决定'.repeat(2000) },
+      ]
+      store.complete(first, raw)
+      expect(compactSession(store, 'safe', 1024, 'manual')).toBeNull()
+      expect(store.contextSnapshot('safe')).toBeNull()
+      const next = store.start('safe', '继续')
+      const model = streamModel()
+      expect((await streamChat(store, next, model, env, 1024, () => {}, undefined)).status).toBe(
+        'paused'
+      )
+      expect(model.doStreamCalls).toHaveLength(0)
+      expect(store.history('safe')).toEqual(raw)
+      expect(store.usage('safe').compactions).toHaveLength(0)
+    } finally {
+      store.close()
+    }
+  })
+  it('压缩归档和快照在同一事务，失败不会留下孤立归档或统计', () => {
+    const store = new AppStore()
+    try {
+      store.ensureSession('atomic', 'scope')
+      const run = store.start('atomic', '用户约束')
+      store.complete(run, [...run.messages, { role: 'assistant', content: '关键决策' }])
+      const raw = store.history('atomic')
+      const archive = 'rollback archive'
+      const runs = store.listRuns('atomic')
+      expect(() =>
+        store.saveContextSnapshot(
+          'atomic',
+          raw,
+          raw,
+          {
+            beforeChars: 20,
+            afterChars: 10,
+            estimatedBeforeTokens: 10,
+            estimatedAfterTokens: 5,
+            trigger: 'manual',
+          },
+          [archive, 'x'.repeat(1_000_001)]
+        )
+      ).toThrow('上限')
+      expect(() => store.readContextArchive('atomic', stableHash(archive))).toThrow('当前会话')
+      expect(store.contextSnapshot('atomic')).toBeNull()
+      expect(store.usage('atomic').compactions).toHaveLength(0)
+      expect(store.listRuns('atomic')).toEqual(runs)
+      expect(store.history('atomic')).toEqual(raw)
+    } finally {
+      store.close()
+    }
+  })
   it('静态 prompt、工具排序和动态上下文增量确定', () => {
     expect(
       stableInstructions([
@@ -131,7 +193,29 @@ describe('缓存感知核心', () => {
       const first = store.start('s', '用户约束：不要修改文件')
       const raw: ModelMessage[] = [
         ...first.messages,
-        { role: 'assistant', content: '较长工作输出'.repeat(4000) },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'archive',
+              toolName: 'read_file',
+              input: { path: 'README.md' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'archive',
+              toolName: 'read_file',
+              output: { type: 'text', value: '较长工作输出'.repeat(4000) },
+            },
+          ],
+        },
+        { role: 'assistant', content: '关键决策：先验证，再实施。' },
       ]
       store.complete(first, raw)
       const result = compactSession(store, 's', 4000, 'manual')
@@ -139,6 +223,10 @@ describe('缓存感知核心', () => {
       expect(store.history('s')).toEqual(raw)
       const snapshot = store.contextSnapshot('s')!
       expect(JSON.stringify(snapshot.messages)).toContain('不要修改文件')
+      expect(JSON.stringify(snapshot.messages)).toContain('关键决策：先验证，再实施。')
+      expect(restoreContext(store, 's', raw, false)).toEqual(raw)
+      expect(() => compactSession(store, 's', 4000, 'manual', false)).toThrow('权限')
+      expect(compactSession(store, 's', 4000, 'manual')).toBeNull()
       const next = store.start('s', '继续执行')
       expect(restoreContext(store, 's', next.messages).slice(0, snapshot.messages.length)).toEqual(
         snapshot.messages
@@ -249,7 +337,10 @@ it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约�
    const store=new AppStore(process.argv[1]);
    store.ensureSession('restart','scope');
    const run=store.start('restart','用户约束：禁止写入宿主文件');
-   store.complete(run,[...run.messages,{role:'assistant',content:'旧结果'.repeat(5000)}]);
+   store.complete(run,[...run.messages,
+   {role:'assistant',content:[{type:'tool-call',toolCallId:'archive',toolName:'read_file',input:{path:'README.md'}}]},
+   {role:'tool',content:[{type:'tool-result',toolCallId:'archive',toolName:'read_file',output:{type:'text',value:'旧结果'.repeat(5000)}}]},
+   {role:'assistant',content:'关键决策不变'}]);
    compactSession(store,'restart',4000,'manual');
    store.close();
   `,
@@ -260,7 +351,7 @@ it('独立 Node 进程写入压缩快照后退出，重启仍保留历史与约�
     const store = new AppStore(db)
     try {
       const snapshot = store.contextSnapshot('restart')!
-      expect(store.history('restart').at(-1)?.content).toBe('旧结果'.repeat(5000))
+      expect(JSON.stringify(store.history('restart'))).toContain('旧结果'.repeat(5000))
       expect(JSON.stringify(snapshot.messages)).toContain('禁止写入宿主文件')
       const run = store.start('restart', '继续任务')
       expect(

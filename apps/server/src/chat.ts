@@ -833,8 +833,18 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     z.object({})
       .strict()
       .parse(await c.req.json())
+    if (starting.has(id) || running.has(id)) return c.json({ error: '当前会话正在执行' }, 409)
+    if (configuring || closing) return c.json({ error: '服务正在关闭或更新配置' }, 503)
+    const profile = profileFor(id)
+    if (!profile) return c.json({ error: '会话配置已变化，仅允许读取' }, 409)
     return c.json({
-      change: compactSession(store, id, profileFor(id)!.budget, 'manual'),
+      change: compactSession(
+        store,
+        id,
+        profile.budget,
+        'manual',
+        profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow')
+      ),
       ...detail(id, false, c.req.query('view') === 'page'),
     })
   })

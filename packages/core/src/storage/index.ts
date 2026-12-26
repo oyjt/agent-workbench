@@ -1358,20 +1358,46 @@ export class AppStore {
       .prepare('INSERT INTO context_changes(session,created,detail) VALUES(?,?,?)')
       .run(session, Date.now(), JSON.stringify(change))
   }
+  /** 只读检查，禁止压缩触发后台任务恢复或修改执行账本。 */
+  assertContextCompactable(session: string) {
+    if (this.session(session).archived) throw Error('归档会话不能压缩')
+    if (
+      this.activeRow(session) ||
+      this.db
+        .prepare(
+          "SELECT 1 FROM background_jobs WHERE session=? AND status IN ('running','interrupted') LIMIT 1"
+        )
+        .get(session) ||
+      this.db
+        .prepare(
+          "SELECT 1 FROM effects e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND e.status IN ('unknown','executing') LIMIT 1"
+        )
+        .get(session)
+    )
+      throw Error('请先核实并完成/放弃当前任务及不确定操作')
+  }
   saveContextSnapshot(
     session: string,
     raw: ModelMessage[],
     messages: ModelMessage[],
-    change: ContextChange
+    change: ContextChange,
+    archives: unknown[] = []
   ) {
     this.transaction(() => {
+      this.assertContextCompactable(session)
       if (stableHash(this.history(session)) !== stableHash(raw))
         throw Error('会话历史已经更新，压缩未提交')
+      for (const archive of archives) this.archiveContext(session, archive)
       this.db
         .prepare(
           'INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages'
         )
-        .run(session, raw.length, stableHash(raw), JSON.stringify(messageSchema.parse(messages)))
+        .run(
+          session,
+          raw.length,
+          'safe-v1:' + stableHash(raw),
+          JSON.stringify(messageSchema.parse(messages))
+        )
       this.recordContextChange(session, change)
     })
   }

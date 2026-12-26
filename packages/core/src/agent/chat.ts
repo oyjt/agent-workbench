@@ -10,8 +10,8 @@ import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '..
 import type { openEnvironment } from './environment.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
-import { ContextLimitError, compactContext, contextChars } from './context.ts'
-import { prepareContext, contextChange, estimateRequestContext } from './context-snapshot.ts'
+import { ContextLimitError, contextChars } from './context.ts'
+import { prepareContext, canReadContext, estimateRequestContext } from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
 import { configuredPreset, filterPresetTools } from '../presets/index.ts'
@@ -104,13 +104,6 @@ export async function streamChat(
       attempt: run.attempts,
     })
     const config = metricConfig(env.harness?.env)
-    let lastInput = store.usage(run.session).session.last?.inputTokens ?? null
-    const trigger =
-      env.harness?.preset.contextStrategy === 'conservative'
-        ? Math.min(0.7, config.trigger)
-        : config.trigger
-    const overWindow = () =>
-      lastInput !== null && config.window !== null && lastInput >= config.window * trigger
     const turn = store.turnOptions(run.id)
     const plain = turn.chatMode === 'chat'
     const continuing = store.isContinuation(run.id)
@@ -202,11 +195,17 @@ export async function streamChat(
     )
     const tools = discovery.tools
     const initial = cacheHistory(
-      prepareContext(store, run, budget, overWindow()),
+      prepareContext(
+        store,
+        run,
+        !plain &&
+          !continuing &&
+          !options.child &&
+          canReadContext(env.policy, env.harness?.env, allowedTools)
+      ),
       model,
       env.harness?.env
     )
-    let lastCompactAt = -3
     const agent = createAgent(model, tools, {
       policy: env.policy,
       sections: [
@@ -260,21 +259,8 @@ export async function streamChat(
                 },
               }
             : {}
-        const over = contextChars(messages) > budget
-        const pressure = overWindow() && lastCompactAt < stepNumber - 2
-        if (!over && !pressure) return nativeOptions
-        if (pressure) lastCompactAt = stepNumber
-        const compacted = compactContext(
-          messages,
-          budget,
-          (value) => store.archiveContext(run.session, value),
-          pressure
-        )
-        if (compacted !== messages) {
-          lastCompactAt = stepNumber
-          store.recordContextChange(run.session, contextChange(messages, compacted, 'step'))
-          return { ...nativeOptions, messages: compacted }
-        }
+        // 默认不自动压缩；超出预算安全暂停，原始检查点不变。
+        if (contextChars(messages) > budget) throw new ContextLimitError()
         return nativeOptions
       },
       onStepEnd: (event) => {
@@ -308,7 +294,6 @@ export async function streamChat(
       onLanguageModelCallEnd: async (event) => {
         const usage = normalizeUsage(event.usage, event.performance, config.window, config.prices)
         store.finishModelCall(run, event.callId, usage)
-        lastInput = usage.inputTokens
         consumed += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
         store.modelIntent(
           run,

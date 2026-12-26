@@ -13,12 +13,12 @@ Anthropic 使用稳定系统 checkpoint 以及已完成历史的 cacheControl。
 - AGENT_DEFER_THRESHOLD：默认 8，AGENT_DEFER_TOOLS=off 可对比关闭延迟发现。
 - AGENT_CONTEXT_CHARS：默认 64000，近似 JSON 字符硬限额。
 - AGENT_CONTEXT_WINDOW：显式真实窗口；未设置就不计算占用率。
-- AGENT_CONTEXT_TRIGGER：默认 0.8，自动压缩触发比例。
+- 自动上下文压缩已默认关闭（v1.0）；历史 AGENT_CONTEXT_TRIGGER 不触发自动压缩。
 - AGENT_TOKEN_PRICES：用户自主核实的美元/百万 token 输入、输出、cacheRead、cacheWrite；不会自动查询价格。
 
 ## 压缩与恢复
 
-CLI /compact 或 Web 压缩操作在安全边界生成快照，保留当前轮及工具审批链；旧用户约束保持原文，旧输出归档，用 read_context 查阅。归档绑定会话，不覆盖完整历史。仅按字符与 UTF-8 字节估算 token，不消耗付费摘要模型；若无法满足预算，停止并提示缩短任务。恢复验证前缀哈希，工具执行记录和审批依旧由原有 effect guard 控制。历史压缩可能使部分原始缓存失效，属于上下文容量与缓存收益间的取舍。
+CLI /compact 或 Web 压缩操作在安全边界生成快照，保留当前轮及工具审批链；用户与助手文本保持原文，仅已完成大工具输出归档，用 read_context 查阅。归档绑定会话，不覆盖完整历史。仅按字符与 UTF-8 字节估算 token，不消耗付费摘要模型；若无法满足预算，停止并提示缩短任务。恢复验证前缀哈希，工具执行记录和审批依旧由原有 effect guard 控制。历史压缩可能使部分原始缓存失效，属于上下文容量与缓存收益间的取舍。
 
 ## 指标解释
 
