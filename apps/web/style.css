@@ -65,7 +65,7 @@
     @apply min-w-0 break-words;
   }
   .aw-message-list > * + * { margin-block-start: 1rem; }
-  .aw-message-list > .aw-trace { margin-inline-start: 2.625rem; }
+  .aw-message-list > .aw-trace { margin-inline-start: 0; }
   .aw-message-list > .aw-trace + .aw-trace { margin-block-start: .3rem; }
   .aw-message-list > .aw-trace + .aw-message { margin-block-start: 1rem; }
   .aw-composer {
@@ -95,4 +95,4 @@
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
 
-@media (max-width: 480px) { .aw-message-list > .aw-trace { margin-inline-start: 0.75rem; } }
+@media (max-width: 480px) { .aw-message-list > .aw-trace { margin-inline-start: 0; } }

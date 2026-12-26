@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Download, FileText, Pencil, RefreshCw } from 'lucide-react'
+import { Download, Files, FileText, Pencil, RefreshCw } from 'lucide-react'
 import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
 import { artifactMaxBytes, artifactContentSchema } from '@agent-workbench/protocol/artifacts'
 import { api, path } from '../../lib/api.ts'
@@ -94,7 +94,7 @@ export function ArtifactDialog({ session, editable }: { session: string; editabl
           void load()
         }}
       >
-        <FileText size={16} />
+        <Files size={16} />
       </Button>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
         <DialogTitle>会话产物</DialogTitle>

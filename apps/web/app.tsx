@@ -5,8 +5,8 @@ import {
   PanelLeft,
   ArrowDown,
   ArrowUp,
-  Activity,
-  ListChecks,
+  ListTree,
+  ListTodo,
   Square,
   Play,
   X,
@@ -76,8 +76,9 @@ function App() {
     [desktopCollapsed, setDesktopCollapsed] = useState(
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
     ),
-    [usagePanel, setUsagePanel] = useState(false),
-    [runPanel, setRunPanel] = useState(false),
+    [panel, setPanel] = useState<'run' | 'usage' | 'context' | 'plan' | null>(null),
+    [panelWidth, setPanelWidth] = useState(380),
+    [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
     [controlBusy, setControlBusy] = useState(false),
@@ -300,7 +301,7 @@ function App() {
             }
           })
           .catch(() => {})
-        if (usagePanel)
+        if (panel === 'usage' || panel === 'context')
           void api<Usage>(path(id) + '/usage')
             .then((v) => {
               if (currentRef.current?.id === id) setUsage(v)
@@ -319,7 +320,7 @@ function App() {
           .catch(() => {})
     }, 1800)
     return () => clearInterval(timer)
-  }, [current?.id, reload, usagePanel])
+  }, [current?.id, reload, panel])
   async function drive(
     mode: 'send' | 'resume',
     text = '',
@@ -585,6 +586,27 @@ function App() {
       setDropActive(false)
     }
   }
+  useEffect(() => {
+    setPanel(null)
+    setHasArtifacts(false)
+  }, [current?.id])
+  useEffect(() => {
+    if (!current?.id) return
+    const abort = new AbortController()
+    void api<unknown[]>(path(current.id) + '/artifacts', undefined, abort.signal)
+      .then((items) => {
+        if (!abort.signal.aborted) setHasArtifacts(items.length > 0)
+      })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [current?.id, current?.history.length, busy])
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) setPanel(null)
+    }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [])
   const empty = !current?.history.length && !busy && !userText
   const lastAnswerIndex = current?.history.findLastIndex(
     (entry) => entry.role === 'assistant' || entry.role === 'user'
@@ -753,22 +775,19 @@ function App() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
-            {!empty && (
+            {!!current?.plan?.length && (
               <Button
-                aria-label="运行详情"
-                title="运行详情"
+                aria-label="任务计划"
+                title="任务计划"
                 size="icon-sm"
                 className="aw-action"
-                variant={runPanel ? 'secondary' : 'ghost'}
-                onClick={() => {
-                  setUsagePanel(false)
-                  setRunPanel((v) => !v)
-                }}
+                variant={panel === 'plan' ? 'secondary' : 'ghost'}
+                onClick={() => setPanel((v) => (v === 'plan' ? null : 'plan'))}
               >
-                <ListChecks size={16} />
+                <ListTodo size={16} />
               </Button>
             )}
-            {current && !empty && (
+            {current && !empty && hasArtifacts && (
               <ArtifactDialog
                 key={current.id}
                 session={current.id}
@@ -779,17 +798,14 @@ function App() {
             )}
             {!empty && (
               <Button
-                aria-label="Token 用量"
-                title="Token 用量"
+                aria-label="运行详情"
+                title="运行详情"
                 size="icon-sm"
                 className="aw-action"
-                variant={usagePanel ? 'secondary' : 'ghost'}
-                onClick={() => {
-                  setRunPanel(false)
-                  setUsagePanel((v) => !v)
-                }}
+                variant={panel && panel !== 'plan' ? 'secondary' : 'ghost'}
+                onClick={() => setPanel((v) => (v && v !== 'plan' ? null : 'run'))}
               >
-                <Activity size={16} />
+                <ListTree size={16} />
               </Button>
             )}
             {!empty && current && (
@@ -1111,7 +1127,12 @@ function App() {
                             onChange={(e) => {
                               workspaceChoice.current = e.target.value
                               setChosenWorkspace(e.target.value)
-                              void newChat().catch(fail)
+                              void newChat()
+                                .then(() => {
+                                  setPrompt(prompt)
+                                  setAttachments(attachments)
+                                })
+                                .catch(fail)
                             }}
                           >
                             {listing.workspaces.map((w) => (
@@ -1243,7 +1264,7 @@ function App() {
                       id="send"
                       size="icon"
                       type={primaryAction === 'send' ? 'submit' : 'button'}
-                      className="rounded-full"
+                      className="size-[34px] rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                       variant={primaryAction === 'abandon' ? 'outline' : 'default'}
                       aria-label={primaryLabel}
                       title={primaryLabel}
@@ -1287,58 +1308,103 @@ function App() {
               </div>
             </div>
           </section>
-          {usagePanel && (
-            <aside
-              aria-label="用量面板"
-              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,340px)] aw-panel shadow-md lg:static lg:w-80 lg:shrink-0 lg:shadow-none"
-            >
-              <div className="absolute right-2 top-2">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="关闭用量"
-                  onClick={() => setUsagePanel(false)}
-                >
-                  ×
-                </Button>
-              </div>
-              <UsagePanel
-                usage={usage}
-                disabled={disabled}
-                onCompact={async () => {
-                  if (!currentRef.current) return
-                  try {
-                    const result = await api<Session & { change: unknown }>(
-                      path(currentRef.current.id) + '/compact',
-                      {}
-                    )
-                    update(result)
-                    setNotice(
-                      result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史'
-                    )
-                  } catch (e) {
-                    fail(e)
-                  }
-                }}
-              />
-            </aside>
-          )}
-          {runPanel && current && (
+          {panel && current && (
             <aside
               aria-label="运行面板"
-              className="absolute inset-y-0 right-0 z-20 w-[min(100vw,360px)] aw-panel shadow-md lg:static lg:w-88 lg:shrink-0 lg:shadow-none"
+              className="aw-panel absolute inset-y-0 right-0 z-20 flex w-full min-w-0 flex-col shadow-md lg:static lg:w-[var(--panel-width)] lg:shrink-0 lg:shadow-none"
+              style={{ '--panel-width': panelWidth + 'px' } as React.CSSProperties}
             >
-              <div className="absolute right-2 top-2">
+              <div
+                role="separator"
+                aria-label="调整详情宽度"
+                aria-orientation="vertical"
+                aria-valuemin={320}
+                aria-valuemax={520}
+                aria-valuenow={panelWidth}
+                tabIndex={0}
+                className="absolute inset-y-0 -left-1 hidden w-2 cursor-col-resize lg:block"
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    setPanelWidth((v) =>
+                      Math.max(320, Math.min(520, v + (e.key === 'ArrowLeft' ? 20 : -20)))
+                    )
+                  }
+                }}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                }}
+                onPointerMove={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId))
+                    setPanelWidth(Math.max(320, Math.min(520, window.innerWidth - e.clientX)))
+                }}
+              />
+              <div className="flex h-[52px] shrink-0 items-center justify-between border-b px-4 text-sm font-semibold">
+                <span>{panel === 'plan' ? '任务计划' : '运行详情'}</span>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   aria-label="关闭运行详情"
-                  onClick={() => setRunPanel(false)}
+                  onClick={() => setPanel(null)}
                 >
-                  ×
+                  <X size={16} />
                 </Button>
               </div>
-              <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
+              {panel !== 'plan' && (
+                <div className="flex gap-1 border-b p-2">
+                  {(
+                    [
+                      ['run', '执行记录'],
+                      ['usage', 'Token 用量'],
+                      ['context', '上下文'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <Button
+                      key={id}
+                      size="sm"
+                      variant={panel === id ? 'secondary' : 'ghost'}
+                      onClick={() => setPanel(id)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <div className="min-h-0 flex-1 overflow-auto">
+                {panel === 'plan' ? (
+                  <div className="space-y-3 p-4">
+                    {current.plan?.map((i) => (
+                      <div key={i.id} className="flex gap-2 text-sm">
+                        <span className="text-muted-foreground">{statusName(i.status)}</span>
+                        <span>{i.title}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : panel === 'run' ? (
+                  <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
+                ) : (
+                  <UsagePanel
+                    usage={usage}
+                    section={panel === 'context' ? 'context' : 'usage'}
+                    disabled={disabled}
+                    onCompact={async () => {
+                      if (!currentRef.current) return
+                      try {
+                        const result = await api<Session & { change: unknown }>(
+                          path(currentRef.current.id) + '/compact',
+                          {}
+                        )
+                        update(result)
+                        setNotice(
+                          result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史'
+                        )
+                      } catch (e) {
+                        fail(e)
+                      }
+                    }}
+                  />
+                )}
+              </div>
             </aside>
           )}
         </div>
