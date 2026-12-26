@@ -55,6 +55,8 @@ import type {
 } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { FileChanges } from './components/chat/file-changes.tsx'
+import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
+import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
 import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
@@ -136,6 +138,10 @@ function App() {
     [historyLoading, setHistoryLoading] = useState(false),
     [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
     [attachmentError, setAttachmentError] = useState('')
+  const [caret, setCaret] = useState(0)
+  const [composing, setComposing] = useState(false)
+  const [settingsRequest, setSettingsRequest] = useState<number>()
+  const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
   const [filesTab, setFilesTab] = useState<'artifacts' | 'workspace'>('artifacts')
   const [queued, setQueued] = useState<QueuedMessage[]>([])
   const queueRef = useRef<QueuedMessage[]>([])
@@ -897,11 +903,11 @@ function App() {
     !current.readOnly &&
     !current.archived
   function addWorkspaceReference(file: WorkspaceFilePreview) {
-    if (inputDisabled || attachmentBusy || !workspaceAvailable) return
+    if (inputDisabled || attachmentBusy || !workspaceAvailable) return false
     const files = draftRef.current.files
     if (files.some((item) => item.reference?.path === file.path)) {
       setNotice('文件已引用，请先移除旧引用再选择新版本')
-      return
+      return false
     }
     if (
       files.length >= maxAttachments ||
@@ -915,7 +921,7 @@ function App() {
         maxTotalTextAttachmentBytes
     ) {
       setNotice('附件及文件引用合计最多 3 项，单个引用不超过 32 KiB，文本总量 40 KiB')
-      return
+      return false
     }
     const reference = { path: file.path, sha256: file.sha256 }
     const next: DraftAttachment[] = [
@@ -934,7 +940,69 @@ function App() {
     setAttachments(next)
     if (mobileDetails) setPanel(null)
     requestAnimationFrame(() => promptRef.current?.focus())
+    return true
   }
+  function commandEnabled(id: ShortcutCommand) {
+    if (id === 'files') return workspaceAvailable
+    if (id === 'new') return !busy && !creating && !attachmentBusy
+    if (id === 'compact') return !disabled && !!current
+    if (id === 'settings') return !busy && !approvalBusy
+    return true
+  }
+  function runShortcut(id: ShortcutCommand) {
+    if (!commandEnabled(id)) return
+    switch (id) {
+      case 'new':
+        void newChat().catch(fail)
+        break
+      case 'files':
+        openWorkspace()
+        break
+      case 'settings':
+        setSettingsRequest(Date.now())
+        break
+      case 'compact': {
+        if (!current || (panel === 'files' && !confirmArtifact())) return
+        artifactDirty.current = false
+        setPanel('context')
+        setCompactRequest({ session: current.id, seq: Date.now() })
+        break
+      }
+      case 'tasks':
+      case 'memory':
+      case 'tools':
+        setExtension({ kind: id, seq: Date.now() })
+        break
+    }
+  }
+  const shortcuts = useComposerShortcuts({
+    session: current?.id,
+    text: prompt,
+    caret,
+    composing,
+    disabled: inputDisabled || attachmentBusy,
+    workspaceAvailable,
+    enabledCommand: commandEnabled,
+    onReference: addWorkspaceReference,
+    onCommand: runShortcut,
+    onText: (text, nextCaret) => {
+      draftRef.current = { ...draftRef.current, text }
+      setPrompt(text)
+      setCaret(nextCaret)
+      const session = current?.id
+      requestAnimationFrame(() => {
+        if (currentRef.current?.id === session) {
+          promptRef.current?.focus()
+          promptRef.current?.setSelectionRange(nextCaret, nextCaret)
+        }
+      })
+    },
+  })
+  useEffect(() => {
+    setCaret(prompt.length)
+    setComposing(false)
+    setCompactRequest(undefined)
+  }, [current?.id])
   function openWorkspace() {
     if (panel === 'files' && !confirmArtifact()) return
     artifactDirty.current = false
@@ -1342,6 +1410,10 @@ function App() {
               usage={usage}
               section={panel === 'context' ? 'context' : 'usage'}
               disabled={disabled}
+              compactRequest={
+                compactRequest?.session === current.id ? compactRequest.seq : undefined
+              }
+              onCompactRequestHandled={() => setCompactRequest(undefined)}
               onCompact={async () => {
                 const id = currentRef.current?.id
                 if (!id || busyRef.current) return false
@@ -1386,6 +1458,8 @@ function App() {
               <SettingsDialog
                 {...theme}
                 disabled={busy || approvalBusy}
+                request={settingsRequest}
+                onRequestHandled={() => setSettingsRequest(undefined)}
                 onImport={importSession}
                 onArchive={() => {
                   setSearchArchived(true)
@@ -1914,7 +1988,7 @@ function App() {
               <form
                 id="composer"
                 className={
-                  'aw-content aw-composer ' +
+                  'aw-content aw-composer relative ' +
                   (dropActive ? 'border-primary ring-2 ring-primary/20' : '')
                 }
                 onDragOver={(event) => {
@@ -1948,6 +2022,7 @@ function App() {
                   submit()
                 }}
               >
+                {shortcuts.popup}
                 {dropActive && (
                   <p className="my-1 text-center text-xs text-primary">释放文件添加附件</p>
                 )}
@@ -1970,12 +2045,39 @@ function App() {
                   placeholder={queueable ? '输入补充指令，加入待发送队列' : composerHint}
                   className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
+                  aria-autocomplete="list"
+                  aria-controls={shortcuts.visible ? 'composer-shortcut-options' : undefined}
+                  aria-activedescendant={shortcuts.activeId}
+                  onCompositionStart={() => {
+                    shortcuts.cancelSelection()
+                    setComposing(true)
+                  }}
+                  onCompositionEnd={(e) => {
+                    setComposing(false)
+                    setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                  }}
+                  onSelect={(e) => {
+                    const next = e.currentTarget.selectionStart ?? e.currentTarget.value.length
+                    if (next !== caret) {
+                      shortcuts.cancelSelection()
+                      setCaret(next)
+                    }
+                  }}
                   onChange={(e) => {
+                    shortcuts.cancelSelection()
                     draftRef.current = { ...draftRef.current, text: e.target.value }
                     setPrompt(e.target.value)
+                    setCaret(e.target.selectionStart ?? e.target.value.length)
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    if (shortcuts.handleKey(e)) return
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !composing &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
                       e.preventDefault()
                       submit()
                     }

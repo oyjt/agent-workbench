@@ -438,6 +438,22 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       return c.json({ error: '工作区目录不可访问或当前权限不允许读取' }, 403)
     }
   })
+  app.get('/api/sessions/:id/workspace/suggest', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const query = z
+        .string()
+        .max(100)
+        .parse(c.req.query('q') ?? '')
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.suggest(query)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '工作区文件搜索不可用或没有读取权限' }, 403)
+    }
+  })
   app.get('/api/sessions/:id/workspace/file', async (c) => {
     try {
       const id = idSchema.parse(c.req.param('id'))

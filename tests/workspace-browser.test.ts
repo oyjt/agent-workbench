@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import { tmpdir } from 'node:os'
 import { mountChat } from '../apps/server/src/chat.ts'
+import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import type { Session } from '@agent-workbench/protocol/api'
 import type { WorkspaceFilePreview } from '@agent-workbench/protocol/attachments'
@@ -137,6 +138,23 @@ it('真实工作区 API：冻结会话、权限与文件边界，浏览零模型
       size: Buffer.byteLength('export const value = "first-version"\n'),
     })
     expect(preview.sha256).toMatch(/^[a-f0-9]{64}$/)
+    // @ 建议仅字面匹配于冻结工作区、允许路径，未调用模型。
+    const suggestion = await request(root + '/workspace/suggest?q=src%2Findex')
+    expect(suggestion.ok).toBe(true)
+    expect(await suggestion.json()).toMatchObject({ paths: ['src/index.ts'] })
+    const all = (await (await request(root + '/workspace/suggest?q=')).json()) as {
+      paths: string[]
+    }
+    expect(all.paths).not.toContain('asked.txt')
+    expect(all.paths).not.toContain('denied.txt')
+    expect(all.paths).not.toContain('.env')
+    expect(all.paths).not.toContain('linked.txt')
+    expect((await request(root + '/workspace/suggest?q=..%2Fother')).status).toBe(403)
+    expect((await request(root + '/workspace/suggest?q=%2F')).status).toBe(403)
+    expect((await request('/api/sessions/' + off.id + '/workspace/suggest?q=index')).status).toBe(
+      403
+    )
+    expect((await (await request(root + '/workspace/suggest?q=%2A')).json()).paths).toEqual([])
     expect(provider.messages()).toEqual([])
     expect(store.listRuns(session.id)).toEqual([])
     expect(
@@ -249,3 +267,28 @@ it('真实工作区 API：冻结会话、权限与文件边界，浏览零模型
     await rm(folder, { recursive: true, force: true })
   }
 }, 30000)
+
+it('文件建议只允许现有 glob/list/read 的直接授权，ask 或 deny 均不绕过', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'aw-suggest-policy-'))
+  try {
+    await writeFile(join(folder, 'safe.txt'), 'test')
+    for (const name of ['glob_files', 'list_files', 'read_file']) {
+      for (const decision of ['ask', 'deny']) {
+        const env = await openEnvironment({
+          AGENT_WORKSPACE: folder,
+          AGENT_WORKSPACE_MODE: 'read-only',
+          AGENT_PERMISSIONS: JSON.stringify({ tools: { [name]: decision } }),
+        })
+        try {
+          await expect(env.harness.workspaceBrowser!.suggest('safe')).rejects.toThrow(
+            '没有直接读取权限'
+          )
+        } finally {
+          await env.close()
+        }
+      }
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+})

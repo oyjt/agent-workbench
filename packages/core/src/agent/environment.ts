@@ -198,6 +198,70 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
                 throw Error('工作区目录没有直接读取权限')
               return workspace.list(directory)
             },
+            suggest: async (query: string) => {
+              if (
+                query.length > 100 ||
+                query.includes('\\') ||
+                query.includes(':') ||
+                [...query].some((char) => char.charCodeAt(0) < 32) ||
+                query.startsWith('/') ||
+                query.split('/').some((part) => part === '..' || part === '.')
+              )
+                throw Error('工作区搜索词无效')
+              if (
+                ['glob_files', 'list_files', 'read_file'].some(
+                  (name) => permission(name, tools, policy) !== 'allow'
+                )
+              )
+                throw Error('工作区文件搜索没有直接读取权限')
+              // 只匹配相对路径的字面量，有限广度优先遍历，不解析 glob 或表达式。
+              const needle = query.toLowerCase(),
+                paths: string[] = [],
+                queue = [
+                  {
+                    directory: query.includes('/')
+                      ? query.slice(0, query.lastIndexOf('/'))
+                      : (undefined as string | undefined),
+                    depth: 0,
+                  },
+                ]
+              let visited = 0,
+                directories = 0,
+                truncated = false
+              while (queue.length && visited < 250 && directories < 24 && paths.length < 30) {
+                const item = queue.shift()!
+                if (item.directory && pathPermission(policy, item.directory) !== 'allow') continue
+                directories++
+                const listing = await workspace.list(item.directory)
+                truncated ||= listing.truncated
+                for (const entry of listing.entries) {
+                  if (++visited > 250 || paths.length >= 30) {
+                    truncated = true
+                    break
+                  }
+                  if (entry.type === 'directory') {
+                    if (item.depth < 5) queue.push({ directory: entry.path, depth: item.depth + 1 })
+                    else truncated = true
+                    continue
+                  }
+                  if (
+                    entry.path.toLowerCase().includes(needle) &&
+                    permission('read_file', tools, policy, { path: entry.path }) === 'allow'
+                  )
+                    paths.push(entry.path)
+                }
+              }
+              const rank = (path: string) =>
+                path.split('/').at(-1)!.toLowerCase().startsWith(needle)
+                  ? 0
+                  : path.toLowerCase().startsWith(needle)
+                    ? 1
+                    : 2
+              return {
+                paths: paths.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)),
+                truncated: truncated || queue.length > 0,
+              }
+            },
             read: async (path: string) => {
               if (
                 permission('read_file', tools, policy, { path }) !== 'allow' ||

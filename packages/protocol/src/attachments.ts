@@ -97,3 +97,5 @@ export type WorkspaceDirectory = {
   entries: { path: string; type: 'directory' | 'file' }[]
   truncated: boolean
 }
+
+export type WorkspaceFileSuggestions = { paths: string[]; truncated: boolean }
