@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { messageSearchLocator, searchRanges } from '@agent-workbench/core/storage/index'
 import type { Entry, HistoryPage, HistoryPageInfo } from '@agent-workbench/protocol/api'
 
 export const historyPageSize = 50
@@ -23,7 +24,7 @@ function verifiedIndex(session: string, history: Entry[], value: string, output 
     throw Error('历史位置已变化，请重新打开会话')
   return index
 }
-export type HistoryQuery = { before?: string; after?: string; q?: string }
+export type HistoryQuery = { before?: string; after?: string; q?: string; locate?: string }
 
 /** 只分页已经合并、脱敏的展示历史；不参与模型上下文或 SQLite 权威记录。 */
 export function historyPage(
@@ -34,13 +35,21 @@ export function historyPage(
   const total = history.length
   let end = total
   let start = Math.max(0, end - historyPageSize)
-  const target = query.q?.trim().toLowerCase()
-  const match = target
+  const target = query.q?.trim()
+  let match = target
     ? history.findIndex(
         (e) =>
-          (e.role === 'user' || e.role === 'assistant') && e.text.toLowerCase().includes(target)
+          (e.role === 'user' || e.role === 'assistant') && searchRanges(e.text, target).length > 0
       )
     : -1
+  if (query.locate) {
+    const messageIndex = Number(query.locate.split('.')[0])
+    match = history.findIndex(
+      (entry) =>
+        entry.messageIndex === messageIndex && messageSearchLocator(session, entry) === query.locate
+    )
+    if (match < 0) throw Error('消息位置已变化，请重新搜索')
+  }
   if (query.before) {
     end = verifiedIndex(session, history, query.before)
     start = Math.max(0, end - historyPageSize)

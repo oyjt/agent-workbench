@@ -193,13 +193,26 @@ export type Session = SessionMeta & {
   jobs?: JobSummary[]
   fileChangeCount?: number
 }
+/** 原始 UTF-16 文本边界，仅作为安全文本高亮，不解释 HTML。 */
+export type SearchRange = { start: number; end: number }
+export type SessionSearchMatch = {
+  titleRanges: SearchRange[]
+  message?: {
+    text: string
+    ranges: SearchRange[]
+    leading: boolean
+    trailing: boolean
+    role: 'user' | 'assistant'
+    locator: string
+  }
+}
 export type Listing = {
   search?: SearchSettings
   profiles?: PublicProfile[]
   defaultProfile?: string
   defaultWorkspace?: string
   workspaces?: PublicWorkspace[]
-  sessions: (SessionMeta & { compatible: boolean })[]
+  sessions: (SessionMeta & { compatible: boolean; searchMatch?: SessionSearchMatch })[]
   model: { id: string; provider: string }
   harness?: {
     preset: string

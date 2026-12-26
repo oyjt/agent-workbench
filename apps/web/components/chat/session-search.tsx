@@ -1,9 +1,29 @@
-import { useEffect, useState } from 'react'
-import type { HistoryPage } from '@agent-workbench/protocol/api'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { SearchRange } from '@agent-workbench/protocol/api'
 import { Search } from 'lucide-react'
-import { api, path, type Listing } from '../../lib/api.ts'
+import { api, type Listing } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/dialog.tsx'
+/** 文本节点与 mark 均由 React 渲染；不将摘要解释成 HTML。 */
+function Highlighted({ text, ranges = [] }: { text: string; ranges?: SearchRange[] }) {
+  const parts: ReactNode[] = []
+  let cursor = 0
+  for (const { start, end } of ranges) {
+    if (start < cursor || end <= start || end > text.length) continue
+    parts.push(
+      text.slice(cursor, start),
+      <mark
+        key={start}
+        className="rounded-[2px] bg-primary/15 px-0.5 font-semibold text-foreground"
+      >
+        {text.slice(start, end)}
+      </mark>
+    )
+    cursor = end
+  }
+  parts.push(text.slice(cursor))
+  return <>{parts}</>
+}
 export function SessionSearch({
   open,
   onOpen,
@@ -15,7 +35,7 @@ export function SessionSearch({
   initialArchived?: boolean
   open: boolean
   onOpen: (v: boolean) => void
-  onSelect: (id: string, query?: string) => void
+  onSelect: (id: string, locator?: string) => void
   busy: boolean
   onRestore: (s: Listing['sessions'][number]) => Promise<void>
 }) {
@@ -24,8 +44,8 @@ export function SessionSearch({
     [results, setResults] = useState<Listing['sessions']>([]),
     [index, setIndex] = useState(0),
     [loading, setLoading] = useState(false),
-    [error, setError] = useState(''),
-    [snippets, setSnippets] = useState<Record<string, string>>({})
+    [error, setError] = useState('')
+  const resultsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (open) {
       setArchived(initialArchived)
@@ -37,7 +57,6 @@ export function SessionSearch({
     const abort = new AbortController()
     setLoading(true)
     setResults([])
-    setSnippets({})
     setIndex(0)
     setError('')
     const timer = setTimeout(() => {
@@ -45,32 +64,7 @@ export function SessionSearch({
       if (archived) params.set('archived', '1')
       void api<Listing>('/api/sessions?' + params, undefined, abort.signal)
         .then((v) => {
-          if (!abort.signal.aborted) {
-            setResults(v.sessions)
-            if (query.trim())
-              for (const row of v.sessions.slice(0, 12))
-                void api<HistoryPage>(
-                  path(row.id) + '/history?q=' + encodeURIComponent(query),
-                  undefined,
-                  abort.signal
-                )
-                  .then((detail) => {
-                    if (abort.signal.aborted) return
-                    const text = detail.entries.find(
-                      (entry) =>
-                        (entry.role === 'user' || entry.role === 'assistant') &&
-                        entry.text.toLowerCase().includes(query.toLowerCase())
-                    )?.text
-                    if (text) {
-                      const at = text.toLowerCase().indexOf(query.toLowerCase())
-                      setSnippets((old) => ({
-                        ...old,
-                        [row.id]: text.slice(Math.max(0, at - 40), at + query.length + 80),
-                      }))
-                    }
-                  })
-                  .catch(() => {})
-          }
+          if (!abort.signal.aborted) setResults(v.sessions)
         })
         .catch((e) => {
           if (!abort.signal.aborted) setError(e instanceof Error ? e.message : '搜索失败')
@@ -84,15 +78,22 @@ export function SessionSearch({
       clearTimeout(timer)
     }
   }, [open, query, archived])
-  const select = (id: string) => {
+  useEffect(() => {
+    resultsRef.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [index])
+  const select = (row: Listing['sessions'][number]) => {
+    if (loading || busy) return
     onOpen(false)
-    onSelect(id, query)
+    onSelect(row.id, row.searchMatch?.message?.locator)
   }
   return (
     <Dialog open={open} onOpenChange={onOpen}>
       <DialogContent
         className="sm:max-w-[680px]"
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()
             setIndex((v) =>
@@ -107,7 +108,7 @@ export function SessionSearch({
             results[index]
           ) {
             e.preventDefault()
-            select(results[index].id)
+            select(results[index])
           }
         }}
       >
@@ -133,7 +134,12 @@ export function SessionSearch({
             已归档
           </Button>
         </div>
-        <div className="max-h-80 overflow-y-auto" role="listbox" aria-label="搜索结果">
+        <div
+          ref={resultsRef}
+          className="max-h-80 overflow-y-auto"
+          role="listbox"
+          aria-label="搜索结果"
+        >
           {loading ? (
             <p className="text-sm text-muted-foreground">搜索中…</p>
           ) : error ? (
@@ -152,12 +158,22 @@ export function SessionSearch({
                   aria-selected={index === i}
                   disabled={busy}
                   className="min-w-0 flex-1 truncate p-3 text-left text-sm"
-                  onClick={() => select(s.id)}
+                  onClick={() => select(s)}
                 >
-                  <span className="block truncate">{s.title}</span>
-                  {snippets[s.id] && (
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {snippets[s.id]}
+                  <span className="block truncate">
+                    <Highlighted text={s.title} ranges={s.searchMatch?.titleRanges} />
+                  </span>
+                  {s.searchMatch?.message && (
+                    <span className="block whitespace-normal break-words text-xs text-muted-foreground">
+                      <span className="font-medium">
+                        {s.searchMatch.message.role === 'user' ? '你：' : '助手：'}
+                      </span>
+                      {s.searchMatch.message.leading && '…'}
+                      <Highlighted
+                        text={s.searchMatch.message.text}
+                        ranges={s.searchMatch.message.ranges}
+                      />
+                      {s.searchMatch.message.trailing && '…'}
                     </span>
                   )}
                 </button>

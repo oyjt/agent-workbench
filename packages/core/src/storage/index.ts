@@ -6,12 +6,16 @@ import {
 } from '@agent-workbench/protocol/search'
 import type { ModelBinding } from './scope.ts'
 import { assertPortableHistory } from './switch-history.ts'
+import { sessionSearchMatch } from './session-search.ts'
+export { messageSearchLocator, searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
 import {
   turnOptionsSchema,
   type TurnOptions,
   type FileChange,
   type FileChangeProposal,
+  type SessionSearchMatch,
+  type SessionMeta,
 } from '@agent-workbench/protocol/api'
 import {
   summarizeUsage,
@@ -63,6 +67,21 @@ export type ApprovalRequest = {
   fileProposal?: FileChangeProposal | null
 }
 export type Approval = ApprovalRequest & { decision?: boolean; fileChange?: FileChange }
+function sessionMetadata(row: Record<string, unknown>): SessionMeta & { scope: string } {
+  return {
+    id: String(row.id),
+    scope: String(row.scope),
+    profile: row.profile ? String(row.profile) : undefined,
+    workspace: row.workspace ? String(row.workspace) : undefined,
+    title: String(row.title),
+    pinned: row.pinned === 1,
+    archived: row.archived === 1,
+    parentSession: row.parent_session ? String(row.parent_session) : undefined,
+    parentMessage: row.parent_message == null ? undefined : Number(row.parent_message),
+    created: Number(row.created),
+    updated: Number(row.updated),
+  }
+}
 function decodeMessages(value: unknown): ModelMessage[] {
   return messageSchema.parse(JSON.parse(String(value)))
 }
@@ -243,30 +262,43 @@ export class AppStore {
       )
       .get(sessionIdSchema.parse(id))
     if (!row) throw Error('会话不存在')
-    return {
-      id: String(row.id),
-      scope: String(row.scope),
-      profile: row.profile ? String(row.profile) : undefined,
-      workspace: row.workspace ? String(row.workspace) : undefined,
-      title: String(row.title),
-      pinned: row.pinned === 1,
-      archived: row.archived === 1,
-      parentSession: row.parent_session ? String(row.parent_session) : undefined,
-      parentMessage: row.parent_message == null ? undefined : Number(row.parent_message),
-      created: Number(row.created),
-      updated: Number(row.updated),
-    }
+    return sessionMetadata(row)
   }
-  listSessionOverview(scope: string, query = '', archived = false) {
+  /** 单次有序读取；非空查询只匹配已提交、实际可展示的正文，绝不扫描原始 JSON 子串。 */
+  listSessionOverview(
+    scope: string,
+    query = '',
+    archived = false,
+    compatible?: (session: SessionMeta & { scope: string }) => boolean
+  ) {
+    const target = query.trim()
+    const columns =
+      'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated'
     const rows = this.db
       .prepare(
-        "SELECT id FROM sessions WHERE archived=? AND (?='' OR instr(lower(title),lower(?))>0 OR instr(lower(messages),lower(?))>0) ORDER BY pinned DESC,updated DESC,id LIMIT 200"
+        'SELECT ' +
+          columns +
+          (target ? ',messages' : '') +
+          ' FROM sessions WHERE archived=? ORDER BY pinned DESC,updated DESC,id' +
+          (target ? '' : ' LIMIT 200')
       )
-      .all(archived ? 1 : 0, query, query, query)
-    return rows.map((row) => {
-      const { scope: stored, ...session } = this.session(String(row.id))
-      return { ...session, compatible: stored === scope }
-    })
+      .iterate(archived ? 1 : 0)
+    const results: (SessionMeta & { compatible: boolean; searchMatch?: SessionSearchMatch })[] = []
+    for (const row of rows) {
+      const metadata = sessionMetadata(row)
+      const searchMatch = target
+        ? sessionSearchMatch(metadata.id, metadata.title, decodeMessages(row.messages), target)
+        : undefined
+      if (target && !searchMatch) continue
+      const { scope: stored, ...session } = metadata
+      results.push({
+        ...session,
+        compatible: compatible ? compatible(metadata) : stored === scope,
+        ...(searchMatch ? { searchMatch } : {}),
+      })
+      if (results.length >= 200) break
+    }
+    return results
   }
   /** 元数据变更不改变模型消息、运行检查点或审批账本。 */
   updateSession(id: string, patch: { title?: string; pinned?: boolean; archived?: boolean }) {

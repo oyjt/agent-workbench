@@ -311,7 +311,7 @@ function App() {
   const fail = (error: unknown) =>
     setNotice(error instanceof Error ? error.message : '操作失败，请检查本地服务')
   const select = useCallback(
-    async (id: string, searchQuery?: string) => {
+    async (id: string, searchLocator?: string) => {
       if (busyRef.current || !confirmArtifact()) return
       artifactDirty.current = false
       const generation = ++selectionGeneration.current
@@ -334,8 +334,8 @@ function App() {
         if (drafts.current.size > 32) drafts.current.delete(drafts.current.keys().next().value!)
       }
       const session = await api<Session>(paged(path(id)))
-      const match = searchQuery?.trim()
-        ? await api<HistoryPage>(path(id) + '/history?q=' + encodeURIComponent(searchQuery.trim()))
+      const match = searchLocator
+        ? await api<HistoryPage>(path(id) + '/history?locate=' + encodeURIComponent(searchLocator))
         : undefined
       if (generation !== selectionGeneration.current) return
       const sameModel = session.model?.id === currentRef.current?.model?.id
@@ -1085,7 +1085,7 @@ function App() {
         initialArchived={searchArchived}
         open={searchOpen}
         onOpen={setSearchOpen}
-        onSelect={(id, query) => void select(id, query).catch(fail)}
+        onSelect={(id, locator) => void select(id, locator).catch(fail)}
         busy={busy}
         onRestore={(session) => sessionAction(session, 'archive')}
       />
@@ -1311,6 +1311,7 @@ function App() {
                         <Message
                           entry={entry}
                           historyId={'history-' + (historyStart + index)}
+                          searchTarget={visibleWindow?.matchIndex === historyStart + index}
                           sessionId={current.id}
                           key={current.id + ':' + (historyStart + index)}
                           onBranch={

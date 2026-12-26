@@ -163,6 +163,7 @@ export const Message = memo(function Message({
   entry,
   streaming = false,
   historyId,
+  searchTarget = false,
   sessionId,
   onBranch,
   onRetry,
@@ -171,6 +172,7 @@ export const Message = memo(function Message({
   entry: Entry
   streaming?: boolean
   historyId?: string
+  searchTarget?: boolean
   sessionId?: string
   onBranch?: () => void
   onRetry?: () => void
@@ -316,9 +318,12 @@ export const Message = memo(function Message({
       id={historyId}
       className={
         'aw-message group flex min-w-0 items-start gap-2.5 rounded-xl py-1 ' +
-        (user ? 'justify-end' : '')
+        (user ? 'justify-end' : '') +
+        (searchTarget ? ' ring-2 ring-primary/40 ring-offset-2 ring-offset-background' : '')
       }
       data-role={entry.role}
+      data-search-target={searchTarget || undefined}
+      aria-label={searchTarget ? '搜索命中消息' : undefined}
     >
       <div className={user ? 'min-w-0 max-w-[83%]' : 'min-w-0 flex-1'}>
         <div

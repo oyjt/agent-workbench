@@ -260,7 +260,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     settling = new Map<string, Promise<void>>()
   function profileFor(id: string) {
     idSchema.parse(id)
-    const row = store.session(id)
+    return profileForRow(store.session(id))
+  }
+  function profileForRow(row: { profile?: string; workspace?: string; scope: string }) {
     const entry = catalog.select(
       row.profile ?? catalog.defaultProfile,
       row.workspace ?? catalog.defaultWorkspace
@@ -497,9 +499,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   )
   app.get('/api/sessions', (c) => {
     const { q, archived } = filters.parse(c.req.query())
-    const sessions = store
-      .listSessionOverview(catalog.select()?.scope ?? '', q, archived === '1')
-      .map((s) => ({ ...s, compatible: !!profileFor(s.id) }))
+    const sessions = store.listSessionOverview(
+      catalog.select()?.scope ?? '',
+      q,
+      archived === '1',
+      (row) => !!profileForRow(row)
+    )
     const selected = catalog.select()
     return c.json({
       sessions,
@@ -564,9 +569,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         before: z.string().max(80).optional(),
         after: z.string().max(80).optional(),
         q: z.string().max(100).optional(),
+        locate: z
+          .string()
+          .regex(/^\d{1,10}\.[0-9a-f]{64}$/)
+          .optional(),
       })
       .strict()
-      .refine((v) => [v.before, v.after, v.q].filter((x) => x !== undefined).length <= 1)
+      .refine((v) => [v.before, v.after, v.q, v.locate].filter((x) => x !== undefined).length <= 1)
       .parse(c.req.query())
     const { history } = projectedHistory(id, !profileFor(id))
     return c.json(historyPage(id, history, query))
