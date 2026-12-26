@@ -23,7 +23,8 @@ export function delegateTool(
   run: ChatRun,
   model: LanguageModel,
   env: Environment,
-  budget: number
+  budget: number,
+  limits = runLimits(env.harness?.env)
 ) {
   return tool({
     description:
@@ -67,7 +68,7 @@ export function delegateTool(
             Math.min(budget, 32000),
             () => {},
             signal,
-            { child: true, limits: runLimits(env.harness?.env) }
+            { child: true, limits }
           )
           if (result.status !== 'completed') {
             store.abandon(child.session)

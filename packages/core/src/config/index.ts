@@ -42,6 +42,7 @@ const profileSchema = baseConfig
       .regex(/^[A-Z_][A-Z0-9_]{0,99}$/)
       .optional(),
     contextWindow: z.number().int().min(1024).max(10_000_000).optional(),
+    maxOutputTokens: z.int().min(64).max(1_000_000).nullable().optional(),
     supportsImages: z.boolean().optional(),
   })
   .strict()
@@ -54,6 +55,7 @@ export type ModelProfile = {
   config: Config
   available: boolean
   contextWindow?: number
+  maxOutputTokens?: number | null
   apiKeyEnv?: string
   supportsImages?: boolean
   explicit: boolean
@@ -125,6 +127,7 @@ export function parseProfiles(value: unknown, env: NodeJS.ProcessEnv = process.e
       config: config.data,
       available: !p.apiKeyEnv || !!env[p.apiKeyEnv],
       contextWindow: p.contextWindow,
+      maxOutputTokens: p.maxOutputTokens,
       apiKeyEnv: p.apiKeyEnv,
       supportsImages: p.supportsImages === true,
       explicit: true,
@@ -149,6 +152,12 @@ export function profileEnvironment(
     ...env,
     AGENT_PROFILE_SCOPE: profile.id,
     ...(profile.contextWindow ? { AGENT_CONTEXT_WINDOW: String(profile.contextWindow) } : {}),
+    ...(profile.maxOutputTokens === undefined
+      ? {}
+      : {
+          AGENT_MAX_OUTPUT_TOKENS:
+            profile.maxOutputTokens === null ? 'auto' : String(profile.maxOutputTokens),
+        }),
   }
 }
 export function publicProfile(profile: ModelProfile) {
@@ -178,6 +187,7 @@ export function modelSettings(catalog: ReturnType<typeof loadProfiles>) {
       baseURL: p.config.baseURL,
       apiKeyEnv: p.apiKeyEnv,
       contextWindow: p.contextWindow,
+      maxOutputTokens: p.maxOutputTokens,
       supportsImages: p.supportsImages,
       reasoning: p.config.reasoning,
     })),

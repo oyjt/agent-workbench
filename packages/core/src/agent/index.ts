@@ -10,12 +10,13 @@ import { compactContext } from './context.ts'
 import { builtinTools } from '../tools/builtin.ts'
 import { stableInstructions, orderedTools, type PromptSection, instructions } from './prompt.ts'
 import { cacheSettings } from './cache.ts'
+import { runLimits } from './limits.ts'
 export { instructions }
 type Options = {
   policy?: Policy
   budget?: number
   maxSteps?: number
-  maxOutputTokens?: number
+  maxOutputTokens?: number | null
   sections?: PromptSection[]
   env?: NodeJS.ProcessEnv
   activeTools?: string[]
@@ -43,7 +44,11 @@ export function createAgent(model: LanguageModel, tools: ToolSet, options: Optio
       toolApproval(toolCall.toolName, ordered, options.policy ?? {}, toolCall.input),
     stopWhen: isStepCount(options.maxSteps ?? 8),
     toolCallConcurrency: 1,
-    maxOutputTokens: options.maxOutputTokens ?? 4096,
+    // null 明确使用 SDK/Provider 默认；undefined 才继承应用预算。
+    maxOutputTokens:
+      (options.maxOutputTokens === undefined
+        ? runLimits(options.env).output
+        : options.maxOutputTokens) ?? undefined,
     maxRetries: 0,
     onError: () => {},
     ...(options.prepareStep

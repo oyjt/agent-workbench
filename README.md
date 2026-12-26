@@ -14,7 +14,7 @@ pnpm web
 # 浏览器访问 http://127.0.0.1:3210
 ```
 
-右上角「设置」配置模型与工作区，无模型时也可打开设置。模型支持 OpenAI Chat、OpenAI Responses、Anthropic、Google 和 OpenAI Compatible；服务端自动读取 `.env`，API Key 只以环境变量名引用，不返回浏览器，也不写入模型目录。
+右上角「设置」配置模型与工作区，无模型时也可打开设置。模型支持 OpenAI Chat、OpenAI Responses、Anthropic、Google 和 OpenAI Compatible；服务端自动读取 `.env`，API Key 只以环境变量名引用，不返回浏览器，也不写入模型目录。单次模型输出默认 32768 Tokens；可在模型设置覆盖，或选择 SDK / 供应商默认。原有累计运行预算独立生效。
 
 ```bash
 cp .env.example .env

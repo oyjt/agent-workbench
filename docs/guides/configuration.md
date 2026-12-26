@@ -18,6 +18,15 @@ Web 默认监听 `127.0.0.1:3210`，无需业务模型即可打开设置；CLI �
 
 Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic`、`compatible`、`google`。Base URL 不得内嵌密码、查询参数或 fragment。实际密钥在服务端 `.env` 或环境变量中；模型目录只引用变量名。不确定模型是否支持图片时不要启用 supportsImages。选定模型并创建新会话，已存在会话不会更换模型。
 
+### 单次输出预算
+
+默认每次模型请求传入 `maxOutputTokens: 32768`，包括普通对话、工具循环和子 Agent。推理模型可能将思考 Token 计入该预算。
+
+- 全局：`AGENT_MAX_OUTPUT_TOKENS=32768`；设为 `auto` 时不指定应用预算，由 SDK / Provider 决定。
+- 模型目录：可选 `maxOutputTokens`（64–1000000 的整数），例如 `65536`；未配置则继承全局，显式 `null` 使用 SDK / Provider 默认。Web 模型设置可直接编辑。
+- 数值是请求预算，不是模型能力声明。若模型或中转站只接受更低上限，请按实际规格覆盖。若此前显式设置过 `AGENT_MAX_OUTPUT_TOKENS=4096`，更新后需修改或删除该配置才能使用新的默认值。
+- 实际返回 `finishReason=length` 时，已有 Run 标记为截断、保留已生成内容，并支持只续写回答，不重复工具操作。累计用量、超时和步骤边界保持独立。
+
 ### 模型推理能力
 
 默认不猜测推理档位；明确知道模型支持的协议和取值后，才在设置中配置 `reasoning`（不配置则沿用模型默认值）。例如 DeepSeek 官方 V4 兼容 Chat Completions 端点：

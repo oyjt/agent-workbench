@@ -127,7 +127,7 @@ export async function streamChat(
             ...(env.harness &&
             env.harness.env.AGENT_SUBAGENTS !== 'off' &&
             env.harness.preset.id !== 'planning'
-              ? { delegate: delegateTool(store, run, model, env, budget) }
+              ? { delegate: delegateTool(store, run, model, env, budget, limits) }
               : {}),
           }
     const mode = store.searchMode(run.id)
@@ -449,7 +449,7 @@ export async function streamChat(
     return {
       status: 'paused',
       message: truncated
-        ? '输出已达到模型本次长度限制，可继续生成。'
+        ? `输出已达到模型本次长度限制（请求预算：${limits.output ?? 'SDK / 供应商默认'}），可继续生成。`
         : exhausted
           ? '已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。'
           : error instanceof ContextLimitError

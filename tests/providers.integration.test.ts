@@ -3,15 +3,17 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { generateText, streamText } from 'ai'
+import { createAgent } from '@agent-workbench/core/agent/index'
 import { createModel } from '@agent-workbench/core/providers/index'
 it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与流式输出，不经 Gateway', async () => {
-  const requests: { path: string; key: string | undefined }[] = []
+  const requests: { path: string; key: string | undefined; maxTokens?: number }[] = []
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
     for await (const c of req) chunks.push(Buffer.from(c))
     const body = JSON.parse(Buffer.concat(chunks).toString())
     requests.push({
       path: req.url!,
+      maxTokens: body.max_tokens,
       key: req.headers.authorization ?? String(req.headers['x-api-key']),
     })
     if (req.url?.endsWith('/messages')) {
@@ -101,9 +103,14 @@ it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与�
       model: 'mock',
     })
     expect(await streamText({ model, prompt: 'hi', maxRetries: 0 }).text).toBe('流式 OK')
+    await createAgent(model, {}, { env: {} }).generate({ prompt: 'hi' })
+    await createAgent(model, {}, { maxOutputTokens: null }).generate({ prompt: 'hi' })
+    expect(requests.slice(-2).map((r) => r.maxTokens)).toEqual([32768, undefined])
     expect(requests.map((r) => r.path)).toEqual([
       '/v1/chat/completions',
       '/v1/messages',
+      '/v1/chat/completions',
+      '/v1/chat/completions',
       '/v1/chat/completions',
     ])
     expect(requests.every((r) => r.key?.includes('dummy'))).toBe(true)
