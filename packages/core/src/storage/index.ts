@@ -97,7 +97,7 @@ function decode(row: Record<string, unknown>): ChatRun {
     attempts: Number(row.attempts),
   }
 }
-function alive(pid: unknown) {
+export function isProcessAlive(pid: unknown) {
   if (typeof pid !== 'number' || pid <= 0) return false
   try {
     process.kill(pid, 0)
@@ -327,7 +327,7 @@ export class AppStore {
           this.db
             .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
             .all(id)
-            .some((r) => alive(r.pid)))
+            .some((r) => isProcessAlive(r.pid)))
       )
         throw Error('未完成任务不能归档')
       const title =
@@ -353,7 +353,7 @@ export class AppStore {
         this.db
           .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
           .all(id)
-          .some((r) => alive(r.pid))
+          .some((r) => isProcessAlive(r.pid))
       )
         throw Error('运行中的会话不能删除')
       this.db.prepare('DELETE FROM sessions WHERE id=?').run(id)
@@ -530,7 +530,7 @@ export class AppStore {
       this.db
         .prepare("SELECT pid FROM background_jobs WHERE status='running'")
         .all()
-        .some((r) => alive(r.pid))
+        .some((r) => isProcessAlive(r.pid))
     )
   }
   sessionMessages(session: string) {
@@ -567,7 +567,7 @@ export class AppStore {
     const row = this.activeRow(session)
     if (!row) return { status: 'idle' as const }
     const run = decode(row)
-    const status = run.status === 'running' && !alive(row.pid) ? 'paused' : run.status
+    const status = run.status === 'running' && !isProcessAlive(row.pid) ? 'paused' : run.status
     return {
       status,
       id: run.id,
@@ -647,7 +647,7 @@ export class AppStore {
     return this.transaction(() => {
       const row = this.activeRow(session)
       if (!row) throw Error('没有待恢复任务')
-      if (row.status === 'running' && alive(row.pid)) throw Error('当前会话正在运行')
+      if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('当前会话正在运行')
       const run = decode(row)
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
@@ -1020,7 +1020,7 @@ export class AppStore {
     this.transaction(() => {
       const row = this.activeRow(session)
       if (!row) return
-      if (row.status === 'running' && alive(row.pid)) throw Error('任务正在运行')
+      if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('任务正在运行')
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(String(row.id))
@@ -1146,7 +1146,7 @@ export class AppStore {
         session: String(r.session),
         id: r.id ? String(r.id) : '',
         status:
-          r.status === 'running' && !alive(r.pid)
+          r.status === 'running' && !isProcessAlive(r.pid)
             ? 'interrupted'
             : String(r.status ?? 'interrupted'),
       }))
@@ -1157,12 +1157,13 @@ export class AppStore {
       const rows = this.db
         .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
         .all(run.session)
-      if (rows.filter((r) => alive(r.pid)).length >= 2) throw Error('每个会话最多两个后台任务')
+      if (rows.filter((r) => isProcessAlive(r.pid)).length >= 2)
+        throw Error('每个会话最多两个后台任务')
       if (
         this.db
           .prepare("SELECT pid FROM background_jobs WHERE status='running'")
           .all()
-          .filter((r) => alive(r.pid)).length >= 4
+          .filter((r) => isProcessAlive(r.pid)).length >= 4
       )
         throw Error('工作台最多四个后台任务')
       const id = randomUUID(),
@@ -1202,7 +1203,7 @@ export class AppStore {
         )
         .all(session, ...(statuses ?? []))
       return rows.map((row) => {
-        const interrupted = row.status === 'running' && !alive(row.pid)
+        const interrupted = row.status === 'running' && !isProcessAlive(row.pid)
         if (interrupted) {
           this.db
             .prepare(

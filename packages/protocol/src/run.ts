@@ -46,6 +46,22 @@ export type TaskCenterItem = {
   pendingApprovals: number
 }
 
+/** 全局轮询仅含实际状态，不含会话标题、工作区、工具输入输出。 */
+export type TaskPulseItem = {
+  id: string
+  kind: 'run' | 'job'
+  status: string
+  pendingApprovals: number
+  updatedAt: number
+  transitionAt: number | null
+}
+export type TaskPulse = {
+  observedAt: number
+  truncated: boolean
+  items: TaskPulseItem[]
+  counts: { running: number; approval: number; attention: number; finished: number }
+}
+
 export const taskFilterSchema = z
   .object({
     status: z.enum(['all', 'active', 'approval', 'attention', 'finished']).default('all'),

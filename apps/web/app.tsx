@@ -43,6 +43,9 @@ import { SessionLineageDialog } from './components/chat/session-lineage.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
+import { useTaskPulse } from './hooks/use-task-pulse.ts'
+import { reminderText } from './lib/task-reminders.ts'
+import type { TaskFilter } from '@agent-workbench/protocol/run'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
@@ -118,7 +121,11 @@ function App() {
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
     ),
     [panel, setPanelState] = useState<'run' | 'usage' | 'context' | 'plan' | 'files' | null>(null),
-    [extension, setExtension] = useState<{ kind: 'tasks' | 'memory' | 'tools'; seq: number }>(),
+    [extension, setExtension] = useState<{
+      kind: 'tasks' | 'memory' | 'tools'
+      seq: number
+      status?: TaskFilter['status']
+    }>(),
     [panelWidth, setPanelWidth] = useState(380),
     [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
@@ -162,6 +169,10 @@ function App() {
       items.map((item) => (item.session === id ? { ...item, auto: false } : item))
     )
   const [lineageSession, setLineageSession] = useState<string>()
+  const openTasks = (status: TaskFilter['status'] = 'active') => {
+    setExtension({ kind: 'tasks', seq: Date.now(), status })
+  }
+  const taskPulse = useTaskPulse((status) => openTasks(status))
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -1484,6 +1495,29 @@ function App() {
           setSearchArchived(false)
           setSearchOpen(true)
         }}
+        onTasks={() => openTasks(taskPulse.pulse?.counts.approval ? 'approval' : 'active')}
+        taskBadge={
+          taskPulse.pulse
+            ? [
+                taskPulse.pulse.counts.approval
+                  ? (taskPulse.pulse.truncated ? '≥' : '') +
+                    taskPulse.pulse.counts.approval +
+                    ' 待审批'
+                  : taskPulse.pulse.counts.running
+                    ? (taskPulse.pulse.truncated ? '≥' : '') +
+                      taskPulse.pulse.counts.running +
+                      ' 运行中'
+                    : taskPulse.pulse.counts.attention
+                      ? (taskPulse.pulse.truncated ? '≥' : '') +
+                        taskPulse.pulse.counts.attention +
+                        ' 需核实'
+                      : '',
+                taskPulse.stale ? '待更新' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
         footer={
           <ThemeManager
             extensionThemes={listing?.harness?.themes}
@@ -1538,15 +1572,60 @@ function App() {
         onRestore={(session) => sessionAction(session, 'archive')}
       />
       <WorkbenchCenter
+        pulseView={taskPulse}
         current={current}
         busy={busy}
         onSelect={(id, approvalRun) => void select(id, undefined, approvalRun).catch(fail)}
         requested={
           extension && extension.kind !== 'tools'
-            ? { kind: extension.kind, seq: extension.seq }
+            ? { kind: extension.kind, seq: extension.seq, status: extension.status }
             : undefined
         }
       />
+      {taskPulse.reminders.length > 0 && (
+        <div
+          aria-label="任务提醒"
+          role="status"
+          aria-live="polite"
+          className={
+            'fixed bottom-20 left-3 right-3 z-40 max-w-sm space-y-2 rounded-xl border bg-card p-3 shadow-md md:bottom-16 md:right-auto ' +
+            (desktopCollapsed ? 'md:left-4' : 'md:left-[272px]')
+          }
+        >
+          {taskPulse.reminders.map((item, i) => (
+            <p className="text-sm font-medium" key={i}>
+              {reminderText[item.kind]}
+              {item.count > 1 ? '（' + item.count + ' 项）' : ''}
+            </p>
+          ))}
+          <div className="flex justify-between gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                openTasks(
+                  taskPulse.reminders.some((item) => item.kind === 'approval')
+                    ? 'approval'
+                    : taskPulse.reminders.some((item) => item.kind === 'attention')
+                      ? 'attention'
+                      : 'finished'
+                )
+                taskPulse.clearReminders()
+              }}
+            >
+              查看任务中心
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="关闭任务提醒"
+              onClick={taskPulse.clearReminders}
+            >
+              关闭
+            </Button>
+          </div>
+        </div>
+      )}
       <ToolManager
         session={current?.id}
         request={extension?.kind === 'tools' ? extension.seq : undefined}

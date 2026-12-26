@@ -1,5 +1,10 @@
-import type { AppStore } from './index.ts'
-import type { TaskCenterItem, TaskFilter } from '@agent-workbench/protocol/run'
+import { isProcessAlive, type AppStore } from './index.ts'
+import type {
+  TaskCenterItem,
+  TaskFilter,
+  TaskPulse,
+  TaskPulseItem,
+} from '@agent-workbench/protocol/run'
 
 const active = (status: string) =>
   ['running', 'awaiting', 'paused', 'reconcile', 'interrupted'].includes(status)
@@ -106,4 +111,62 @@ export function listTasks(
         a.id.localeCompare(b.id)
     )
     .slice(0, 100)
+}
+
+/** 有界、只读的全局状态采样。历史完成时刻来自真实事件而非后续工具或后台日志。 */
+export function taskPulse(store: AppStore): TaskPulse {
+  const observedAt = Date.now(),
+    cap = 100
+  const rows = store.db
+    .prepare(`
+    WITH sample AS MATERIALIZED (
+      SELECT id,kind,status,updated,pid FROM (
+        SELECT r.id,'run' AS kind,r.status,r.updated,r.pid FROM chat_runs r
+        UNION ALL
+        SELECT j.id,'job',j.status,j.updated,j.pid FROM background_jobs j
+      )
+      ORDER BY (status IN ('running','awaiting','paused','reconcile','interrupted')) DESC,updated DESC,id
+      LIMIT ?
+    )
+    SELECT sample.*,
+      CASE WHEN kind='run' AND status='awaiting' THEN
+        (SELECT count(*) FROM chat_approvals a WHERE a.run=sample.id AND a.decision IS NULL AND a.consumed=0) ELSE 0 END AS pending,
+      CASE WHEN kind='job' THEN updated
+        WHEN status IN ('awaiting','completed','paused','reconcile') THEN
+        (SELECT MAX(e.created) FROM run_events e WHERE e.run=sample.id AND e.type='run.'||sample.status) END AS transition
+    FROM sample
+  `)
+    .all(cap + 1)
+  const items: TaskPulseItem[] = rows.slice(0, cap).map((row) => {
+    const kind = row.kind === 'run' ? 'run' : 'job'
+    const status =
+      row.status === 'running' && !isProcessAlive(row.pid)
+        ? kind === 'run'
+          ? 'paused'
+          : 'interrupted'
+        : String(row.status)
+    return {
+      id: String(row.id),
+      kind,
+      status,
+      updatedAt: Number(row.updated),
+      pendingApprovals: Number(row.pending),
+      transitionAt:
+        status === row.status && row.transition !== null ? Number(row.transition) : null,
+    }
+  })
+  return {
+    observedAt,
+    truncated: rows.length > cap,
+    items,
+    counts: {
+      running: items.filter((item) => item.status === 'running').length,
+      approval: items.filter((item) => item.status === 'awaiting' && item.pendingApprovals > 0)
+        .length,
+      attention: items.filter((item) => attention(item.status)).length,
+      finished: items.filter((item) =>
+        ['completed', 'abandoned', 'succeeded', 'failed', 'cancelled'].includes(item.status)
+      ).length,
+    },
+  }
 }
