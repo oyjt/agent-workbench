@@ -62,6 +62,11 @@ export function initializeSchema(db: DatabaseSync) {
         name TEXT NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,
         UNIQUE(session,name)
       );
+      CREATE TABLE IF NOT EXISTS artifact_versions(
+        artifact TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK(version>0),content TEXT NOT NULL CHECK(typeof(content)='text'),updated INTEGER NOT NULL,
+        PRIMARY KEY(artifact,version)
+      );
       CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5(id UNINDEXED,scope UNINDEXED,text,created UNINDEXED,tokenize='trigram');
       CREATE TABLE IF NOT EXISTS memory_metadata(
         id TEXT PRIMARY KEY,source_session TEXT,edited_session TEXT,updated INTEGER NOT NULL,version INTEGER NOT NULL

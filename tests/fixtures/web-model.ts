@@ -203,6 +203,50 @@ export async function startWebModel() {
                         content:
                           '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">\n\n[外部链接](https://evil.example/link)\n\n![外部图片](https://evil.example/image.png)',
                       }
+    // 真实引用更新验收：模型先看到历史快照，再实际读取当前产物，最后提议 CAS 更新。
+    const userText =
+      typeof latestUser?.content === 'string'
+        ? latestUser.content
+        : Array.isArray(latestUser?.content)
+          ? latestUser.content.map((part: { text?: string }) => part.text ?? '').join('\n')
+          : ''
+    const referencedId = userText.match(/产物引用更新验收 ([a-f0-9-]{36})/)?.[1]
+    const wantsArtifactReadForUpdate =
+      last?.role === 'user' &&
+      !!referencedId &&
+      userText.includes('artifactReference') &&
+      userText.includes('# 交付报告') &&
+      userText.includes('"version":1')
+    const called =
+      last?.role === 'tool'
+        ? body.messages.findLast(
+            (message: {
+              role: string
+              tool_calls?: { id: string; function?: { name?: string } }[]
+            }) =>
+              message.role === 'assistant' &&
+              message.tool_calls?.some(
+                (item) => item.id === last.tool_call_id && item.function?.name === 'artifact_read'
+              )
+          )
+        : undefined
+    let currentArtifact: { id: string; version: number } | undefined
+    if (referencedId && called) {
+      try {
+        const result = JSON.parse(
+          typeof last.content === 'string' ? last.content : last.content[0]?.text
+        )
+        if (
+          result.ok &&
+          result.artifact?.id === referencedId &&
+          Number.isInteger(result.artifact.version)
+        )
+          currentArtifact = result.artifact
+      } catch {
+        /* malformed fixture tool response does not trigger update */
+      }
+    }
+    const wantsArtifactUpdate = !!currentArtifact
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
     const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsHistoryRead =
@@ -232,11 +276,15 @@ export async function startWebModel() {
                     ? 'start_job'
                     : wantsPlan
                       ? 'update_plan'
-                      : wantsArtifact
-                        ? 'artifact_create'
-                        : wantsCreateFile
-                          ? 'create_file'
-                          : 'replace_text',
+                      : wantsArtifactReadForUpdate
+                        ? 'artifact_read'
+                        : wantsArtifactUpdate
+                          ? 'artifact_update'
+                          : wantsArtifact
+                            ? 'artifact_create'
+                            : wantsCreateFile
+                              ? 'create_file'
+                              : 'replace_text',
         arguments: JSON.stringify(
           wantsDocumentSkill
             ? { name: 'document-generation' }
@@ -261,19 +309,27 @@ export async function startWebModel() {
                               { id: 'verify', title: '检查结果', status: 'pending' },
                             ],
                           }
-                        : wantsArtifact
-                          ? artifactFixture
-                          : wantsCreateFile
+                        : wantsArtifactReadForUpdate
+                          ? { id: referencedId }
+                          : wantsArtifactUpdate
                             ? {
-                                path: 'file-diff-fixture-' + requests + '.txt',
-                                text: 'first line\nsecond line\n',
+                                id: currentArtifact!.id,
+                                expectedVersion: currentArtifact!.version,
+                                content: '# 经人工审批的更新',
                               }
-                            : {
-                                path: 'sample.txt',
-                                expectedSha: fixtureHash,
-                                oldText: 'version=1',
-                                newText: 'version=2',
-                              }
+                            : wantsArtifact
+                              ? artifactFixture
+                              : wantsCreateFile
+                                ? {
+                                    path: 'file-diff-fixture-' + requests + '.txt',
+                                    text: 'first line\nsecond line\n',
+                                  }
+                                : {
+                                    path: 'sample.txt',
+                                    expectedSha: fixtureHash,
+                                    oldText: 'version=1',
+                                    newText: 'version=2',
+                                  }
         ),
       },
     }
@@ -344,6 +400,8 @@ export async function startWebModel() {
         wantsJob ||
         wantsQuestion ||
         wantsArtifact ||
+        wantsArtifactReadForUpdate ||
+        wantsArtifactUpdate ||
         wantsCreateFile
           ? [
               [{ role: 'assistant' }, null],

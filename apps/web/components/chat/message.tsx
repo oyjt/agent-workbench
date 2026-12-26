@@ -364,6 +364,9 @@ export const Message = memo(function Message({
                           ? ' · 工作区引用快照 · 版本 ' +
                             file.workspaceReference.sha256.slice(0, 12)
                           : ''}
+                        {file.artifactReference
+                          ? ' · 产物引用快照 · 版本 v' + file.artifactReference.version
+                          : ''}
                         {file.extracted ? ' · 已提取文字' : ''}
                       </summary>
                       {file.image && (

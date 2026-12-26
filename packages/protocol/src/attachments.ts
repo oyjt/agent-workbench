@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ArtifactReference } from './artifacts.ts'
 
 export const maxAttachments = 3
 export const maxAttachmentBytes = 2 * 1024 * 1024
@@ -82,6 +83,7 @@ export type AttachmentView = {
   textPreview?: string
   extracted?: boolean
   workspaceReference?: WorkspaceReference
+  artifactReference?: ArtifactReference
 }
 
 /** 客户端只提交相对路径及用户已看到的版本；正文必须由服务端重新读取。 */

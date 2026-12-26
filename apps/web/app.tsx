@@ -34,6 +34,7 @@ import {
   maxTextAttachmentBytes,
   maxTotalAttachmentBytes,
   maxTotalTextAttachmentBytes,
+  isTextAttachmentName,
   type AttachmentPayload,
   type AttachmentView,
   type WorkspaceFilePreview,
@@ -64,6 +65,7 @@ import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
 import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
 import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
+import type { Artifact } from '@agent-workbench/protocol/artifacts'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { ContextRing } from './components/context-usage.tsx'
@@ -611,6 +613,9 @@ function App() {
                 text,
                 attachments: files.flatMap((f) => (f.payload ? [f.payload] : [])),
                 workspaceReferences: files.flatMap((f) => (f.reference ? [f.reference] : [])),
+                artifactReferences: files.flatMap((f) =>
+                  f.artifactReference ? [f.artifactReference] : []
+                ),
                 searchMode: queuedItem?.searchMode ?? searchMode ?? listing?.search?.mode ?? 'auto',
                 chatMode: queuedItem?.chatMode ?? chatMode,
                 expectedCompletedRun,
@@ -651,7 +656,7 @@ function App() {
     } catch {
       transferFailed = true
       setNotice(
-        rejectedResponse && files.some((f) => f.reference)
+        rejectedResponse && files.some((f) => f.reference || f.artifactReference)
           ? '文件引用或会话状态已变化，已暂停发送；请重新选择引用后再发送'
           : '传输中断或会话状态已变更，正在同步；请核实后再发送'
       )
@@ -682,7 +687,8 @@ function App() {
             ...item,
             auto: false,
             uncertain: !rejectedResponse,
-            referenceRejected: rejectedResponse && files.some((f) => !!f.reference),
+            referenceRejected:
+              rejectedResponse && files.some((f) => !!(f.reference || f.artifactReference)),
           },
           ...items,
         ])
@@ -793,8 +799,8 @@ function App() {
       setAttachments(files)
       if (result.draft) promptRef.current?.focus()
       setNotice(
-        files.some((file) => file.preview.workspaceReference)
-          ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区'
+        files.some((file) => file.preview.workspaceReference || file.preview.artifactReference)
+          ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区或产物'
           : '已创建独立分支；历史工具不会被自动重放'
       )
       if (regenerate && (result.draft || files.length)) {
@@ -939,7 +945,12 @@ function App() {
       file.size > maxTextAttachmentBytes ||
       files.reduce((n, item) => n + item.preview.size, 0) + file.size > maxTotalAttachmentBytes ||
       files
-        .filter((item) => item.reference || item.preview.mediaType === 'text/plain')
+        .filter(
+          (item) =>
+            item.reference ||
+            item.artifactReference ||
+            (!!item.payload && isTextAttachmentName(item.payload.name))
+        )
         .reduce((n, item) => n + item.preview.size, 0) +
         file.size >
         maxTotalTextAttachmentBytes
@@ -964,6 +975,62 @@ function App() {
     setAttachments(next)
     if (mobileDetails) setPanel(null)
     requestAnimationFrame(() => promptRef.current?.focus())
+    return true
+  }
+  function addArtifactReference(session: string, file: Artifact) {
+    const active = currentRef.current
+    if (
+      active?.id !== session ||
+      active.readOnly ||
+      active.archived ||
+      inputDisabled ||
+      attachmentBusy ||
+      file.mediaType ||
+      !file.size
+    )
+      return false
+    const files = draftRef.current.files
+    if (
+      files.some(
+        (item) =>
+          item.artifactReference?.id === file.id && item.artifactReference.version === file.version
+      )
+    ) {
+      setNotice('该产物版本已经引用')
+      return false
+    }
+    if (
+      files.length >= maxAttachments ||
+      file.size > maxTextAttachmentBytes ||
+      files.reduce((n, item) => n + item.preview.size, 0) + file.size > maxTotalAttachmentBytes ||
+      files
+        .filter(
+          (item) =>
+            item.reference ||
+            item.artifactReference ||
+            (!!item.payload && isTextAttachmentName(item.payload.name))
+        )
+        .reduce((n, item) => n + item.preview.size, 0) +
+        file.size >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('附件及引用合计最多 3 项，单个引用不超过 32 KiB，文本总量 40 KiB')
+      return false
+    }
+    const artifactReference = { id: file.id, version: file.version }
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        artifactReference,
+        preview: { name: file.name, size: file.size, mediaType: 'text/plain', artifactReference },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    if (mobileDetails) setPanel(null)
+    requestAnimationFrame(() => {
+      if (currentRef.current?.id === session) promptRef.current?.focus()
+    })
     return true
   }
   function commandEnabled(id: ShortcutCommand) {
@@ -1406,7 +1473,12 @@ function App() {
                     <details key={i} className="rounded-lg border p-2 text-xs">
                       <summary>
                         {file.workspaceReference?.path ?? file.name} · {Math.ceil(file.size / 1024)}{' '}
-                        KB {file.workspaceReference ? '· 引用快照' : ''}
+                        KB{' '}
+                        {file.workspaceReference
+                          ? '· 引用快照'
+                          : file.artifactReference
+                            ? '· 产物引用快照 v' + file.artifactReference.version
+                            : ''}
                       </summary>
                       {file.image && (
                         <img src={file.image} alt={file.name} className="max-w-full" />
@@ -1418,7 +1490,12 @@ function App() {
                   ))}
                   {hasArtifacts && (
                     <ArtifactDialog
+                      key={current.id}
                       session={current.id}
+                      canReference={
+                        !inputDisabled && !attachmentBusy && !current.readOnly && !current.archived
+                      }
+                      onReference={(file) => addArtifactReference(current.id, file)}
                       editable={
                         !busy &&
                         !current.readOnly &&
@@ -2025,10 +2102,16 @@ function App() {
                           {item.referenceRejected &&
                             ' · 文件引用或配置已变化，请取回草稿后重新选择'}
                           {item.files
-                            .filter((file) => file.reference)
-                            .map((file) => (
-                              <span key={file.reference!.path} className="block break-all">
-                                {file.reference!.path} · 版本 {file.reference!.sha256.slice(0, 12)}
+                            .filter((file) => file.reference || file.artifactReference)
+                            .map((file, index) => (
+                              <span key={index} className="block break-all">
+                                {file.reference
+                                  ? file.reference.path +
+                                    ' · 版本 ' +
+                                    file.reference.sha256.slice(0, 12)
+                                  : file.preview.name +
+                                    ' · 产物版本 v' +
+                                    file.artifactReference!.version}
                               </span>
                             ))}
                         </p>

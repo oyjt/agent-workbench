@@ -1,6 +1,10 @@
 import { useState, useEffect } from 'react'
 import { Download, Files, FileText, Pencil, RefreshCw, Maximize2 } from 'lucide-react'
-import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
+import type {
+  Artifact,
+  ArtifactMeta,
+  ArtifactVersionList,
+} from '@agent-workbench/protocol/artifacts'
 import { artifactMaxBytes, artifactContentSchema } from '@agent-workbench/protocol/artifacts'
 import { api, path } from '../../lib/api.ts'
 import { ArtifactPreview, ArtifactSource } from './artifact-preview.tsx'
@@ -14,16 +18,21 @@ export function ArtifactDialog({
   editable,
   inline = false,
   onDirtyChange,
+  canReference = false,
+  onReference,
 }: {
   session: string
   editable: boolean
   inline?: boolean
   onDirtyChange?: (dirty: boolean) => void
+  canReference?: boolean
+  onReference?: (file: Artifact) => boolean
 }) {
   const root = path(session) + '/artifacts'
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<ArtifactMeta[]>([])
   const [selected, setSelected] = useState<Artifact>()
+  const [versions, setVersions] = useState<ArtifactVersionList>()
   const [view, setView] = useState<'preview' | 'source'>('preview')
   const [fullscreen, setFullscreen] = useState(false)
   const [draft, setDraft] = useState<string>()
@@ -43,27 +52,41 @@ export function ArtifactDialog({
     setBusy(true)
     setDraft(undefined)
     setSelected(undefined)
+    setVersions(undefined)
     try {
       const files = await api<ArtifactMeta[]>(root)
       setItems(files)
-      if (id && files.some((file) => file.id === id)) {
-        setSelected(await api<Artifact>(root + '/' + id))
-      }
+      const match = files.find((file) => file.id === id)
+      if (match) await readFile(match)
     } catch (e) {
       report(e)
     } finally {
       setBusy(false)
     }
   }
-  async function select(id: string) {
+  async function readFile(item: ArtifactMeta, version?: number) {
+    const endpoint = root + '/' + item.id
+    if (item.mediaType) {
+      setVersions(undefined)
+      setSelected(await api<Artifact>(endpoint))
+      return
+    }
+    const revision = await api<ArtifactVersionList>(endpoint + '/versions')
+    const exact = version ?? revision.currentVersion
+    const file = await api<Artifact>(endpoint + '/versions/' + exact)
+    setVersions(revision)
+    setSelected(file)
+  }
+  async function select(item: ArtifactMeta, version?: number) {
     if (busy || !mayDiscard()) return
     setError('')
     setView('preview')
     setBusy(true)
     setSelected(undefined)
+    setVersions(undefined)
     setDraft(undefined)
     try {
-      setSelected(await api<Artifact>(root + '/' + id))
+      await readFile(item, version)
     } catch (e) {
       report(e)
     } finally {
@@ -71,7 +94,14 @@ export function ArtifactDialog({
     }
   }
   async function save() {
-    if (!selected || draft === undefined || !editable || busy) return
+    if (
+      !selected ||
+      draft === undefined ||
+      !editable ||
+      busy ||
+      selected.version !== versions?.currentVersion
+    )
+      return
     if (!artifactContentSchema.safeParse(draft).success) {
       setError('产物限 32 KiB UTF-8 文本，禁止控制字符')
       return
@@ -86,6 +116,16 @@ export function ArtifactDialog({
       setSelected(file)
       setItems((old) => old.map((item) => (item.id === file.id ? file : item)))
       setDraft(undefined)
+      // 保存 CAS 成功后以响应版本更新列表，不把后续读取失败误报成保存失败。
+      setVersions((old) => ({
+        currentVersion: file.version,
+        versions: [
+          { version: file.version, size: file.size, updated: file.updated, current: true },
+          ...(old?.versions ?? [])
+            .filter((item) => item.version !== file.version)
+            .map((item) => ({ ...item, current: false })),
+        ],
+      }))
     } catch (e) {
       report(e)
     } finally {
@@ -97,6 +137,13 @@ export function ArtifactDialog({
   }, [inline, session])
   const format = selected ? artifactFormat(selected.name) : 'text'
   const binary = !!selected?.mediaType
+  const historical = !!selected && !binary && selected.version !== versions?.currentVersion
+  const downloadHref = selected
+    ? root +
+      '/' +
+      selected.id +
+      (binary ? '/download' : '/versions/' + selected.version + '/download')
+    : ''
   const sourceOnly = format === 'javascript' || format === 'css'
   const displayControls = selected && !binary && (
     <div aria-label="产物显示方式" className="flex flex-wrap items-center gap-1">
@@ -208,7 +255,7 @@ export function ArtifactDialog({
                 className="w-full justify-start"
                 title={item.name}
                 disabled={busy}
-                onClick={() => void select(item.id)}
+                onClick={() => void select(item)}
               >
                 <FileText size={14} />
                 <span className="min-w-0 truncate">{item.name}</span>
@@ -224,6 +271,7 @@ export function ArtifactDialog({
                   <p className="break-all text-sm font-medium">{selected.name}</p>
                   <p className="text-xs text-muted-foreground">
                     版本 {selected.version} · {selected.size} B
+                    {historical ? ' · 历史只读' : binary ? '' : ' · 当前版本'}
                   </p>
                 </div>
                 <div className="flex gap-1">
@@ -231,19 +279,68 @@ export function ArtifactDialog({
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={!editable || busy}
+                      disabled={!editable || busy || historical}
                       onClick={() => setDraft(selected.content)}
                     >
                       <Pencil size={14} /> 编辑
                     </Button>
                   )}
                   <Button asChild variant="outline" size="sm">
-                    <a href={root + '/' + selected.id + '/download'} download={selected.name}>
+                    <a href={downloadHref} download={selected.name}>
                       <Download size={14} /> 下载
                     </a>
                   </Button>
                 </div>
               </div>
+              {!binary && versions && (
+                <div className="space-y-2 rounded-md border p-2">
+                  <label className="block text-xs font-medium">
+                    版本历史 · {versions.versions.length} 项 · 当前 v{versions.currentVersion}
+                    <select
+                      className="aw-field mt-1 w-full text-xs"
+                      aria-label="产物版本历史"
+                      value={selected.version}
+                      disabled={busy}
+                      onChange={(event) => void select(selected, Number(event.target.value))}
+                    >
+                      {versions.versions.map((revision) => (
+                        <option key={revision.version} value={revision.version}>
+                          v{revision.version}
+                          {revision.current ? ' · 当前' : ' · 历史'} · {revision.size} B
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    所选 v{selected.version} · {new Date(selected.updated).toLocaleString('zh-CN')}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {historical
+                      ? '历史版本不可编辑；下载和引用始终使用此版本。'
+                      : '仅当前版本可编辑，保存产生新版本。'}
+                  </p>
+                  {!selected.size && (
+                    <p className="text-xs text-muted-foreground">空文本版本不可引用。</p>
+                  )}
+                  {onReference && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!canReference || busy || draft !== undefined || !selected.size}
+                        aria-label={'引用 v' + selected.version + ' 到输入框'}
+                        onClick={() => onReference(selected)}
+                      >
+                        基于此版本继续修改
+                      </Button>
+                      <p className="text-xs text-muted-foreground">
+                        仅引用到输入框，不自动发送；旧版本不会被覆盖，Agent 更新仍需审批。
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
               {draft === undefined ? (
                 <>
                   {!fullscreen && displayControls}
@@ -298,7 +395,7 @@ export function ArtifactDialog({
             <div className="flex items-center justify-between gap-2">
               {displayControls}
               <Button asChild variant="outline" size="sm">
-                <a href={root + '/' + selected.id + '/download'} download={selected.name}>
+                <a href={downloadHref} download={selected.name}>
                   <Download size={14} /> 下载
                 </a>
               </Button>

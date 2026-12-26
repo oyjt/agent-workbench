@@ -33,7 +33,13 @@ import {
   maxTextAttachmentBytes,
   workspaceReferenceSchema,
 } from '@agent-workbench/protocol/attachments'
-import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
+import { readArtifactVersion } from '@agent-workbench/core/storage/artifacts'
+import { artifactReferenceSchema } from '@agent-workbench/protocol/artifacts'
+import {
+  prepareUserContent,
+  inspectUserMessage,
+  type ArtifactReferenceSnapshot,
+} from '@agent-workbench/core/agent/attachments'
 import {
   chatModeSchema,
   diagnosticRequestSchema,
@@ -60,6 +66,7 @@ const inputSchema = z.discriminatedUnion('action', [
       text: z.string().trim().max(32_000),
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
       workspaceReferences: z.array(workspaceReferenceSchema).max(maxAttachments).optional(),
+      artifactReferences: z.array(artifactReferenceSchema).max(maxAttachments).optional(),
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
@@ -67,11 +74,19 @@ const inputSchema = z.discriminatedUnion('action', [
     })
     .strict()
     .refine(
-      (v) => !!v.text || !!v.attachments?.length || !!v.workspaceReferences?.length,
+      (v) =>
+        !!v.text ||
+        !!v.attachments?.length ||
+        !!v.workspaceReferences?.length ||
+        !!v.artifactReferences?.length,
       '至少输入消息、附件或文件引用'
     )
     .refine(
-      (v) => (v.attachments?.length ?? 0) + (v.workspaceReferences?.length ?? 0) <= maxAttachments,
+      (v) =>
+        (v.attachments?.length ?? 0) +
+          (v.workspaceReferences?.length ?? 0) +
+          (v.artifactReferences?.length ?? 0) <=
+        maxAttachments,
       '附件及文件引用合计最多 3 项'
     ),
   z.object({ action: z.literal('resume') }).strict(),
@@ -1055,18 +1070,50 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           }
         }
       }
-      const prepared =
-        body.action === 'send'
-          ? {
-              content: await prepareUserContent(
-                body.text,
-                body.attachments ?? [],
-                profile.profile.supportsImages === true,
-                references
-              ),
-              context: body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
-            }
-          : undefined
+      const artifactSnapshots: ArtifactReferenceSnapshot[] = []
+      if (body.action === 'send' && body.artifactReferences?.length) {
+        const seen = new Set<string>()
+        try {
+          for (const ref of body.artifactReferences) {
+            const key = ref.id + ':' + ref.version
+            if (seen.has(key)) throw Error('重复版本引用')
+            seen.add(key)
+            const actual = readArtifactVersion(store, id, ref.id, ref.version)
+            if (!actual.size || actual.size > maxTextAttachmentBytes)
+              throw Error('引用版本不能为空或超过大小限制')
+            artifactSnapshots.push({
+              id: actual.id,
+              version: actual.version,
+              name: actual.name,
+              text: actual.content,
+              size: actual.size,
+            })
+          }
+        } catch {
+          return c.json({ error: '产物版本不可读取、为空或不属于当前会话，请移除后重新选择' }, 409)
+        }
+      }
+      let prepared
+      if (body.action === 'send') {
+        let content
+        try {
+          content = await prepareUserContent(
+            body.text,
+            body.attachments ?? [],
+            profile.profile.supportsImages === true,
+            references,
+            artifactSnapshots
+          )
+        } catch (error) {
+          if (artifactSnapshots.length)
+            return c.json({ error: '产物版本引用或附件超过安全限制，请重新选择' }, 409)
+          throw error
+        }
+        prepared = {
+          content,
+          context: body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+        }
+      }
       // 所有异步读取和附件解析结束后，在同步事务前重新核对冻结环境。
       if (
         (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==

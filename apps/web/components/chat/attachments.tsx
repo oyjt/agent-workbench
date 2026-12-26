@@ -19,14 +19,16 @@ import {
   type AttachmentView,
   type WorkspaceReference,
 } from '@agent-workbench/protocol/attachments'
+import type { ArtifactReference } from '@agent-workbench/protocol/artifacts'
 import { Button } from '../ui/button.tsx'
 
 export type DraftAttachment = { preview: AttachmentView } & (
-  | { payload: AttachmentPayload; reference?: never }
-  | { reference: WorkspaceReference; payload?: never }
+  | { payload: AttachmentPayload; reference?: never; artifactReference?: never }
+  | { reference: WorkspaceReference; payload?: never; artifactReference?: never }
+  | { artifactReference: ArtifactReference; payload?: never; reference?: never }
 )
 const payloadBytes = (file: DraftAttachment) =>
-  file.reference
+  !file.payload
     ? file.preview.size
     : Math.floor((file.payload.data.length * 3) / 4) -
       (file.payload.data.endsWith('==') ? 2 : file.payload.data.endsWith('=') ? 1 : 0)
@@ -68,7 +70,7 @@ export async function prepareAttachments(
     throw Error('最多 3 个附件，每个不超过 2 MiB，总大小不超过 3 MiB')
   let textBytes = files
     .filter(
-      (file) => file.reference || (!file.preview.image && isTextAttachmentName(file.payload!.name))
+      (file) => !file.payload || (!file.preview.image && isTextAttachmentName(file.payload.name))
     )
     .reduce((sum, file) => sum + payloadBytes(file), 0)
   for (const file of list) {
@@ -205,18 +207,24 @@ export function DraftAttachments({
             <span className="block text-[11px] text-muted-foreground">
               {f.reference
                 ? '工作区引用 · 版本 ' + f.reference.sha256.slice(0, 12)
-                : f.preview.workspaceReference
-                  ? '历史引用快照 · 不重新读取'
-                  : f.preview.extracted
-                    ? '已提取文字'
-                    : documentMediaTypeForName(f.preview.name)
-                      ? '待发送后解析'
-                      : '已就绪'}
+                : f.artifactReference
+                  ? '产物引用 · 版本 v' + f.artifactReference.version
+                  : f.preview.workspaceReference || f.preview.artifactReference
+                    ? '历史引用快照 · 不重新读取'
+                    : f.preview.extracted
+                      ? '已提取文字'
+                      : documentMediaTypeForName(f.preview.name)
+                        ? '待发送后解析'
+                        : '已就绪'}
             </span>
           </span>
           <button
             type="button"
-            aria-label={'移除附件 ' + (f.reference?.path ?? f.preview.name)}
+            aria-label={
+              '移除附件 ' +
+              (f.reference?.path ?? f.preview.name) +
+              (f.artifactReference ? ' 版本 v' + f.artifactReference.version : '')
+            }
             className="rounded p-1 hover:bg-accent"
             onClick={() => onRemove(i)}
           >
