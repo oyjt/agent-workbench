@@ -156,7 +156,8 @@ export async function streamChat(
     if (native) selectedTools.web_search = native
     const dashScopeSearch = nativeAllowed && dashScopeNativeSearch(options.modelConfig)
     // 百炼搜索参数只随本轮首次模型请求发送；工具循环/审批恢复不重复开启搜索。
-    const searchFirstCall = dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
+    const searchFirstCall =
+      dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
     const reasoning = modelReasoning(options.modelConfig, turn.reasoning)
     const guarded = guardedTools(
       timedTools(
@@ -228,21 +229,22 @@ export async function streamChat(
       maxOutputTokens: limits.output,
       ...reasoning,
       prepareStep: ({ messages, stepNumber }) => {
-        const nativeOptions = searchFirstCall && stepNumber === 0
-          ? {
-              providerOptions: {
-                ...reasoning.providerOptions,
-                workbenchCompatible: {
-                  ...reasoning.providerOptions?.workbenchCompatible,
-                  enable_search: true,
-                  search_options: {
-                    search_strategy: 'turbo',
-                    forced_search: mode === 'on',
+        const nativeOptions =
+          searchFirstCall && stepNumber === 0
+            ? {
+                providerOptions: {
+                  ...reasoning.providerOptions,
+                  workbenchCompatible: {
+                    ...reasoning.providerOptions?.workbenchCompatible,
+                    enable_search: true,
+                    search_options: {
+                      search_strategy: 'turbo',
+                      forced_search: mode === 'on',
+                    },
                   },
                 },
-              },
-            }
-          : {}
+              }
+            : {}
         const over = contextChars(messages) > budget
         const pressure = overWindow() && lastCompactAt < stepNumber - 2
         if (!over && !pressure) return nativeOptions

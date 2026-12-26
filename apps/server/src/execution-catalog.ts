@@ -16,7 +16,11 @@ import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { loadSearchSettings } from '@agent-workbench/core/config/search'
-import { nativeSearchTool, dashScopeNativeSearch, supportsNativeSearch } from '@agent-workbench/core/providers/index'
+import {
+  nativeSearchTool,
+  dashScopeNativeSearch,
+  supportsNativeSearch,
+} from '@agent-workbench/core/providers/index'
 import { permission, registeredPermission } from '@agent-workbench/core/policy/index'
 import { discoveryTools } from '@agent-workbench/core/agent/deferred'
 import type { ToolInfo } from '@agent-workbench/protocol/search'

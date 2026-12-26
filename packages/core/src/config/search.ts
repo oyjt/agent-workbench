@@ -12,13 +12,12 @@ function migrateSearchSettings(value: unknown) {
   return value
 }
 export function loadSearchSettings(env: NodeJS.ProcessEnv = process.env): SearchSettings {
-  const value =
-    (env.AGENT_SEARCH_SETTINGS_JSON
-      ? JSON.parse(env.AGENT_SEARCH_SETTINGS_JSON)
-      : readCatalog(settingsPath(env), false)) ?? {
-      provider: env.AGENT_SEARCH_PROVIDER ?? 'none',
-      mode: env.AGENT_SEARCH_MODE ?? 'auto',
-    }
+  const value = (env.AGENT_SEARCH_SETTINGS_JSON
+    ? JSON.parse(env.AGENT_SEARCH_SETTINGS_JSON)
+    : readCatalog(settingsPath(env), false)) ?? {
+    provider: env.AGENT_SEARCH_PROVIDER ?? 'none',
+    mode: env.AGENT_SEARCH_MODE ?? 'auto',
+  }
   return searchSettingsSchema.parse(migrateSearchSettings(value))
 }
 export function saveSearchSettings(env: NodeJS.ProcessEnv, value: unknown) {

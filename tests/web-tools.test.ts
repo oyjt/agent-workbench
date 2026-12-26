@@ -11,7 +11,11 @@ import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat } from '@agent-workbench/core/agent/chat'
-import { nativeSearchTool, createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
+import {
+  nativeSearchTool,
+  createModel,
+  supportsNativeSearch,
+} from '@agent-workbench/core/providers/index'
 import { permission } from '@agent-workbench/core/policy/index'
 import { Workspace } from '@agent-workbench/core/workspace/index'
 import { boundedBody } from '@agent-workbench/core/tools/web-source'
@@ -51,15 +55,25 @@ const reply = (): Awaited<ReturnType<MockLanguageModelV4['doStream']>> => ({
 })
 it('旧独立搜索配置静默停用而不扩大授权；新设置拒绝服务地址和密钥', async () => {
   for (const provider of ['tavily', 'searxng']) {
-    expect(loadSearchSettings({
-      AGENT_SEARCH_SETTINGS_JSON: JSON.stringify({
-        provider, mode: 'auto', endpoint: 'http://localhost:8080', apiKeyEnv: 'OLD_KEY',
-      }),
-    })).toEqual({ provider: 'none', mode: 'auto' })
+    expect(
+      loadSearchSettings({
+        AGENT_SEARCH_SETTINGS_JSON: JSON.stringify({
+          provider,
+          mode: 'auto',
+          endpoint: 'http://localhost:8080',
+          apiKeyEnv: 'OLD_KEY',
+        }),
+      })
+    ).toEqual({ provider: 'none', mode: 'auto' })
     expect(searchSettingsSchema.safeParse({ provider, mode: 'auto' }).success).toBe(false)
   }
-  expect(searchSettingsSchema.safeParse({ provider: 'native', mode: 'auto', apiKeyEnv: 'KEY' }).success).toBe(false)
-  expect(loadSearchSettings({ AGENT_SEARCH_PROVIDER: 'native', AGENT_SEARCH_MODE: 'on' })).toEqual({ provider: 'native', mode: 'on' })
+  expect(
+    searchSettingsSchema.safeParse({ provider: 'native', mode: 'auto', apiKeyEnv: 'KEY' }).success
+  ).toBe(false)
+  expect(loadSearchSettings({ AGENT_SEARCH_PROVIDER: 'native', AGENT_SEARCH_MODE: 'on' })).toEqual({
+    provider: 'native',
+    mode: 'on',
+  })
   await expect(boundedBody(new Response('x'.repeat(100)), 50)).rejects.toThrow('大小限制')
 })
 it('SSRF 拒绝 IPv4/IPv6、编码、私网 DNS 及非 HTTP URL；仅允许公开地址', async () => {
@@ -183,7 +197,12 @@ it('安全网页读取审批拒绝零网络请求、允许后返回统一来源�
       ).status
     ).toBe('completed')
     expect(calls).toBe(1)
-    expect(store.webSources('s').flatMap((x) => x.sources).map((x) => x.url)).toContain(url)
+    expect(
+      store
+        .webSources('s')
+        .flatMap((x) => x.sources)
+        .map((x) => x.url)
+    ).toContain(url)
     run = store.start('s', '关闭搜索', undefined, 'off')
     const model = new MockLanguageModelV4({ doStream: async () => reply() })
     expect((await streamChat(store, run, model, env, 64000, () => {})).status).toBe('completed')
@@ -269,26 +288,51 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
     const body = JSON.parse(Buffer.concat(chunks).toString())
     bodies.push(body)
-    const plan = body.messages.at(-1)?.role === 'user' && body.tools?.some(
-      (t: { function?: { name?: string } }) => t.function?.name === 'update_plan'
-    )
+    const plan =
+      body.messages.at(-1)?.role === 'user' &&
+      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'update_plan')
     const deltas = plan
       ? [
           { role: 'assistant' },
-          { tool_calls: [{ index: 0, id: 'plan-fixture', type: 'function', function: {
-            name: 'update_plan', arguments: '{"items":[{"id":"p","title":"计划","status":"succeeded"}]}',
-          } }] },
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'plan-fixture',
+                type: 'function',
+                function: {
+                  name: 'update_plan',
+                  arguments: '{"items":[{"id":"p","title":"计划","status":"succeeded"}]}',
+                },
+              },
+            ],
+          },
         ]
       : [{ role: 'assistant', content: '实际响应' }]
     res.writeHead(200, { 'content-type': 'text/event-stream' })
-    for (const delta of deltas) res.write('data: ' + JSON.stringify({
-      id: 'dashscope-fixture', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash-1214',
-      choices: [{ index: 0, delta, finish_reason: null }],
-    }) + '\n\n')
-    res.write('data: ' + JSON.stringify({
-      id: 'dashscope-fixture', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash-1214',
-      choices: [{ index: 0, delta: {}, finish_reason: plan ? 'tool_calls' : 'stop' }],
-    }) + '\n\n')
+    for (const delta of deltas)
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            id: 'dashscope-fixture',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: 'deepseek-v4.1-flash-1214',
+            choices: [{ index: 0, delta, finish_reason: null }],
+          }) +
+          '\n\n'
+      )
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          id: 'dashscope-fixture',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'deepseek-v4.1-flash-1214',
+          choices: [{ index: 0, delta: {}, finish_reason: plan ? 'tool_calls' : 'stop' }],
+        }) +
+        '\n\n'
+    )
     res.end('data: [DONE]\n\n')
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -300,19 +344,34 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
     reasoning: { style: 'deepseek' as const, levels: ['none', 'high'] as ('none' | 'high')[] },
   }
   expect(supportsNativeSearch(config)).toBe(true)
-  expect(supportsNativeSearch({ ...config, baseURL: 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' })).toBe(true)
+  expect(
+    supportsNativeSearch({
+      ...config,
+      baseURL: 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    })
+  ).toBe(true)
+  expect(
+    supportsNativeSearch({
+      ...config,
+      model: 'deepseek-flash-1214',
+      baseURL: 'https://example.com/v1',
+    })
+  ).toBe(true)
   for (const invalid of [
     { ...config, model: 'unlisted-model' },
-    { ...config, baseURL: 'https://dashscope.aliyuncs.com.example.org/compatible-mode/v1' },
     { ...config, baseURL: 'https://api.deepseek.com/v1' },
-    { ...config, baseURL: 'http://dashscope.aliyuncs.com/compatible-mode/v1' },
-  ]) expect(supportsNativeSearch(invalid)).toBe(false)
-  const localModel = createModel({ ...config, baseURL: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1' })
+  ])
+    expect(supportsNativeSearch(invalid)).toBe(false)
+  const localModel = createModel({
+    ...config,
+    baseURL: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
+  })
   try {
     for (const entry of [
       { mode: 'auto', policy: 'allow', expected: true },
       { mode: 'auto', policy: 'allow', expected: false, urlOnly: true },
       { mode: 'on', policy: 'allow', expected: true },
+      { mode: 'on', policy: 'allow', expected: true, proxy: true },
       { mode: 'off', policy: 'allow', expected: false },
       { mode: 'on', policy: 'ask', expected: false },
       { mode: 'on', policy: 'deny', expected: false },
@@ -332,17 +391,33 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
       const store = new AppStore()
       try {
         store.ensureSession('s', 'scope')
-        const run = store.start('s', 'urlOnly' in entry ? '请阅读 https://example.com/a' : '执行计划', undefined, entry.mode, { reasoning: 'high', chatMode: 'agent' })
+        const run = store.start(
+          's',
+          'urlOnly' in entry ? '请阅读 https://example.com/a' : '执行计划',
+          undefined,
+          entry.mode,
+          { reasoning: 'high', chatMode: 'agent' }
+        )
+        let modelConfig = config
+        if ('unlisted' in entry) modelConfig = { ...config, model: 'unlisted-model' }
+        if ('proxy' in entry)
+          modelConfig = { ...config, model: 'deepseek-flash-1214', baseURL: 'https://example.com/v1' }
         const result = await streamChat(store, run, localModel, env, 64000, () => {}, undefined, {
-          modelConfig: 'unlisted' in entry ? { ...config, model: 'unlisted-model' } : config,
+          modelConfig,
           child: 'child' in entry,
         })
         expect(result.status).toBe('completed')
         expect(bodies.length).toBeGreaterThan(0)
         expect(bodies[0].enable_search).toBe(entry.expected ? true : undefined)
-        expect(bodies[0].search_options).toEqual(entry.expected ? { search_strategy: 'turbo', forced_search: entry.mode === 'on' } : undefined)
+        expect(bodies[0].search_options).toEqual(
+          entry.expected
+            ? { search_strategy: 'turbo', forced_search: entry.mode === 'on' }
+            : undefined
+        )
         expect(bodies[0].thinking).toEqual({ type: 'enabled' })
-        expect(bodies.every((body) => !JSON.stringify(body.tools ?? []).includes('web_search'))).toBe(true)
+        expect(
+          bodies.every((body) => !JSON.stringify(body.tools ?? []).includes('web_search'))
+        ).toBe(true)
         expect(bodies.slice(1).every((body) => body.enable_search === undefined)).toBe(true)
         expect(store.webSources('s')).toEqual([])
       } finally {
@@ -635,7 +710,11 @@ it('同一 Run 的原生 SDK 来源按到达顺序去重，持久化重开不新
       stream: simulateReadableStream({
         chunks: [
           ...[reportedSource, another, reportedSource].map((x, i) => ({
-            type: 'source' as const, sourceType: 'url' as const, id: 'native-' + i, url: x.url, title: x.title,
+            type: 'source' as const,
+            sourceType: 'url' as const,
+            id: 'native-' + i,
+            url: x.url,
+            title: x.title,
           })),
           { type: 'text-start', id: 'txt' },
           { type: 'text-delta', id: 'txt', delta: '原生搜索结果' },
@@ -649,9 +728,22 @@ it('同一 Run 的原生 SDK 来源按到达顺序去重，持久化重开不新
     store.ensureSession('s', 'scope')
     const run = store.start('s', '原生检索', undefined, 'auto')
     const urls: string[] = []
-    expect((await streamChat(store, run, model, env, 64000, (part) => {
-      if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
-    }, undefined, { modelConfig: { provider: 'openai-responses', model: 'gpt-5' } })).status).toBe('completed')
+    expect(
+      (
+        await streamChat(
+          store,
+          run,
+          model,
+          env,
+          64000,
+          (part) => {
+            if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
+          },
+          undefined,
+          { modelConfig: { provider: 'openai-responses', model: 'gpt-5' } }
+        )
+      ).status
+    ).toBe('completed')
     expect(urls).toEqual([reportedSource.url, another.url])
     expect(model.doStreamCalls).toHaveLength(1)
     store.close()
@@ -777,9 +869,13 @@ it('内置公网读取按真实定义默认允许，显式 ask/deny 与路径限
       store.ensureSession('denied', 'scope')
       const run = store.start('denied', '检查工具', undefined, 'on')
       const model = new MockLanguageModelV4({ doStream: async () => reply() })
-      expect((await streamChat(store, run, model, deny, 64000, () => {}, undefined, {
-        modelConfig: { provider: 'openai-responses', model: 'gpt-5' },
-      })).status).toBe('completed')
+      expect(
+        (
+          await streamChat(store, run, model, deny, 64000, () => {}, undefined, {
+            modelConfig: { provider: 'openai-responses', model: 'gpt-5' },
+          })
+        ).status
+      ).toBe('completed')
       expect(JSON.stringify(model.doStreamCalls[0].tools)).not.toContain('web_search')
     } finally {
       store.close()

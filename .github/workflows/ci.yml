@@ -41,12 +41,6 @@ jobs:
       - name: Bubblewrap capability (Linux)
         if: matrix.node == '24.x'
         run: command -v bwrap || sudo apt-get install -y bubblewrap || echo "Bubblewrap unavailable; fail-closed test remains enabled"
-      - name: Temporary formatting diagnostic
-        run: |
-          pnpm format
-          echo 'AW_FORMAT_DIFF_START'
-          git diff --no-color -- apps packages tests
-          echo 'AW_FORMAT_DIFF_END'
       - run: pnpm check
       - name: Install Chromium
         if: matrix.node == '24.x' || matrix.node == '22.18.0'

@@ -337,7 +337,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     return {
       ...metadata,
       model: entry
-        ? { ...publicProfile(entry.profile), nativeSearch: supportsNativeSearch(entry.profile.config) }
+        ? {
+            ...publicProfile(entry.profile),
+            nativeSearch: supportsNativeSearch(entry.profile.config),
+          }
         : undefined,
       workspaceInfo: entry ? publicWorkspace(entry.workspace) : undefined,
       state,
@@ -374,7 +377,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     return c.json({
       status: 'configuration-only',
       message: supported
-        ? '当前默认模型支持的 Provider 原生搜索协议已识别；未发起计费调用。'
+        ? '已识别原生搜索参数；实际能力由供应商或中转确认，未调用模型。'
         : '未识别当前默认模型的原生搜索能力；可读取用户明确提供的网页链接。',
     })
   })

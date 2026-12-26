@@ -54,32 +54,24 @@ export function nativeSearchTool(config: Config): ToolSet[string] | undefined {
   }
 }
 
-/** 百炼 Chat Completions 仅对官方 HTTPS 兼容接口及已核实的模型 ID 启用。 */
+/** 支持百炼兼容参数的已知模型；中转能力必须由用户显式启用并实测。 */
 export function dashScopeNativeSearch(config: Config | undefined) {
   if (!config || config.provider !== 'compatible' || !config.baseURL) return false
-  const url = new URL(config.baseURL)
-  const host = url.hostname.toLowerCase()
-  const official =
-    host === 'dashscope.aliyuncs.com' ||
-    host === 'dashscope-intl.aliyuncs.com' ||
-    /^[a-z0-9-]+[.](?:cn-beijing|cn-hongkong|ap-southeast-1|ap-northeast-1|eu-central-1|us-east-1)[.]maas[.]aliyuncs[.]com$/.test(host)
-  return (
-    url.protocol === 'https:' &&
-    official &&
-    url.pathname.replace(/\/$/, '') === '/compatible-mode/v1' &&
-    [
-      'deepseek-v4.1-flash-1214',
-      'deepseek-v4.1-flash-1017',
-      'deepseek-v4.1-flash',
-      'deepseek-v4-pro',
-      'deepseek-v4-pro-0813',
-      'deepseek-v4-flash-0731',
-      'qwen4-max',
-      'qwen-plus',
-      'qwen-flash',
-      'qwen-max',
-    ].includes(config.model)
-  )
+  // DeepSeek 原厂使用不同的服务端工具协议，不把百炼扩展参数误发给它。
+  if (new URL(config.baseURL).hostname.toLowerCase() === 'api.deepseek.com') return false
+  return [
+    'deepseek-v4.1-flash-1214',
+    'deepseek-flash-1214',
+    'deepseek-v4.1-flash-1017',
+    'deepseek-v4.1-flash',
+    'deepseek-v4-pro',
+    'deepseek-v4-pro-0813',
+    'deepseek-v4-flash-0731',
+    'qwen4-max',
+    'qwen-plus',
+    'qwen-flash',
+    'qwen-max',
+  ].includes(config.model)
 }
 export function supportsNativeSearch(config: Config) {
   return dashScopeNativeSearch(config) || !!nativeSearchTool(config)

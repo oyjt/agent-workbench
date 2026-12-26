@@ -572,7 +572,9 @@ export function SettingsDialog({
                   className={inputClass}
                   aria-label="搜索服务"
                   value={settings.search.provider}
-                  onChange={(e) => patchSearch({ provider: e.target.value as SearchSettings['provider'] })}
+                  onChange={(e) =>
+                    patchSearch({ provider: e.target.value as SearchSettings['provider'] })
+                  }
                 >
                   <option value="none">不启用原生搜索</option>
                   <option value="native">模型原生搜索</option>

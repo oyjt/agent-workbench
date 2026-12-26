@@ -24,8 +24,20 @@ export async function startWebModel() {
         : '原生搜索未启用'
       const citations = searched
         ? [
-            { type: 'url_citation', start_index: 6, end_index: 39, url: 'https://example.com/source', title: 'E2E 来源' },
-            { type: 'url_citation', start_index: 46, end_index: 80, url: 'https://example.com/another', title: '第二来源' },
+            {
+              type: 'url_citation',
+              start_index: 6,
+              end_index: 39,
+              url: 'https://example.com/source',
+              title: 'E2E 来源',
+            },
+            {
+              type: 'url_citation',
+              start_index: 46,
+              end_index: 80,
+              url: 'https://example.com/another',
+              title: '第二来源',
+            },
           ]
         : []
       const response = {
@@ -34,22 +46,42 @@ export async function startWebModel() {
         created_at: 1,
         status: 'completed',
         output: [],
-        usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 20, output_tokens_details: { reasoning_tokens: 0 } },
+        usage: {
+          input_tokens: 10,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens: 20,
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
       }
-      const item = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [{ type: 'output_text', text, annotations: citations }] }
+      const item = {
+        type: 'message',
+        id: 'msg_fixture',
+        role: 'assistant',
+        content: [{ type: 'output_text', text, annotations: citations }],
+      }
       const index = { item_id: 'msg_fixture', output_index: 0, content_index: 0 }
       const events = [
         { type: 'response.created', response: { ...response, status: 'in_progress', usage: null } },
         { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
-        { type: 'response.content_part.added', ...index, part: { type: 'output_text', text: '', annotations: [] } },
+        {
+          type: 'response.content_part.added',
+          ...index,
+          part: { type: 'output_text', text: '', annotations: [] },
+        },
         { type: 'response.output_text.delta', ...index, delta: text },
-        ...citations.map((annotation, annotation_index) => ({ type: 'response.output_text.annotation.added', ...index, annotation_index, annotation })),
+        ...citations.map((annotation, annotation_index) => ({
+          type: 'response.output_text.annotation.added',
+          ...index,
+          annotation_index,
+          annotation,
+        })),
         { type: 'response.output_text.done', ...index, text },
         { type: 'response.output_item.done', output_index: 0, item },
         { type: 'response.completed', response: { ...response, output: [item] } },
       ]
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      for (const [sequence_number, event] of events.entries()) res.write('data: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n')
+      for (const [sequence_number, event] of events.entries())
+        res.write('data: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n')
       res.end('data: [DONE]\n\n')
       return
     }
@@ -81,40 +113,40 @@ export async function startWebModel() {
         name: wantsFetch
           ? 'web_fetch'
           : wantsQuestion
-              ? 'ask_user'
-              : wantsJob
-                ? 'start_job'
-                : wantsPlan
-                  ? 'update_plan'
-                  : wantsArtifact
-                    ? 'artifact_create'
-                    : 'replace_text',
+            ? 'ask_user'
+            : wantsJob
+              ? 'start_job'
+              : wantsPlan
+                ? 'update_plan'
+                : wantsArtifact
+                  ? 'artifact_create'
+                  : 'replace_text',
         arguments: JSON.stringify(
           wantsFetch
             ? { url: 'http://127.0.0.1/fetch-test' }
             : wantsQuestion
-                ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
-                : wantsJob
-                  ? { name: 'check' }
-                  : wantsPlan
+              ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+              : wantsJob
+                ? { name: 'check' }
+                : wantsPlan
+                  ? {
+                      items: [
+                        { id: 'read', title: '阅读需求', status: 'succeeded' },
+                        { id: 'verify', title: '检查结果', status: 'pending' },
+                      ],
+                    }
+                  : wantsArtifact
                     ? {
-                        items: [
-                          { id: 'read', title: '阅读需求', status: 'succeeded' },
-                          { id: 'verify', title: '检查结果', status: 'pending' },
-                        ],
+                        name: '交付.md',
+                        content:
+                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
                       }
-                    : wantsArtifact
-                      ? {
-                          name: '交付.md',
-                          content:
-                            '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
-                        }
-                      : {
-                          path: 'sample.txt',
-                          expectedSha: fixtureHash,
-                          oldText: 'version=1',
-                          newText: 'version=2',
-                        }
+                    : {
+                        path: 'sample.txt',
+                        expectedSha: fixtureHash,
+                        oldText: 'version=1',
+                        newText: 'version=2',
+                      }
         ),
       },
     }
@@ -171,17 +203,12 @@ export async function startWebModel() {
                   '<img src="https://evil.example/raw.png" onerror="alert(1)">',
                 ].join('\n')
               : last?.role === 'tool' && String(last.content).includes('方案 B')
-                  ? '已选择：方案 B'
-                  : '任务完成：已处理'
+                ? '已选择：方案 B'
+                : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsFetch ||
-        wantsTool ||
-        wantsPlan ||
-        wantsJob ||
-        wantsQuestion ||
-        wantsArtifact
+        wantsFetch || wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsArtifact
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],
