@@ -50,7 +50,7 @@ jobs:
             "$chrome" --version
             echo "CHROMIUM_PATH=$chrome" >> "$GITHUB_ENV"
           fi
-      - run: pnpm exec playwright test --max-failures=1
+      - run: pnpm exec playwright test
         if: matrix.node == '24.x' || matrix.node == '22.18.0'
       - run: pnpm benchmark
         if: matrix.node == '24.x'
