@@ -58,6 +58,19 @@ it('真实 SDK 计划工具、逐步持久化检查点与 SQLite 重开恢复', 
     expect(store.plan(run.id)).toEqual(plan)
     const events = store.events('s', run.id)
     expect(events.map((x) => x.type)).toContain('model.checkpoint')
+    expect(events.map((x) => x.type)).toEqual(
+      expect.arrayContaining([
+        'model.started',
+        'model.finished',
+        'tool.execution.started',
+        'tool.execution.finished',
+      ])
+    )
+    expect(events.find((e) => e.type === 'tool.execution.finished')?.data).toMatchObject({
+      tool: 'update_plan',
+      status: 'completed',
+      durationMs: expect.any(Number),
+    })
     expect(events.findIndex((x) => x.type === 'model.response')).toBeLessThan(
       events.findIndex((x) => x.type === 'plan.updated')
     )

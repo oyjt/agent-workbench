@@ -15,22 +15,15 @@ export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolS
           ...definition,
           execute: async (input: unknown, options: Parameters<NonNullable<typeof execute>>[1]) => {
             const start = performance.now()
-            store.db
-              .prepare(`INSERT INTO tool_timings(run,attempt,call_id,tool,started,status)
-        VALUES (?,?,?,?,?,'started')`)
-              .run(run.id, run.attempts, options.toolCallId, name, Date.now())
+            store.startToolTiming(run, options.toolCallId, name)
             const finish = (status: 'completed' | 'failed' | 'cancelled') =>
-              store.db
-                .prepare(`
-        UPDATE tool_timings SET status=?,duration=? WHERE run=? AND attempt=? AND call_id=? AND status='started'
-      `)
-                .run(
-                  status,
-                  Math.max(0, Math.round(performance.now() - start)),
-                  run.id,
-                  run.attempts,
-                  options.toolCallId
-                )
+              store.finishToolTiming(
+                run,
+                options.toolCallId,
+                name,
+                status,
+                Math.max(0, Math.round(performance.now() - start))
+              )
             try {
               const result = await execute(input, options)
               finish(

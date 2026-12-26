@@ -653,7 +653,11 @@ export class AppStore {
           'UPDATE chat_approvals SET decision=?,answer=? WHERE run=? AND id=? AND decision IS NULL'
         )
         .run(decision, response, String(previous.run), approvalId)
-      this.event(String(previous.run), 'approval.decided', { id: approvalId, allow })
+      this.event(String(previous.run), 'approval.decided', {
+        id: approvalId,
+        allow,
+        tool: String(previous.tool),
+      })
     })
   }
   /** 已批准且已消费的回答只读、可重复取得，不发起外部操作。 */
@@ -972,7 +976,7 @@ export class AppStore {
             ),
           }
         : null
-      this.db
+      const inserted = this.db
         .prepare(
           "INSERT OR IGNORE INTO model_calls(run,attempt,call_id,provider,model,started,tool_count,status,tool_manifest,tool_delta) VALUES(?,?,?,?,?,?,?,'started',?,?)"
         )
@@ -987,16 +991,65 @@ export class AppStore {
           JSON.stringify(manifest),
           delta ? JSON.stringify(delta) : null
         )
+      if (inserted.changes === 1)
+        this.event(run.id, 'model.started', {
+          callId: call.callId,
+          attempt: run.attempts,
+          provider: call.provider,
+          model: call.modelId,
+        })
     })
   }
   finishModelCall(run: ChatRun, callId: string, usage: UsageMetric) {
     this.transaction(() => {
       this.own(run.id)
-      this.db
+      const updated = this.db
         .prepare(
           "UPDATE model_calls SET status='completed',usage=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
         )
         .run(JSON.stringify(metricSchema.parse(usage)), run.id, run.attempts, callId)
+      if (updated.changes === 1)
+        this.event(run.id, 'model.finished', {
+          callId,
+          attempt: run.attempts,
+          durationMs: usage.durationMs,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+        })
+    })
+  }
+  /** 事件只记录本地执行边界；无输入/输出或凭据，未知结束状态不推测。 */
+  startToolTiming(run: ChatRun, callId: string, tool: string) {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO tool_timings(run,attempt,call_id,tool,started,status) VALUES (?,?,?,?,?,'started')"
+        )
+        .run(run.id, run.attempts, callId, tool, Date.now())
+      this.event(run.id, 'tool.execution.started', { callId, tool, attempt: run.attempts })
+    })
+  }
+  finishToolTiming(
+    run: ChatRun,
+    callId: string,
+    tool: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    durationMs: number
+  ) {
+    this.transaction(() => {
+      const updated = this.db
+        .prepare(
+          "UPDATE tool_timings SET status=?,duration=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
+        )
+        .run(status, durationMs, run.id, run.attempts, callId)
+      if (updated.changes === 1)
+        this.event(run.id, 'tool.execution.finished', {
+          callId,
+          tool,
+          attempt: run.attempts,
+          status,
+          durationMs,
+        })
     })
   }
   modelCalls(session: string): CallMetric[] {
