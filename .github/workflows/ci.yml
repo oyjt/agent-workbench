@@ -52,6 +52,9 @@ jobs:
           fi
       - run: pnpm exec playwright test
         if: matrix.node == '24.x' || matrix.node == '22.18.0'
+      - name: Deterministic Agent Evaluation (no paid calls)
+        if: matrix.node == '24.x'
+        run: pnpm eval
       - run: pnpm benchmark
         if: matrix.node == '24.x'
       - uses: actions/upload-artifact@v4

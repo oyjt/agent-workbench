@@ -2,7 +2,7 @@
 
 本地优先的多模型通用 Agent 工作台。基于 Vercel AI SDK 7、TypeScript、Node.js、SQLite，统一 CLI 与 Web 的模型调用、工具执行、持久化和人工审批。
 
-> 当前开发版本 v0.9.0。面向受信任的本地工作环境，不默认开放公网。
+> 当前开发版本 v1.0.0（P0 验收；未发布 Release）。面向受信任的本地工作环境，不默认开放公网。
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ pnpm chat --help
 
 - **对话界面**：统一双栏布局、可折叠侧栏、独立配色和明暗模式、流式 Markdown、单条回复 Markdown 下载、代码复制下载、KaTeX 公式、Mermaid、中文排版、安全图片策略。
 - **真实文件变更**：内置创建/修改工具审批前显示 SHA 绑定的拟议 Diff，实际写入核实后才显示已验证变更；过期批准失效，非原生 Shell/MCP 操作不伪造差异。
-- **会话产物**：Agent 创建的文本文件可预览、编辑、下载，基于会话隔离和版本保护。[使用指南](docs/guides/artifacts.md)
+- **会话产物**：Agent 经审批创建的文本与真实 PDF/DOCX/XLSX 产物；文本按类型预览、编辑及下载，二进制经验证后下载，均基于会话隔离与版本保护。[使用指南](docs/guides/artifacts.md)
 - **会话管理**：标题及正文搜索（Cmd/Ctrl+K）、日期分组、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
 - **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置；支持 UTF-8/CSV、PDF、DOCX、XLSX 文本提取和模型明确支持的图片（选择、拖放或粘贴）。
 - **Agent**：官方 ToolLoopAgent、Skills、MCP、动态计划、结构化人工提问、受限子 Agent 与后台固定命令、执行详情及 Token 用量。
@@ -92,7 +92,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 ### 文档、产物与任务中心
 
 - [文档读取](docs/guides/document-reader.md)：PDF、DOCX、XLSX 真实文本提取与 CSV，服务端限额，历史保留提取文字。
-- [文本产物](docs/guides/artifacts.md)：经审批生成、预览、安全编辑和下载会话文本文件。
+- [会话产物](docs/guides/artifacts.md)：经审批生成、静态隔离预览、安全文本编辑、真实二进制文件下载。
 - [浏览器操作](docs/guides/browser.md)：显式配置官方 Playwright MCP，不额外安装默认浏览器工具或绕过审批。
 - [记忆、任务与观测](docs/agent-memory-task-center.md)：用户显式保存/删除的同配置 SQLite FTS5 记忆，跨会话任务入口，真实工具耗时与已有模型指标。
 
@@ -107,7 +107,7 @@ MIT License。
 ### P1 工作台增强
 
 - 工具管理：MCP 的真实连接诊断、有限 Schema 结构展示；Skills 元数据校验与安全文本预览，不执行技能、不安装插件。
-- 产物：Markdown、JSON、CSV、代码安全预览及原文切换，保持原有审批、版本检查及下载字节；HTML 仍不支持。
+- 产物：Markdown、JSON、CSV、代码安全预览及原文切换，保持原有审批、版本检查及下载字节；此为当时版本，v1.0 增加非执行 HTML/SVG 隔离静态预览。
 - 会话搜索：服务端单次真实文本摘要和高亮，打开结果即定位对应历史页；不检索隐藏的工具参数、附件、推理及未提交内容。200 条结果上限。
 - 记忆：用户确认后新增或编辑，记录实际来源、冻结配置作用域和版本，使用既有 FTS5 及事务，防止过期覆盖。
 - 任务中心：真实运行/后台命令筛选，直接定位原有审批卡；不新增调度器或自动执行。
@@ -130,7 +130,7 @@ MIT License。
 
 ### Agent Evaluation
 
-`pnpm eval` 运行无付费的确定性 SDK/真实本地协议和故障恢复评测，输出逐场景真实执行指标。真实模型评测需用户明确同意可能计费并选择已保存模型配置：`pnpm eval:live --confirm-paid --profile <ID>`，默认不进入 CI。仅发送合成测试材料，不访问用户真实工作区；额外原生搜索需显式 `--native-search` 且已有授权。见 [评测基线与范围](docs/research/agent-evaluation-v10.md)。
+`pnpm eval` 运行无付费的确定性 SDK/真实本地协议和故障恢复评测，输出逐场景真实执行指标。真实模型评测需用户明确同意可能计费并选择已保存模型配置：`pnpm eval:live --confirm-paid --profile <ID>`，真实付费请求默认不进入 CI。现有策略及更低预算仍生效，禁止的场景标为未运行。仅发送合成测试材料，不访问用户真实工作区；额外原生搜索需显式 `--native-search` 且已有授权。见 [评测基线与范围](docs/research/agent-evaluation-v10.md)。
 
 ### Provider 能力诊断
 
@@ -147,3 +147,13 @@ MIT License。
 
 ### 执行中待发送消息
 运行期间可在同一个输入框编写后续消息并加入队列（含原发送配置及附件），支持编辑、取消；只有本页发起且权威 Run 确认正常完成时才自动顺序发送。等待审批、暂停、停止、异常恢复、后台未完成和副作用不明确时暂停自动发送。停止后可继续编写补充指令，但需先恢复或放弃原任务再明确手动发出。队列最多 6 条，保存在当前页面内存，刷新不会自动重发；传输不确定消息需核实执行记录并确认后才可手动重发。
+
+
+### 安全产物预览与真实文档
+HTML/SVG 在「文件与产物」面板仅展示白名单静态结构，内嵌安全 CSS 可生效；预览使用不授予权限的 Sandbox iframe 和严格 CSP，源码/全屏/原始下载可切换。任意 JavaScript 无法证明 self-navigation/网络完全隔离，因此仅源码和下载；独立 CSS 亦仅源码与下载。
+
+开启 `AGENT_SKILLS_DIR=./skills` 可加载 `document-generation` Skill；请求 Agent 生成 PDF、DOCX、XLSX 时使用 `artifact_generate_document`，经现有审批、固定格式生成器与独立解析校验保存真实 SQLite BLOB。正文 API 与模型只接收元数据，二进制下载用真实 MIME、附件与 nosniff。PDF 默认仅 ASCII；中文 PDF 需管理员显式配置相应字体，详见 [会话产物](docs/guides/artifacts.md)。不支持 PPTX、任意脚本或 Office 宏/公式。
+
+## v1.0.0 P0 验收
+
+查看 [完整验收报告](docs/research/v10-p0-acceptance.md)：A–G 逐阶段实施、真实浏览器与文件证据、评测及性能对比、安全边界与剩余风险。保留 Final v1.0 UI、原 Agent Runtime、SQLite、官方 AI SDK 与权限账本，不新增工作流引擎、数据库迁移/备份、账户系统或在线 IDE。当前只交付 P0 开发分支，P1 待确认。

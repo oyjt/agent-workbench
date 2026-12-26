@@ -21,7 +21,9 @@ type Measurement = {
   calls: number | null
   inputTokens: number | null
   outputTokens: number | null
-  reportedCalls?: number
+  completedCalls?: number
+  inputTokenReports?: number
+  outputTokenReports?: number
   knownInputTokens?: number
   knownOutputTokens?: number
 }
@@ -93,7 +95,9 @@ function runUsage(store: AppStore, session: string): Measurement {
   const value = store.usage(session).session
   return {
     calls: value.calls,
-    reportedCalls: value.completed,
+    completedCalls: value.completed,
+    inputTokenReports: value.coverage.inputTokens,
+    outputTokenReports: value.coverage.outputTokens,
     knownInputTokens: value.knownTotals.inputTokens,
     knownOutputTokens: value.knownTotals.outputTokens,
     inputTokens: value.totals.inputTokens,

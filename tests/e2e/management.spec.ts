@@ -16,9 +16,19 @@ test('真实 MCP 连接测试与 Schema，Skill 预览及无效校验', async ({
   if (process.env.AW_SCREENSHOTS)
     await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-a-mcp.png') })
   await page.getByRole('button', { name: 'Skills', exact: true }).click()
-  await expect(page.getByText('校验通过', { exact: true })).toBeVisible()
+  // 仓库文档生成 Skill 是新增的真实已校验技能；保留旧技能和无效技能的独立断言。
+  const browserSkill = page
+    .locator('section')
+    .filter({ has: page.getByText('browser-skill', { exact: true }) })
+  const documentSkill = page
+    .locator('section')
+    .filter({ has: page.getByText('document-generation', { exact: true }) })
+  await expect(browserSkill.getByText('校验通过', { exact: true })).toBeVisible()
+  await expect(documentSkill.getByText('校验通过', { exact: true })).toBeVisible()
+  await documentSkill.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(documentSkill.locator('pre')).toContainText('artifact_generate_document')
   await expect(page.getByText('元数据无效或文件不可读', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '预览', exact: true }).click()
+  await browserSkill.getByRole('button', { name: '预览', exact: true }).click()
   await expect(page.getByText(/技能正文 <script>doNotExecute/)).toBeVisible()
   expect(await page.locator('script').filter({ hasText: 'doNotExecute' }).count()).toBe(0)
   if (process.env.AW_SCREENSHOTS)

@@ -21,6 +21,8 @@
 - [扩展接口](development/extensions.md)
 
 ## 性能与研究
+- [v1.0.0 P0 完整验收](research/v10-p0-acceptance.md)
+- [Agent Eval 基线与真实评测](research/agent-evaluation-v10.md)
 - [缓存策略](performance/cache-optimization.md)
 - [确定性缓存实验](performance/cache-benchmark.md)
 - [参考项目与设计选择](research/reference-designs.md)
