@@ -1665,7 +1665,7 @@ function App() {
           role="status"
           aria-live="polite"
           className={
-            'fixed bottom-20 left-3 right-3 z-40 max-w-sm space-y-2 rounded-xl border bg-card p-3 shadow-md md:bottom-16 md:right-auto ' +
+            'fixed bottom-40 left-3 right-3 z-40 max-w-sm space-y-2 rounded-xl border bg-card p-3 shadow-md md:right-auto ' +
             (desktopCollapsed ? 'md:left-4' : 'md:left-[272px]')
           }
         >
