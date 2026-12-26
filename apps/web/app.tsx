@@ -139,6 +139,9 @@ function App() {
     [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
     [attachmentError, setAttachmentError] = useState('')
   const [caret, setCaret] = useState(0)
+  const [hasSelection, setHasSelection] = useState(false)
+  const cancelComposerSelection = useRef<() => void>(() => {})
+  const composerInteraction = useRef(0)
   const [composing, setComposing] = useState(false)
   const [settingsRequest, setSettingsRequest] = useState<number>()
   const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
@@ -363,6 +366,7 @@ function App() {
   const select = useCallback(
     async (id: string, searchLocator?: string, approvalRun?: string) => {
       if (busyRef.current || !confirmArtifact()) return
+      cancelComposerSelection.current()
       artifactDirty.current = false
       setApprovalTarget(undefined)
       const generation = ++selectionGeneration.current
@@ -428,8 +432,9 @@ function App() {
       setSidebar(false)
       if (old !== id) {
         const saved = drafts.current.get(id)
-        setPrompt(saved?.text ?? '')
-        setAttachments(saved?.files ?? [])
+        draftRef.current = { text: saved?.text ?? '', files: saved?.files ?? [] }
+        setPrompt(draftRef.current.text)
+        setAttachments(draftRef.current.files)
       }
       await list()
     },
@@ -442,6 +447,7 @@ function App() {
   }
   const newChat = useCallback(async () => {
     if (busyRef.current || createLock.current || !confirmArtifact()) return
+    cancelComposerSelection.current()
     createLock.current = true
     setCreating(true)
     try {
@@ -980,6 +986,17 @@ function App() {
     text: prompt,
     caret,
     composing,
+    hasSelection,
+    isCurrent: () => {
+      const input = promptRef.current
+      return (
+        currentRef.current?.id === current?.id &&
+        draftRef.current.text === prompt &&
+        input?.value === prompt &&
+        input.selectionStart === caret &&
+        input.selectionEnd === caret
+      )
+    },
     disabled: inputDisabled || attachmentBusy,
     workspaceAvailable,
     enabledCommand: commandEnabled,
@@ -990,15 +1007,23 @@ function App() {
       setPrompt(text)
       setCaret(nextCaret)
       const session = current?.id
+      const interaction = composerInteraction.current
       requestAnimationFrame(() => {
-        if (currentRef.current?.id === session) {
-          promptRef.current?.focus()
-          promptRef.current?.setSelectionRange(nextCaret, nextCaret)
+        if (
+          composerInteraction.current === interaction &&
+          currentRef.current?.id === session &&
+          draftRef.current.text === text &&
+          promptRef.current?.value === text
+        ) {
+          promptRef.current.focus()
+          promptRef.current.setSelectionRange(nextCaret, nextCaret)
         }
       })
     },
   })
+  cancelComposerSelection.current = shortcuts.cancelSelection
   useEffect(() => {
+    setHasSelection(false)
     setCaret(prompt.length)
     setComposing(false)
     setCompactRequest(undefined)
@@ -1158,6 +1183,7 @@ function App() {
   ])
 
   const submit = () => {
+    shortcuts.cancelSelection()
     const text = draftRef.current.text.trim(),
       files = draftRef.current.files
     if ((!text && !files.length) || inputDisabled || attachmentBusy || !currentRef.current) return
@@ -2049,25 +2075,32 @@ function App() {
                   aria-controls={shortcuts.visible ? 'composer-shortcut-options' : undefined}
                   aria-activedescendant={shortcuts.activeId}
                   onCompositionStart={() => {
+                    composerInteraction.current++
                     shortcuts.cancelSelection()
                     setComposing(true)
                   }}
                   onCompositionEnd={(e) => {
                     setComposing(false)
                     setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                    setHasSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd)
                   }}
                   onSelect={(e) => {
                     const next = e.currentTarget.selectionStart ?? e.currentTarget.value.length
-                    if (next !== caret) {
+                    const selected = next !== e.currentTarget.selectionEnd
+                    if (next !== caret || selected !== hasSelection) {
+                      composerInteraction.current++
                       shortcuts.cancelSelection()
                       setCaret(next)
+                      setHasSelection(selected)
                     }
                   }}
                   onChange={(e) => {
+                    composerInteraction.current++
                     shortcuts.cancelSelection()
                     draftRef.current = { ...draftRef.current, text: e.target.value }
                     setPrompt(e.target.value)
                     setCaret(e.target.selectionStart ?? e.target.value.length)
+                    setHasSelection(e.target.selectionStart !== e.target.selectionEnd)
                   }}
                   onKeyDown={(e) => {
                     if (shortcuts.handleKey(e)) return

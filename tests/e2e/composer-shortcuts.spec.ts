@@ -142,3 +142,78 @@ test('移动端触摸引用、取消及 IME；延迟旧搜索响应不污染新�
   await expect(prompt).toHaveValue('')
   await expect(suggestions).toHaveCount(0)
 })
+
+test('仅引用文件也可发送；非折叠选择不触发补全', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  const prompt = page.getByRole('textbox', { name: '输入消息' })
+  const suggestions = page.getByRole('listbox', { name: '文件建议' })
+  await prompt.fill('@index')
+  await expect(suggestions.getByRole('option', { name: /index.ts/ })).toBeVisible()
+  await prompt.press('Shift+ArrowLeft')
+  await expect(suggestions).toHaveCount(0)
+  await prompt.press('ArrowRight')
+  await expect(suggestions.getByRole('option', { name: /index.ts/ })).toBeVisible()
+  await prompt.press('Enter')
+  await expect(
+    page.getByRole('button', { name: '移除附件 reference-fixture/index.ts' })
+  ).toBeVisible()
+  await expect(prompt).toHaveValue('')
+  const submitted = page.waitForRequest((req) => req.url().endsWith('/chat'))
+  await page.getByRole('button', { name: '发送消息' }).click()
+  const body = (await submitted).postDataJSON()
+  expect(body.workspaceReferences).toEqual([
+    { path: 'reference-fixture/index.ts', sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  ])
+  expect(body.text).toBe('')
+  await expect(page.getByText(/reference-fixture\/index.ts.*工作区引用快照/).first()).toBeVisible()
+})
+
+test('选择文件后真实预览请求未完成，切换会话不应将引用写入新旧草稿', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  const prompt = page.getByRole('textbox', { name: '输入消息' })
+  const before = await page.evaluate(() => localStorage.getItem('aw-session'))
+  let requested = false
+  let releasePreview!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releasePreview = resolve
+  })
+  await page.route('**/workspace/file?*', async (route) => {
+    requested = true
+    await gate
+    try {
+      await route.continue()
+    } catch {
+      /* browser cancelled stale file preview */
+    }
+  })
+  await prompt.fill('@index')
+  await expect(page.getByRole('option', { name: /index.ts/ })).toBeVisible()
+  await prompt.press('Enter')
+  await expect.poll(() => requested).toBe(true)
+  try {
+    await freshBrowserSession(page)
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('aw-session')))
+      .not.toBe(before)
+    await prompt.fill('新会话草稿')
+  } finally {
+    releasePreview()
+  }
+  await expect(prompt).toHaveValue('新会话草稿')
+  await expect(
+    page.getByRole('button', { name: '移除附件 reference-fixture/index.ts' })
+  ).toHaveCount(0)
+  // 返回原会话时保留实际输入，不自动插入迟到的引用。
+  await page
+    .getByRole('navigation', { name: '历史会话' })
+    .getByRole('button', { name: '新对话', exact: true })
+    .nth(1)
+    .click()
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('aw-session'))).toBe(before)
+  await expect(prompt).toHaveValue('@index')
+  await expect(
+    page.getByRole('button', { name: '移除附件 reference-fixture/index.ts' })
+  ).toHaveCount(0)
+})

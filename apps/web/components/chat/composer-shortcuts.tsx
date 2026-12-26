@@ -17,6 +17,8 @@ export function useComposerShortcuts({
   text,
   caret,
   composing,
+  hasSelection,
+  isCurrent,
   disabled,
   workspaceAvailable,
   enabledCommand,
@@ -28,6 +30,8 @@ export function useComposerShortcuts({
   text: string
   caret: number
   composing: boolean
+  hasSelection: boolean
+  isCurrent: () => boolean
   disabled: boolean
   workspaceAvailable: boolean
   enabledCommand: (id: ShortcutCommand) => boolean
@@ -59,6 +63,7 @@ export function useComposerShortcuts({
     !!token &&
     !disabled &&
     !composing &&
+    !hasSelection &&
     dismissed !== key &&
     (token.kind === 'mention' ? !!session && workspaceAvailable : commands.length > 0)
   const mention = visible && token?.kind === 'mention'
@@ -75,8 +80,9 @@ export function useComposerShortcuts({
     cancelSelection()
     setActive(0)
     setSelectError('')
-    if (!mention || !session || !token) return
+    // 失效的选择范围/令牌不保留旧结果，避免重新打开时选择过期项。
     setSearch(undefined)
+    if (!mention || !session || !token) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
       void api<WorkspaceFileSuggestions>(
@@ -108,7 +114,7 @@ export function useComposerShortcuts({
     setDismissed(key)
   }
   async function choose(option: number) {
-    if (!visible || !token || selecting || !options[option]) return
+    if (!visible || !token || selecting || !options[option] || !isCurrent()) return
     if (token.kind === 'command') {
       const command = commands[option]
       if (!command || !enabledCommand(command.id)) return
@@ -136,7 +142,8 @@ export function useComposerShortcuts({
         latest.current.session !== session ||
         latest.current.disabled ||
         latest.current.composing ||
-        !latest.current.workspaceAvailable
+        !latest.current.workspaceAvailable ||
+        !isCurrent()
       )
         return
       if (file.path !== filePath || !onReference(file)) return
