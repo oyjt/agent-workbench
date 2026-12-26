@@ -143,6 +143,66 @@ export const themeFamilies: ThemeFamily[] = [
     }
   ),
   family(
+    'zinc',
+    'Zinc',
+    { primary: '#3f3f46', sidebar: '#f4f4f5', message: '#f4f4f5', accent: '#e4e4e7' },
+    {
+      primary: '#d4d4d8',
+      primaryForeground: '#18181b',
+      sidebar: '#18181b',
+      accent: '#27272a',
+      message: '#27272a',
+    }
+  ),
+  family(
+    'blue',
+    'Blue',
+    { primary: '#315f9b', sidebar: '#f3f7fc', message: '#edf4fc', accent: '#e4eefb' },
+    {
+      primary: '#a7c9ff',
+      primaryForeground: '#14243c',
+      sidebar: '#171e29',
+      accent: '#293950',
+      message: '#25344a',
+    }
+  ),
+  family(
+    'sage',
+    'Sage',
+    { primary: '#416748', sidebar: '#f5f8f4', message: '#edf4ea', accent: '#e3eee1' },
+    {
+      primary: '#b2d6b1',
+      primaryForeground: '#1c3321',
+      sidebar: '#1b241d',
+      accent: '#2b3e2e',
+      message: '#283b2c',
+    }
+  ),
+  family(
+    'rose',
+    'Rose',
+    { primary: '#9d4362', sidebar: '#fcf5f6', message: '#f9edf1', accent: '#f3e2e8' },
+    {
+      primary: '#efb8c9',
+      primaryForeground: '#391b26',
+      sidebar: '#2b1b22',
+      accent: '#422a36',
+      message: '#3d2831',
+    }
+  ),
+  family(
+    'violet',
+    'Violet',
+    { primary: '#7153a1', sidebar: '#f8f5fc', message: '#f1ebf9', accent: '#eae1f5' },
+    {
+      primary: '#cbb6f5',
+      primaryForeground: '#2a1c42',
+      sidebar: '#241d30',
+      accent: '#3b2d52',
+      message: '#342847',
+    }
+  ),
+  family(
     'workbench',
     'Workbench',
     {},

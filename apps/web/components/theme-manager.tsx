@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Download, Monitor, Moon, Palette, Sun, Upload } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Check, Download, Monitor, Moon, Sun, Upload } from 'lucide-react'
 import {
   builtInThemes,
   classicThemes,
@@ -11,14 +11,9 @@ import {
   type Theme,
   type ThemeMode,
 } from '@agent-workbench/protocol/theme'
+import { DropdownMenu } from 'radix-ui'
 import { Button } from './ui/button.tsx'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from './ui/dialog.tsx'
+import { DialogFooter } from './ui/dialog.tsx'
 
 type DisplayMode = ThemeMode | 'system'
 type Appearance = { style: string; mode: DisplayMode }
@@ -83,7 +78,18 @@ function readCustom(): Theme[] {
   }
 }
 
-export function ThemeManager({ extensionThemes = [] }: { extensionThemes?: Theme[] }) {
+export function ThemeManager({
+  extensionThemes = [],
+  settings,
+}: {
+  extensionThemes?: Theme[]
+  settings: (props: {
+    appearance: ReactNode
+    appearanceOpen: boolean
+    onAppearanceClose: () => void
+    onAppearanceStart: () => void
+  }) => ReactNode
+}) {
   const [appearance, setAppearance] = useState(readAppearance)
   const [system, setSystem] = useState(systemMode)
   const [custom, setCustom] = useState(readCustom)
@@ -173,164 +179,256 @@ export function ThemeManager({ extensionThemes = [] }: { extensionThemes?: Theme
       className="rounded-xl border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-accent"
       onClick={() => selectStyle(id)}
     >
-      <div className="mb-2 flex gap-1.5" aria-hidden="true">
-        {(['background', 'sidebar', 'primary', 'accent', 'success'] as const).map((token) => (
+      <div
+        aria-hidden="true"
+        className="mb-2 flex h-20 overflow-hidden rounded-md border"
+        style={{ backgroundColor: theme.tokens.background, borderColor: theme.tokens.border }}
+      >
+        <div className="w-1/3 space-y-1 p-2" style={{ backgroundColor: theme.tokens.sidebar }}>
+          <div className="h-2 w-4 rounded" style={{ backgroundColor: theme.tokens.primary }} />
+          {[0, 1].map((i) => (
+            <div
+              key={i}
+              className="h-1 w-full rounded"
+              style={{ backgroundColor: theme.tokens.border }}
+            />
+          ))}
+        </div>
+        <div className="flex flex-1 flex-col gap-2 p-2">
           <span
-            key={token}
-            className="size-5 rounded-md border"
-            style={{ backgroundColor: theme.tokens[token] }}
+            className="ml-auto h-3 w-1/2 rounded"
+            style={{ backgroundColor: theme.tokens.message }}
           />
-        ))}
+          <span
+            className="h-1 w-3/4 rounded"
+            style={{ backgroundColor: theme.tokens.mutedForeground }}
+          />
+          <div
+            className="mt-auto flex justify-end rounded border p-1"
+            style={{ borderColor: theme.tokens.border }}
+          >
+            <span
+              className="size-3 rounded-full"
+              style={{ backgroundColor: theme.tokens.primary }}
+            />
+          </div>
+        </div>
       </div>
       <span className="font-medium">{theme.name}</span>
       {selected.style === id && !draft && <Check className="ml-1 inline size-3 text-primary" />}
     </button>
   )
-  return (
+  const appearancePanel = (
     <>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="aw-action"
-        title="主题设置"
-        aria-label="主题设置"
-        onClick={() => setOpen(true)}
-      >
-        <Palette className="size-4" />
-      </Button>
-      <Dialog open={open} onOpenChange={close}>
-        <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl">
-          <DialogTitle>外观设置</DialogTitle>
-          <DialogDescription>风格与显示模式独立选择，不影响模型或会话。</DialogDescription>
-          {error && (
-            <p role="alert" className="rounded-lg bg-muted p-2 text-sm text-error">
-              {error}
-            </p>
-          )}
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-medium">显示模式</h3>
-            <div className="flex rounded-lg border p-1" aria-label="显示模式">
-              {(
-                [
-                  { id: 'system', name: '系统', Icon: Monitor },
-                  { id: 'light', name: '浅色', Icon: Sun },
-                  { id: 'dark', name: '深色', Icon: Moon },
-                ] as const
-              ).map(({ id, name, Icon }) => (
-                <Button
-                  key={id}
-                  variant={selected.mode === id ? 'secondary' : 'ghost'}
-                  size="sm"
-                  aria-pressed={selected.mode === id}
-                  disabled={!themeFamilies.some((f) => f.id === selected.style)}
-                  onClick={() => {
-                    setDraft(null)
-                    setPreview({ ...selected, mode: id })
-                  }}
-                >
-                  <Icon size={14} />
-                  {name}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <h3 className="text-sm font-medium">内置风格</h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {themeFamilies.map((family) => card(family.id, family[mode]))}
-          </div>
-          <h3 className="text-sm font-medium">经典与自定义主题</h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {[...classicThemes, ...extras].map((theme) => card(theme.id, theme))}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="file"
-              accept=".json,application/json"
-              aria-label="导入主题文件"
-              ref={input}
-              className="hidden"
-              onChange={async (event) => {
-                const file = event.target.files?.[0]
-                if (file)
-                  try {
-                    if (file.size > 64_000) throw Error('主题文件过大')
-                    setDraft(parseCustomTheme(JSON.parse(await file.text())))
-                    setError('')
-                  } catch (e) {
-                    setError(e instanceof Error ? e.message : '主题文件无效')
-                  }
-                event.target.value = ''
-              }}
-            />
-            <Button variant="outline" size="sm" onClick={() => input.current?.click()}>
-              <Upload size={16} />
-              导入 JSON
-            </Button>
-            <Button variant="outline" size="sm" onClick={exportTheme}>
-              <Download size={16} />
-              导出当前
-            </Button>
+      <h2 className="text-lg font-semibold">外观</h2>
+      <p className="text-sm text-muted-foreground">
+        主题配色与显示模式独立，应用前可实时预览。
+      </p>{' '}
+      {error && (
+        <p role="alert" className="rounded-lg bg-muted p-2 text-sm text-error">
+          {error}
+        </p>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">显示模式</h3>
+        <div className="flex rounded-lg border p-1" aria-label="显示模式">
+          {(
+            [
+              { id: 'system', name: '系统', Icon: Monitor },
+              { id: 'light', name: '浅色', Icon: Sun },
+              { id: 'dark', name: '深色', Icon: Moon },
+            ] as const
+          ).map(({ id, name, Icon }) => (
             <Button
-              variant="outline"
+              key={id}
+              variant={selected.mode === id ? 'secondary' : 'ghost'}
               size="sm"
-              onClick={() =>
-                setDraft({
-                  ...structuredClone(active),
-                  id: 'custom-' + crypto.randomUUID().slice(0, 8),
-                  name: '我的主题',
-                })
-              }
+              aria-pressed={selected.mode === id}
+              disabled={!themeFamilies.some((f) => f.id === selected.style)}
+              onClick={() => {
+                setDraft(null)
+                setPreview({ ...selected, mode: id })
+              }}
             >
-              创建自定义主题
+              <Icon size={14} />
+              {name}
             </Button>
-          </div>
-          {draft && (
-            <section className="rounded-xl border p-3">
-              <label className="block text-sm">
-                主题名称
+          ))}
+        </div>
+      </div>
+      <h3 className="text-sm font-medium">主题配色</h3>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {themeFamilies
+          .filter((f) => ['neutral', 'zinc', 'blue', 'sage', 'rose', 'violet'].includes(f.id))
+          .map((family) => card(family.id, family[mode]))}
+      </div>
+      <details>
+        {' '}
+        <summary className="cursor-pointer text-sm font-medium">经典与自定义主题</summary>
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {themeFamilies
+            .filter((f) => !['neutral', 'zinc', 'blue', 'sage', 'rose', 'violet'].includes(f.id))
+            .map((f) => card(f.id, f[mode]))}
+          {[...classicThemes, ...extras].map((theme) => card(theme.id, theme))}
+        </div>
+      </details>
+      <div className="flex flex-wrap gap-2">
+        <input
+          type="file"
+          accept=".json,application/json"
+          aria-label="导入主题文件"
+          ref={input}
+          className="hidden"
+          onChange={async (event) => {
+            const file = event.target.files?.[0]
+            if (file)
+              try {
+                if (file.size > 64_000) throw Error('主题文件过大')
+                setDraft(parseCustomTheme(JSON.parse(await file.text())))
+                setError('')
+              } catch (e) {
+                setError(e instanceof Error ? e.message : '主题文件无效')
+              }
+            event.target.value = ''
+          }}
+        />
+        <Button variant="outline" size="sm" onClick={() => input.current?.click()}>
+          <Upload size={16} />
+          导入 JSON
+        </Button>
+        <Button variant="outline" size="sm" onClick={exportTheme}>
+          <Download size={16} />
+          导出当前
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            setDraft({
+              ...structuredClone(active),
+              id: 'custom-' + crypto.randomUUID().slice(0, 8),
+              name: '我的主题',
+            })
+          }
+        >
+          创建自定义主题
+        </Button>
+      </div>
+      {draft && (
+        <section className="rounded-xl border p-3">
+          <label className="block text-sm">
+            主题名称
+            <input
+              aria-label="自定义主题名称"
+              className="ml-2 rounded-md border bg-card px-2 py-1"
+              value={draft.name}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            />
+          </label>
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {tokenNames.map((name) => (
+              <label className="flex items-center justify-between gap-2 text-xs" key={name}>
+                {labels[name]}
                 <input
-                  aria-label="自定义主题名称"
-                  className="ml-2 rounded-md border bg-card px-2 py-1"
-                  value={draft.name}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  aria-label={labels[name]}
+                  type="color"
+                  className="h-7 w-10"
+                  value={draft.tokens[name]}
+                  onChange={(e) =>
+                    setDraft({ ...draft, tokens: { ...draft.tokens, [name]: e.target.value } })
+                  }
                 />
               </label>
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {tokenNames.map((name) => (
-                  <label className="flex items-center justify-between gap-2 text-xs" key={name}>
-                    {labels[name]}
-                    <input
-                      aria-label={labels[name]}
-                      type="color"
-                      className="h-7 w-10"
-                      value={draft.tokens[name]}
-                      onChange={(e) =>
-                        setDraft({ ...draft, tokens: { ...draft.tokens, [name]: e.target.value } })
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
-            </section>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => close(false)}>
-              取消预览
-            </Button>
-            <Button
-              onClick={() => {
-                if (draft) save(draft)
-                else {
-                  setAppearance(selected)
-                  close(false)
-                }
+            ))}
+          </div>
+        </section>
+      )}
+      <DialogFooter className="sticky bottom-0 z-10 border-t bg-card py-3">
+        <Button variant="outline" onClick={() => close(false)}>
+          取消预览
+        </Button>
+        <Button
+          onClick={() => {
+            if (draft) {
+              save(draft)
+            } else {
+              setAppearance(selected)
+              close(false)
+            }
+          }}
+        >
+          {draft ? '保存自定义主题' : '应用主题'}
+        </Button>
+      </DialogFooter>
+    </>
+  )
+  return (
+    <>
+      {settings({
+        appearance: appearancePanel,
+        appearanceOpen: open,
+        onAppearanceClose: () => close(false),
+        onAppearanceStart: () => setOpen(true),
+      })}
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="外观"
+            aria-label="外观"
+            className="aw-action"
+          >
+            {appearance.mode === 'system' ? (
+              <Monitor size={17} />
+            ) : appearance.mode === 'dark' ? (
+              <Moon size={17} />
+            ) : (
+              <Sun size={17} />
+            )}
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            sideOffset={6}
+            className="z-50 min-w-40 rounded-lg border bg-popover p-1 shadow-lg"
+          >
+            <DropdownMenu.RadioGroup
+              value={appearance.mode}
+              onValueChange={(v) => {
+                if (themeFamilies.some((f) => f.id === appearance.style))
+                  setAppearance({ ...appearance, mode: v as DisplayMode })
               }}
             >
-              {draft ? '保存自定义主题' : '应用主题'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              {(
+                [
+                  ['light', '浅色'],
+                  ['dark', '深色'],
+                  ['system', '跟随系统'],
+                ] as const
+              ).map(([id, label]) => (
+                <DropdownMenu.RadioItem
+                  key={id}
+                  value={id}
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm data-[highlighted]:bg-accent"
+                >
+                  <DropdownMenu.ItemIndicator>
+                    <Check size={14} />
+                  </DropdownMenu.ItemIndicator>
+                  {label}
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+            <DropdownMenu.Separator className="my-1 border-t" />
+            <DropdownMenu.Item
+              onSelect={() => setOpen(true)}
+              className="cursor-pointer rounded-md px-3 py-2 text-sm data-[highlighted]:bg-accent"
+            >
+              主题设置
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     </>
   )
 }

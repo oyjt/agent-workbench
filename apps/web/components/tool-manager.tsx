@@ -1,11 +1,9 @@
-import { useState } from 'react'
-import { Wrench } from 'lucide-react'
+import { useState, useEffect } from 'react'
 import type { ToolInfo } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
-import { Button } from './ui/button.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
-export function ToolManager({ session }: { session?: string }) {
+export function ToolManager({ session, request }: { session?: string; request?: number }) {
   const [open, setOpen] = useState(false),
     [items, setItems] = useState<ToolInfo[]>([]),
     [error, setError] = useState('')
@@ -21,18 +19,12 @@ export function ToolManager({ session }: { session?: string }) {
       setError('无法读取当前工具列表')
     }
   }
+  useEffect(() => {
+    if (request) void show()
+  }, [request])
   return (
     <>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className="aw-action"
-        title="工具管理"
-        aria-label="工具管理"
-        onClick={() => void show()}
-      >
-        <Wrench size={16} />
-      </Button>
+      {' '}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[82dvh] overflow-auto sm:max-w-xl">
           <DialogTitle>工具管理</DialogTitle>

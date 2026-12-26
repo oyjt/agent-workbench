@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import {
   BrainCircuit,
+  SquareCheck,
   Check,
   Copy,
   FileCode2,
@@ -276,7 +277,7 @@ export const Message = memo(function Message({
               : 'mb-2 flex items-center gap-2 text-xs font-semibold text-muted-foreground'
           }
         >
-          {!user && <BrainCircuit size={17} />}
+          {!user && <SquareCheck size={17} strokeWidth={1.75} />}
           {user ? '你' : '助手'}
           {streaming && !user ? (
             <span className="size-1.5 animate-pulse rounded-full bg-primary" />

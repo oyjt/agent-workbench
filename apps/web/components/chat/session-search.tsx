@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Search } from 'lucide-react'
-import { api, type Listing } from '../../lib/api.ts'
+import { api, path, type Session, type Listing } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/dialog.tsx'
 export function SessionSearch({
@@ -9,7 +9,9 @@ export function SessionSearch({
   onSelect,
   busy,
   onRestore,
+  initialArchived = false,
 }: {
+  initialArchived?: boolean
   open: boolean
   onOpen: (v: boolean) => void
   onSelect: (id: string) => void
@@ -21,12 +23,20 @@ export function SessionSearch({
     [results, setResults] = useState<Listing['sessions']>([]),
     [index, setIndex] = useState(0),
     [loading, setLoading] = useState(false),
-    [error, setError] = useState('')
+    [error, setError] = useState(''),
+    [snippets, setSnippets] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (open) {
+      setArchived(initialArchived)
+      setQuery('')
+    }
+  }, [open, initialArchived])
   useEffect(() => {
     if (!open) return
     const abort = new AbortController()
     setLoading(true)
     setResults([])
+    setSnippets({})
     setIndex(0)
     setError('')
     const timer = setTimeout(() => {
@@ -34,7 +44,28 @@ export function SessionSearch({
       if (archived) params.set('archived', '1')
       void api<Listing>('/api/sessions?' + params, undefined, abort.signal)
         .then((v) => {
-          if (!abort.signal.aborted) setResults(v.sessions)
+          if (!abort.signal.aborted) {
+            setResults(v.sessions)
+            if (query.trim())
+              for (const row of v.sessions.slice(0, 12))
+                void api<Session>(path(row.id), undefined, abort.signal)
+                  .then((detail) => {
+                    if (abort.signal.aborted) return
+                    const text = detail.history.find(
+                      (entry) =>
+                        (entry.role === 'user' || entry.role === 'assistant') &&
+                        entry.text.toLowerCase().includes(query.toLowerCase())
+                    )?.text
+                    if (text) {
+                      const at = text.toLowerCase().indexOf(query.toLowerCase())
+                      setSnippets((old) => ({
+                        ...old,
+                        [row.id]: text.slice(Math.max(0, at - 40), at + query.length + 80),
+                      }))
+                    }
+                  })
+                  .catch(() => {})
+          }
         })
         .catch((e) => {
           if (!abort.signal.aborted) setError(e instanceof Error ? e.message : '搜索失败')
@@ -55,7 +86,7 @@ export function SessionSearch({
   return (
     <Dialog open={open} onOpenChange={onOpen}>
       <DialogContent
-        className="sm:max-w-xl"
+        className="sm:max-w-[680px]"
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()
@@ -112,12 +143,18 @@ export function SessionSearch({
               >
                 <button
                   role="option"
+                  aria-label={s.title}
                   aria-selected={index === i}
                   disabled={busy}
                   className="min-w-0 flex-1 truncate p-3 text-left text-sm"
                   onClick={() => select(s.id)}
                 >
-                  {s.title}
+                  <span className="block truncate">{s.title}</span>
+                  {snippets[s.id] && (
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {snippets[s.id]}
+                    </span>
+                  )}
                 </button>
                 {archived && (
                   <Button

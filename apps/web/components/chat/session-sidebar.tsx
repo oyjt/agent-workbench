@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Archive,
-  BrainCircuit,
+  Settings2,
+  SquareCheck,
   Download,
   Ellipsis,
   GitBranch,
@@ -13,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
-import type { Listing, Session } from '../../lib/api.ts'
+import { api, path, type Listing, type Session } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { groupSessions } from '../../lib/session-groups.ts'
 import {
@@ -52,6 +53,50 @@ const itemClass =
 
 export function SessionSidebar(props: Props) {
   const { listing, current, busy, open, collapsed } = props
+  const sidebarRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!open || !matchMedia('(max-width:767px)').matches) return
+    const previous = document.activeElement as HTMLElement | null
+    const main = document.querySelector('main')
+    if (main) main.inert = true
+    const timer = requestAnimationFrame(() =>
+      sidebarRef.current?.querySelector<HTMLElement>('button')?.focus()
+    )
+    const handle = (event: KeyboardEvent) => {
+      if (
+        document.querySelector('[data-slot="dialog-content"]') ||
+        document.querySelector('[role="menu"]')
+      )
+        return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        props.onClose()
+      }
+      if (event.key === 'Tab') {
+        const items = Array.from(
+          sidebarRef.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),[tabindex="0"]'
+          ) ?? []
+        ).filter((el) => el.getClientRects().length > 0)
+        const first = items[0],
+          last = items.at(-1)
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', handle)
+    return () => {
+      cancelAnimationFrame(timer)
+      window.removeEventListener('keydown', handle)
+      if (main) main.inert = false
+      previous?.focus()
+    }
+  }, [open])
   return (
     <>
       {open && (
@@ -62,6 +107,10 @@ export function SessionSidebar(props: Props) {
         />
       )}
       <aside
+        ref={sidebarRef}
+        role={open ? 'dialog' : undefined}
+        aria-modal={open || undefined}
+        aria-label="会话导航"
         id="sidebar"
         className={
           (open ? 'flex' : 'hidden') +
@@ -70,11 +119,13 @@ export function SessionSidebar(props: Props) {
         }
       >
         <div className="mb-4 flex h-10 items-center justify-between px-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-semibold">
             <span className="grid shrink-0 size-6 place-items-center rounded-lg bg-muted text-foreground">
-              <BrainCircuit size={19} />
+              <SquareCheck size={19} strokeWidth={1.75} />
             </span>
-            <span className="truncate">Agent Workbench</span>
+            <span className="truncate" title="Agent Workbench">
+              Agent Workbench
+            </span>
           </div>
           <Button
             variant="ghost"
@@ -178,6 +229,9 @@ export function SessionMenu({
     null
   )
   const [title, setTitle] = useState('')
+  const [config, setConfig] = useState<Session | null>(null)
+  const [configError, setConfigError] = useState('')
+  const [configOpen, setConfigOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const selectAction = (session: SessionRow, action: Action) => {
     if (action === 'rename' || action === 'delete') {
@@ -211,7 +265,7 @@ export function SessionMenu({
                 ? 'aw-action'
                 : 'aw-action opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:group-has-[aria-current]:opacity-100'
             }
-            aria-label={'会话操作 ' + session.title}
+            aria-label={header ? '更多会话操作' : '会话操作 ' + session.title}
             disabled={busy}
           >
             <Ellipsis size={17} />
@@ -223,6 +277,20 @@ export function SessionMenu({
             align="end"
             className="z-50 min-w-40 rounded-xl border bg-popover p-1 shadow-lg"
           >
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => {
+                setConfigOpen(true)
+                setConfig(null)
+                setConfigError('')
+                void api<Session>(path(session.id))
+                  .then(setConfig)
+                  .catch((e) => setConfigError(String(e)))
+              }}
+            >
+              <Settings2 size={15} />
+              会话配置
+            </DropdownMenu.Item>
             <DropdownMenu.Item
               className={itemClass}
               onSelect={() => selectAction(session, 'rename')}
@@ -274,6 +342,36 @@ export function SessionMenu({
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>{' '}
+      <Dialog open={configOpen} onOpenChange={setConfigOpen}>
+        <DialogContent>
+          <DialogTitle>会话配置</DialogTitle>
+          <DialogDescription>创建时绑定的执行配置。不改变已有权限。</DialogDescription>
+          {configError ? (
+            <p role="alert">{configError}</p>
+          ) : !config ? (
+            <p>正在读取…</p>
+          ) : (
+            <dl className="space-y-3 text-sm">
+              <dt className="text-muted-foreground">当前模型</dt>
+              <dd>
+                {config.model?.provider} / {config.model?.model}
+              </dd>
+              <dt className="text-muted-foreground">工作区与权限</dt>
+              <dd>
+                {config.workspaceInfo?.label ?? '未知'} ·{' '}
+                {config.workspaceInfo?.mode === 'edit'
+                  ? '可编辑'
+                  : config.workspaceInfo?.mode === 'read-only'
+                    ? '只读'
+                    : '不访问文件'}
+              </dd>
+              <dd className="text-xs text-muted-foreground">
+                实际执行权限由服务端策略与审批决定。
+              </dd>
+            </dl>
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={!!dialog}
         onOpenChange={(v) => {

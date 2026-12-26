@@ -39,7 +39,7 @@
 
 /* 所有预设主题共享结构、尺寸和交互；主题仅设置语义颜色。 */
 :root {
-  --aw-sidebar-width: 264px;
+  --aw-sidebar-width: 256px;
   --aw-content-width: 800px;
   --aw-header-height: 64px;
   --aw-message-font: 15px;
@@ -81,6 +81,7 @@
   .aw-panel {
     @apply border-l bg-background;
   }
+  .aw-action svg { stroke-width: 1.75; }
   .aw-action {
     @apply text-muted-foreground hover:text-foreground;
   }

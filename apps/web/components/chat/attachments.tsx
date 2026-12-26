@@ -83,10 +83,12 @@ export function AttachmentPicker({
   disabled,
   supportsImages,
   onFiles,
+  onExtension,
 }: {
   disabled: boolean
   supportsImages: boolean
   onFiles: (files: File[]) => void
+  onExtension?: (kind: 'tasks' | 'memory' | 'tools') => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   return (
@@ -116,7 +118,6 @@ export function AttachmentPicker({
             className="aw-action"
             aria-label="输入工具菜单"
             title="输入工具菜单"
-            disabled={disabled}
           >
             <Plus size={19} />
           </Button>
@@ -129,10 +130,27 @@ export function AttachmentPicker({
           >
             <DropdownMenu.Item
               className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
+              disabled={disabled}
               onSelect={() => input.current?.click()}
             >
               <Paperclip size={16} /> 添加附件
             </DropdownMenu.Item>
+            {onExtension &&
+              (
+                [
+                  ['memory', '记忆'],
+                  ['tasks', '任务中心'],
+                  ['tools', '工具管理'],
+                ] as const
+              ).map(([kind, label]) => (
+                <DropdownMenu.Item
+                  key={kind}
+                  className="cursor-pointer rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
+                  onSelect={() => onExtension(kind)}
+                >
+                  {label}
+                </DropdownMenu.Item>
+              ))}
             <div className="max-w-52 px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
               文本、PDF、DOCX、XLSX{supportsImages ? '、图片' : ''}；也可拖放或粘贴文件
             </div>

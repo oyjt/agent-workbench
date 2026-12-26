@@ -3,10 +3,12 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react
 import { DefaultChatTransport, readUIMessageStream, type UIMessage } from 'ai/ui'
 import {
   PanelLeft,
+  ChevronDown,
   ArrowDown,
   ArrowUp,
   ListTree,
   ListTodo,
+  Files,
   Square,
   Play,
   X,
@@ -15,6 +17,7 @@ import {
   MessageSquarePlus,
   LoaderCircle,
 } from 'lucide-react'
+import { Popover } from 'radix-ui'
 import { useStickToBottom } from 'use-stick-to-bottom'
 import { Welcome } from './components/chat/welcome.tsx'
 import { QuestionCard } from './components/chat/question-card.tsx'
@@ -32,6 +35,7 @@ import { ModelPicker } from './components/chat/model-picker.tsx'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
 import type { ChatMode, ReasoningEffort } from '@agent-workbench/protocol/api'
@@ -65,6 +69,7 @@ function App() {
   const [listing, setListing] = useState<Listing | null>(null),
     [current, setCurrent] = useState<Session | null>(null),
     [busy, setBusy] = useState(false),
+    [creating, setCreating] = useState(false),
     [live, setLive] = useState<UIMessage | null>(null),
     [userText, setUserText] = useState(''),
     [prompt, setPrompt] = useState(''),
@@ -76,7 +81,8 @@ function App() {
     [desktopCollapsed, setDesktopCollapsed] = useState(
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
     ),
-    [panel, setPanel] = useState<'run' | 'usage' | 'context' | 'plan' | null>(null),
+    [panel, setPanelState] = useState<'run' | 'usage' | 'context' | 'plan' | 'files' | null>(null),
+    [extension, setExtension] = useState<{ kind: 'tasks' | 'memory' | 'tools'; seq: number }>(),
     [panelWidth, setPanelWidth] = useState(380),
     [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
@@ -85,6 +91,7 @@ function App() {
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
     [searchOpen, setSearchOpen] = useState(false),
+    [searchArchived, setSearchArchived] = useState(false),
     [query, setQuery] = useState(''),
     [archived, setArchived] = useState(false),
     [attachments, setAttachments] = useState<DraftAttachment[]>([]),
@@ -92,6 +99,27 @@ function App() {
     [dropActive, setDropActive] = useState(false),
     [sentAttachments, setSentAttachments] = useState<AttachmentView[]>([]),
     [historyWindow, setHistoryWindow] = useState({ id: '', start: 0, expanded: false })
+  const artifactDirty = useRef(false)
+  const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
+  const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
+  useEffect(() => {
+    const m = matchMedia('(max-width:1023px)')
+    const change = () => setMobileDetails(m.matches)
+    m.addEventListener('change', change)
+    return () => m.removeEventListener('change', change)
+  }, [])
+  function setPanel(next: typeof panel | ((v: typeof panel) => typeof panel)) {
+    const target = typeof next === 'function' ? next(panel) : next
+    if (target === panel) return
+    if (panel === 'files' && !confirmArtifact()) return
+    artifactDirty.current = false
+    setPanelState(target)
+    if (!target)
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLButtonElement>('[aria-label="运行详情"]')?.focus()
+      )
+  }
+  const createLock = useRef(false)
   const attachmentLock = useRef(false)
   const controlLock = useRef(false)
   useEffect(() => {
@@ -101,6 +129,7 @@ function App() {
     function handle(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        setSearchArchived(false)
         setSearchOpen(true)
       }
     }
@@ -187,7 +216,8 @@ function App() {
     setNotice(error instanceof Error ? error.message : '操作失败，请检查本地服务')
   const select = useCallback(
     async (id: string) => {
-      if (busyRef.current) return
+      if (busyRef.current || !confirmArtifact()) return
+      artifactDirty.current = false
       const generation = ++selectionGeneration.current
       const old = currentRef.current?.id
       if (old && old !== id) {
@@ -221,14 +251,21 @@ function App() {
     setArchived(false)
   }
   const newChat = useCallback(async () => {
-    if (busyRef.current) return
-    resetFilter()
-    const result = await api<Session>('/api/sessions', {
-      profile: profileChoice.current || undefined,
-      workspace: workspaceChoice.current || undefined,
-    })
-    await select(result.id)
-    return result
+    if (busyRef.current || createLock.current || !confirmArtifact()) return
+    createLock.current = true
+    setCreating(true)
+    try {
+      resetFilter()
+      const result = await api<Session>('/api/sessions', {
+        profile: profileChoice.current || undefined,
+        workspace: workspaceChoice.current || undefined,
+      })
+      await select(result.id)
+      return result
+    } finally {
+      createLock.current = false
+      setCreating(false)
+    }
   }, [select])
   const reload = useCallback(
     async (id = currentRef.current?.id, settleStream = false) => {
@@ -555,7 +592,12 @@ function App() {
     }
   }
   const disabled =
-    busy || !current || current.archived || current.readOnly || current.state.status !== 'idle'
+    busy ||
+    creating ||
+    !current ||
+    current.archived ||
+    current.readOnly ||
+    current.state.status !== 'idle'
   async function attachFiles(list: File[]) {
     if (!list.length || disabled || attachmentLock.current) return
     const session = currentRef.current
@@ -587,7 +629,8 @@ function App() {
     }
   }
   useEffect(() => {
-    setPanel(null)
+    artifactDirty.current = false
+    setPanelState(null)
     setHasArtifacts(false)
   }, [current?.id])
   useEffect(() => {
@@ -606,7 +649,8 @@ function App() {
     }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [])
+  }, [panel])
+  const attachmentEntries = current?.history.flatMap((entry) => entry.attachments ?? []) ?? []
   const empty = !current?.history.length && !busy && !userText
   const lastAnswerIndex = current?.history.findLastIndex(
     (entry) => entry.role === 'assistant' || entry.role === 'user'
@@ -674,29 +718,168 @@ function App() {
     void scrollToBottom()
     void drive('send', text, undefined, files).catch(fail)
   }
+  const detailContent =
+    panel && current ? (
+      <>
+        {' '}
+        <div
+          role="separator"
+          aria-label="调整详情宽度"
+          aria-orientation="vertical"
+          aria-valuemin={320}
+          aria-valuemax={520}
+          aria-valuenow={panelWidth}
+          tabIndex={0}
+          className="absolute inset-y-0 -left-1 hidden w-2 cursor-col-resize lg:block"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault()
+              setPanelWidth((v) =>
+                Math.max(320, Math.min(520, v + (e.key === 'ArrowLeft' ? 20 : -20)))
+              )
+            }
+          }}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId)
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId))
+              setPanelWidth(Math.max(320, Math.min(520, window.innerWidth - e.clientX)))
+          }}
+        />
+        <div className="flex h-[52px] shrink-0 items-center justify-between border-b px-4 text-sm font-semibold">
+          <span>
+            {panel === 'plan' ? '任务计划' : panel === 'files' ? '文件与产物' : '运行详情'}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="关闭运行详情"
+            onClick={() => setPanel(null)}
+          >
+            <X size={16} />
+          </Button>
+        </div>
+        {panel !== 'plan' && panel !== 'files' && (
+          <div className="flex gap-1 border-b p-2">
+            {(
+              [
+                ['run', '执行记录'],
+                ['usage', 'Token 用量'],
+                ['context', '上下文'],
+              ] as const
+            ).map(([id, label]) => (
+              <Button
+                key={id}
+                size="sm"
+                variant="ghost"
+                className={
+                  'rounded-none border-b-2 ' +
+                  (panel === id ? 'border-primary' : 'border-transparent')
+                }
+                onClick={() => setPanel(id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">
+          {panel === 'files' ? (
+            <div className="p-4 space-y-3">
+              {attachmentEntries.map((file, i) => (
+                <details key={i} className="rounded-lg border p-2 text-xs">
+                  <summary>
+                    {file.name} · {Math.ceil(file.size / 1024)} KB
+                  </summary>
+                  {file.image && <img src={file.image} alt={file.name} className="max-w-full" />}
+                  {file.textPreview && (
+                    <pre className="whitespace-pre-wrap break-words">{file.textPreview}</pre>
+                  )}
+                </details>
+              ))}
+              {hasArtifacts && (
+                <ArtifactDialog
+                  session={current.id}
+                  editable={
+                    !busy &&
+                    !current.readOnly &&
+                    !current.archived &&
+                    current.state.status === 'idle'
+                  }
+                  inline
+                  onDirtyChange={(v) => {
+                    artifactDirty.current = v
+                  }}
+                />
+              )}
+            </div>
+          ) : panel === 'plan' ? (
+            <div className="space-y-3 p-4">
+              {current.plan?.map((i) => (
+                <div key={i.id} className="flex gap-2 text-sm">
+                  <span className="text-muted-foreground">{statusName(i.status)}</span>
+                  <span>{i.title}</span>
+                </div>
+              ))}
+            </div>
+          ) : panel === 'run' ? (
+            <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
+          ) : (
+            <UsagePanel
+              usage={usage}
+              section={panel === 'context' ? 'context' : 'usage'}
+              disabled={disabled}
+              onCompact={async () => {
+                if (!currentRef.current) return
+                try {
+                  const result = await api<Session & { change: unknown }>(
+                    path(currentRef.current.id) + '/compact',
+                    {}
+                  )
+                  update(result)
+                  setNotice(result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史')
+                } catch (e) {
+                  fail(e)
+                }
+              }}
+            />
+          )}
+        </div>
+      </>
+    ) : null
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <SessionSidebar
         listing={listing}
         current={current}
-        busy={busy || attachmentBusy}
+        busy={busy || creating || attachmentBusy}
         open={sidebar}
         collapsed={desktopCollapsed}
-        onSearch={() => setSearchOpen(true)}
+        onSearch={() => {
+          setSearchArchived(false)
+          setSearchOpen(true)
+        }}
         footer={
-          <>
-            <SettingsDialog
-              disabled={busy || approvalBusy}
-              onImport={importSession}
-              onSaved={async () => {
-                const updated = await list()
-                if (currentRef.current) await reload(currentRef.current.id)
-                else if (updated.defaultProfile) await newChat()
-              }}
-            />
-            <span className="flex-1 text-sm text-muted-foreground">设置</span>
-            <ThemeManager extensionThemes={listing?.harness?.themes} />
-          </>
+          <ThemeManager
+            extensionThemes={listing?.harness?.themes}
+            settings={(theme) => (
+              <SettingsDialog
+                {...theme}
+                disabled={busy || approvalBusy}
+                onImport={importSession}
+                onArchive={() => {
+                  setSearchArchived(true)
+                  setSearchOpen(true)
+                }}
+                onSaved={async () => {
+                  const updated = await list()
+                  if (currentRef.current) await reload(currentRef.current.id)
+                  else if (updated.defaultProfile) await newChat()
+                }}
+              />
+            )}
+          />
         }
         profile={chosenProfile}
         workspace={chosenWorkspace}
@@ -721,11 +904,26 @@ function App() {
         onAction={sessionAction}
       />
       <SessionSearch
+        initialArchived={searchArchived}
         open={searchOpen}
         onOpen={setSearchOpen}
         onSelect={(id) => void select(id).catch(fail)}
         busy={busy}
         onRestore={(session) => sessionAction(session, 'archive')}
+      />
+      <WorkbenchCenter
+        current={current}
+        busy={busy}
+        onSelect={(id) => void select(id).catch(fail)}
+        requested={
+          extension && extension.kind !== 'tools'
+            ? { kind: extension.kind, seq: extension.seq }
+            : undefined
+        }
+      />
+      <ToolManager
+        session={current?.id}
+        request={extension?.kind === 'tools' ? extension.seq : undefined}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <header className={'aw-header ' + (empty ? 'border-transparent' : '')}>
@@ -750,7 +948,7 @@ function App() {
                 variant="ghost"
                 title="新对话"
                 aria-label="新对话"
-                disabled={busy || attachmentBusy}
+                disabled={busy || creating || attachmentBusy}
                 onClick={() => void newChat().catch(fail)}
               >
                 <MessageSquarePlus size={16} />
@@ -759,7 +957,7 @@ function App() {
             <div className={'min-w-0 ' + (empty ? 'sr-only' : '')}>
               <h1
                 id="title"
-                className="truncate text-sm font-semibold"
+                className="truncate text-[15px] font-medium"
                 title={current?.title ?? 'Agent Workbench'}
               >
                 {current?.title ?? 'Agent Workbench'}
@@ -787,14 +985,17 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {current && !empty && hasArtifacts && (
-              <ArtifactDialog
-                key={current.id}
-                session={current.id}
-                editable={
-                  !busy && !current.readOnly && !current.archived && current.state.status === 'idle'
-                }
-              />
+            {!empty && (hasArtifacts || attachmentEntries.length > 0) && (
+              <Button
+                aria-label="会话产物"
+                title="文件与产物"
+                size="icon-sm"
+                className="aw-action"
+                variant={panel === 'files' ? 'secondary' : 'ghost'}
+                onClick={() => setPanel((v) => (v === 'files' ? null : 'files'))}
+              >
+                <Files size={16} />
+              </Button>
             )}
             {!empty && (
               <Button
@@ -802,8 +1003,8 @@ function App() {
                 title="运行详情"
                 size="icon-sm"
                 className="aw-action"
-                variant={panel && panel !== 'plan' ? 'secondary' : 'ghost'}
-                onClick={() => setPanel((v) => (v && v !== 'plan' ? null : 'run'))}
+                variant={panel && panel !== 'plan' && panel !== 'files' ? 'secondary' : 'ghost'}
+                onClick={() => setPanel((v) => (v && v !== 'plan' && v !== 'files' ? null : 'run'))}
               >
                 <ListTree size={16} />
               </Button>
@@ -823,7 +1024,7 @@ function App() {
             id="chat-view"
             className={
               'flex min-w-0 flex-1 flex-col ' +
-              (empty ? 'justify-center-safe overflow-y-auto py-5' : '')
+              (empty ? 'justify-center-safe overflow-y-auto pt-5 pb-[11vh]' : '')
             }
           >
             <div
@@ -881,8 +1082,8 @@ function App() {
                     ))}
                   </div>
                 ) : null}
-                {current?.plan?.length ? (
-                  <div className="aw-content aw-surface mb-4 p-3" aria-label="当前执行计划">
+                {current?.plan?.length && panel !== 'plan' && panel !== 'run' ? (
+                  <div className="aw-content mb-4 md:px-6" aria-label="当前执行计划">
                     <Task>
                       <TaskTrigger title="当前执行计划">
                         <button type="button" className="text-sm font-medium">
@@ -903,7 +1104,7 @@ function App() {
                     </Task>
                   </div>
                 ) : null}
-                <div id="messages" className="aw-content aw-message-list">
+                <div id="messages" className="aw-content aw-message-list md:px-6">
                   {historyStart > 0 && (
                     <Button
                       variant="ghost"
@@ -1101,64 +1302,14 @@ function App() {
                     }
                   }}
                 />
-                {empty && listing?.profiles?.length ? (
-                  <div className="flex items-center gap-2">
-                    <details className="relative text-xs text-muted-foreground">
-                      <summary className="cursor-pointer rounded-md px-2 py-1 hover:bg-muted">
-                        新会话模型 ·{' '}
-                        {listing.profiles.find((p) => p.id === chosenProfile)?.label ?? '默认'}
-                      </summary>
-                      <div className="absolute bottom-full z-20 w-64 rounded-lg border bg-card p-3 shadow-lg">
-                        <ModelPicker
-                          profiles={listing.profiles}
-                          value={chosenProfile}
-                          disabled={busy}
-                          onChange={(id) => {
-                            profileChoice.current = id
-                            setChosenProfile(id)
-                            void newChat().catch(fail)
-                          }}
-                        />
-                        {listing.workspaces && listing.workspaces.length > 1 && (
-                          <select
-                            aria-label="新会话工作区"
-                            className="aw-field"
-                            value={chosenWorkspace}
-                            onChange={(e) => {
-                              workspaceChoice.current = e.target.value
-                              setChosenWorkspace(e.target.value)
-                              void newChat()
-                                .then(() => {
-                                  setPrompt(prompt)
-                                  setAttachments(attachments)
-                                })
-                                .catch(fail)
-                            }}
-                          >
-                            {listing.workspaces.map((w) => (
-                              <option key={w.id} value={w.id}>
-                                {w.label}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                    </details>
-                  </div>
-                ) : null}
                 <div className="mt-1 flex items-end justify-between gap-2 px-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
                       disabled={disabled || attachmentBusy}
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
+                      onExtension={(kind) => setExtension({ kind, seq: Date.now() })}
                     />
-                    <WorkbenchCenter
-                      current={current}
-                      busy={busy}
-                      onSelect={(id) => void select(id).catch(fail)}
-                    />
-                    <ToolManager session={current?.id} />
                     {attachmentBusy && (
                       <span
                         role="status"
@@ -1185,20 +1336,12 @@ function App() {
                         onChange={(event) => setSearchMode(event.target.value as SearchMode)}
                       >
                         <option value="auto">自动联网</option>
-                        <option value="on">开启联网</option>
+                        <option value="on">
+                          {listing?.search?.provider === 'native' && current?.model?.nativeSearch
+                            ? '开启联网'
+                            : '允许网页读取'}
+                        </option>
                         <option value="off">关闭联网</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
-                      <select
-                        aria-label="对话模式"
-                        className="bg-transparent py-1 text-xs outline-none"
-                        disabled={disabled}
-                        value={chatMode}
-                        onChange={(event) => setChatMode(event.target.value as ChatMode)}
-                      >
-                        <option value="agent">Agent 模式</option>
-                        <option value="chat">普通对话</option>
                       </select>
                     </label>
                     {current?.model?.reasoning && (
@@ -1234,16 +1377,90 @@ function App() {
                         </select>
                       </label>
                     )}
-                    <span className="hidden h-4 border-l sm:inline" aria-hidden="true" />
-                    <span
-                      className="hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex"
-                      title={current?.workspaceInfo?.root ?? '当前工作区'}
-                    >
-                      <FolderOpen className="size-3.5 shrink-0" />
-                      <span className="max-w-32 truncate sm:max-w-48">
-                        {current?.workspaceInfo?.label ?? '聊天'}
-                      </span>
-                    </span>
+                    <label className="flex items-center rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
+                      <select
+                        aria-label="对话模式"
+                        className="bg-transparent py-1 text-xs outline-none"
+                        disabled={disabled}
+                        value={chatMode}
+                        onChange={(event) => setChatMode(event.target.value as ChatMode)}
+                      >
+                        <option value="agent">Agent 模式</option>
+                        <option value="chat">普通对话</option>
+                      </select>
+                    </label>
+                    {empty && listing?.profiles?.length ? (
+                      <div className="flex items-center gap-2">
+                        <Popover.Root>
+                          <Popover.Trigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label="新会话配置"
+                              className="aw-action text-xs font-normal"
+                            >
+                              {listing.profiles.find((p) => p.id === chosenProfile)?.label ??
+                                '默认'}
+                              <ChevronDown size={12} />
+                            </Button>
+                          </Popover.Trigger>
+                          <Popover.Portal>
+                            <Popover.Content
+                              side="top"
+                              sideOffset={8}
+                              align="end"
+                              className="z-40 w-64 max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-lg"
+                            >
+                              <ModelPicker
+                                profiles={listing.profiles}
+                                value={chosenProfile}
+                                disabled={busy || creating}
+                                onChange={(id) => {
+                                  profileChoice.current = id
+                                  setChosenProfile(id)
+                                  void newChat()
+                                    .then(() => {
+                                      setPrompt(prompt)
+                                      setAttachments(attachments)
+                                    })
+                                    .catch(fail)
+                                }}
+                              />
+                              {listing.workspaces && listing.workspaces.length > 1 && (
+                                <select
+                                  aria-label="新会话工作区"
+                                  className="aw-field"
+                                  disabled={creating || busy}
+                                  value={chosenWorkspace}
+                                  onChange={(e) => {
+                                    workspaceChoice.current = e.target.value
+                                    setChosenWorkspace(e.target.value)
+                                    void newChat()
+                                      .then(() => {
+                                        setPrompt(prompt)
+                                        setAttachments(attachments)
+                                      })
+                                      .catch(fail)
+                                  }}
+                                >
+                                  {listing.workspaces.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                      {w.label} ·{' '}
+                                      {w.mode === 'off'
+                                        ? '聊天'
+                                        : w.mode === 'read-only'
+                                          ? '只读'
+                                          : '编辑'}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </Popover.Content>
+                          </Popover.Portal>
+                        </Popover.Root>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {primaryAction === 'resume' && (
@@ -1296,7 +1513,13 @@ function App() {
                   </div>
                 </div>
               </form>
-              <div className="aw-content mt-2 flex flex-wrap items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground">
+              <div
+                className={
+                  'aw-content mt-2 flex flex-wrap' +
+                  (!notice || notice === '运行状态已同步' ? ' sr-only' : '') +
+                  ' items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground'
+                }
+              >
                 <p id="notice" role="status">
                   {notice}
                 </p>
@@ -1308,105 +1531,34 @@ function App() {
               </div>
             </div>
           </section>
-          {panel && current && (
-            <aside
-              aria-label="运行面板"
-              className="aw-panel absolute inset-y-0 right-0 z-20 flex w-full min-w-0 flex-col shadow-md lg:static lg:w-[var(--panel-width)] lg:shrink-0 lg:shadow-none"
-              style={{ '--panel-width': panelWidth + 'px' } as React.CSSProperties}
-            >
-              <div
-                role="separator"
-                aria-label="调整详情宽度"
-                aria-orientation="vertical"
-                aria-valuemin={320}
-                aria-valuemax={520}
-                aria-valuenow={panelWidth}
-                tabIndex={0}
-                className="absolute inset-y-0 -left-1 hidden w-2 cursor-col-resize lg:block"
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                    e.preventDefault()
-                    setPanelWidth((v) =>
-                      Math.max(320, Math.min(520, v + (e.key === 'ArrowLeft' ? 20 : -20)))
-                    )
-                  }
+          {detailContent &&
+            (mobileDetails ? (
+              <Dialog
+                open={true}
+                onOpenChange={(open) => {
+                  if (!open) setPanel(null)
                 }}
-                onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId)
-                }}
-                onPointerMove={(e) => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId))
-                    setPanelWidth(Math.max(320, Math.min(520, window.innerWidth - e.clientX)))
-                }}
-              />
-              <div className="flex h-[52px] shrink-0 items-center justify-between border-b px-4 text-sm font-semibold">
-                <span>{panel === 'plan' ? '任务计划' : '运行详情'}</span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="关闭运行详情"
-                  onClick={() => setPanel(null)}
+              >
+                <DialogContent
+                  className="fixed inset-y-0 top-0 right-0 left-auto flex h-dvh w-full max-w-[min(100vw,520px)] translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0"
+                  showCloseButton={false}
                 >
-                  <X size={16} />
-                </Button>
-              </div>
-              {panel !== 'plan' && (
-                <div className="flex gap-1 border-b p-2">
-                  {(
-                    [
-                      ['run', '执行记录'],
-                      ['usage', 'Token 用量'],
-                      ['context', '上下文'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <Button
-                      key={id}
-                      size="sm"
-                      variant={panel === id ? 'secondary' : 'ghost'}
-                      onClick={() => setPanel(id)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-              )}
-              <div className="min-h-0 flex-1 overflow-auto">
-                {panel === 'plan' ? (
-                  <div className="space-y-3 p-4">
-                    {current.plan?.map((i) => (
-                      <div key={i.id} className="flex gap-2 text-sm">
-                        <span className="text-muted-foreground">{statusName(i.status)}</span>
-                        <span>{i.title}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : panel === 'run' ? (
-                  <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
-                ) : (
-                  <UsagePanel
-                    usage={usage}
-                    section={panel === 'context' ? 'context' : 'usage'}
-                    disabled={disabled}
-                    onCompact={async () => {
-                      if (!currentRef.current) return
-                      try {
-                        const result = await api<Session & { change: unknown }>(
-                          path(currentRef.current.id) + '/compact',
-                          {}
-                        )
-                        update(result)
-                        setNotice(
-                          result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史'
-                        )
-                      } catch (e) {
-                        fail(e)
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            </aside>
-          )}
+                  <DialogTitle className="sr-only">运行详情</DialogTitle>
+                  <DialogDescription className="sr-only">
+                    查看当前会话真实执行信息
+                  </DialogDescription>
+                  {detailContent}
+                </DialogContent>
+              </Dialog>
+            ) : (
+              <aside
+                aria-label="运行面板"
+                className="aw-panel relative flex min-w-0 shrink-0 flex-col"
+                style={{ width: panelWidth }}
+              >
+                {detailContent}
+              </aside>
+            ))}
         </div>
       </main>
     </div>

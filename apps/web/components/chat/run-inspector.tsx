@@ -6,6 +6,17 @@ import { api, path, statusName } from '../../lib/api.ts'
 import { CodeOutput } from '../code-output.tsx'
 import { Button } from '../ui/button.tsx'
 
+const eventLabels: Record<string, string> = {
+  'run.started': '运行开始',
+  'run.attempt': '执行尝试',
+  'model.response': '模型响应',
+  'model.checkpoint': '模型状态保存',
+  'plan.updated': '计划更新',
+  'run.completed': '运行完成',
+  'run.failed': '运行失败',
+  'run.paused': '运行暂停',
+  'run.cancelled': '运行取消',
+}
 /** 读取服务端持久事件，按 ID 增量拉取；不在 UI 推测或模拟运行进度。 */
 export function RunInspector({
   session,
@@ -149,7 +160,10 @@ export function RunInspector({
                   <span className="mr-2 text-muted-foreground">
                     {new Date(event.createdAt).toLocaleTimeString('zh-CN')}
                   </span>
-                  {event.type}
+                  <span>{eventLabels[event.type] ?? event.type}</span>
+                  {eventLabels[event.type] && (
+                    <span className="ml-1 text-[10px] text-muted-foreground">{event.type}</span>
+                  )}
                 </summary>
                 <CodeOutput value={event.data} />
               </details>
