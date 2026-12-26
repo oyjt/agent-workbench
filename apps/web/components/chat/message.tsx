@@ -1,13 +1,13 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import {
   BrainCircuit,
+  SquareCheck,
   Check,
   Copy,
   FileCode2,
   GitBranch,
   RefreshCw,
   FileText,
-  UserRound,
   ChevronRight,
   Download,
   Globe,
@@ -263,20 +263,21 @@ export const Message = memo(function Message({
   const user = entry.role === 'user'
   return (
     <article
-      className="aw-message group flex min-w-0 items-start gap-2.5 rounded-xl py-1"
+      className={
+        'aw-message group flex min-w-0 items-start gap-2.5 rounded-xl py-1 ' +
+        (user ? 'justify-end' : '')
+      }
       data-role={entry.role}
     >
-      <span
-        aria-hidden="true"
-        className={
-          'mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg ' +
-          (user ? 'bg-muted text-muted-foreground' : 'bg-accent text-foreground')
-        }
-      >
-        {user ? <UserRound size={17} /> : <BrainCircuit size={17} />}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+      <div className={user ? 'min-w-0 max-w-[83%]' : 'min-w-0 flex-1'}>
+        <div
+          className={
+            user
+              ? 'sr-only'
+              : 'mb-2 flex items-center gap-2 text-xs font-semibold text-muted-foreground'
+          }
+        >
+          {!user && <SquareCheck size={17} strokeWidth={1.75} />}
           {user ? '你' : '助手'}
           {streaming && !user ? (
             <span className="size-1.5 animate-pulse rounded-full bg-primary" />
@@ -284,7 +285,9 @@ export const Message = memo(function Message({
         </div>
         <div
           className={
-            user ? 'w-fit max-w-full rounded-xl bg-message px-3.5 py-2.5' : 'min-w-0 py-0.5'
+            user
+              ? 'w-fit max-w-full rounded-[17px] rounded-br-[5px] bg-message px-4 py-3'
+              : 'min-w-0 py-0.5'
           }
         >
           {user ? (

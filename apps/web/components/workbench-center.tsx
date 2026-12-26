@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, Database, RefreshCw, Trash2 } from 'lucide-react'
+import { RefreshCw, Trash2 } from 'lucide-react'
 import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
 import type { TaskCenterItem } from '@agent-workbench/protocol/run'
 import { api, path, statusName } from '../lib/api.ts'
@@ -12,10 +12,12 @@ export function WorkbenchCenter({
   current,
   busy,
   onSelect,
+  requested,
 }: {
   current: Session | null
   busy: boolean
   onSelect: (id: string) => void
+  requested?: { kind: 'tasks' | 'memory'; seq: number }
 }) {
   const [dialog, setDialog] = useState<'tasks' | 'memory' | null>(null)
   const [tasks, setTasks] = useState<TaskCenterItem[]>([])
@@ -104,24 +106,12 @@ export function WorkbenchCenter({
       setLoading(false)
     }
   }
+  useEffect(() => {
+    if (requested) show(requested.kind)
+  }, [requested?.seq])
   return (
     <>
-      <div className="mb-3 grid grid-cols-2 gap-1">
-        <Button size="sm" variant="ghost" className="justify-start" onClick={() => show('tasks')}>
-          <ClipboardList size={15} />
-          任务中心
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="justify-start"
-          disabled={!current}
-          onClick={() => show('memory')}
-        >
-          <Database size={15} />
-          记忆
-        </Button>
-      </div>
+      {' '}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {

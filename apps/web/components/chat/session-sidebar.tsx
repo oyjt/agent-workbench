@@ -1,8 +1,8 @@
-import { useState, type RefObject } from 'react'
-import { ModelPicker } from './model-picker.tsx'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Archive,
-  BrainCircuit,
+  Settings2,
+  SquareCheck,
   Download,
   Ellipsis,
   GitBranch,
@@ -14,9 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
-import type { Listing, Session } from '../../lib/api.ts'
+import { api, path, type Listing, type Session } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
-import { WorkbenchCenter } from '../workbench-center.tsx'
 import { groupSessions } from '../../lib/session-groups.ts'
 import {
   Dialog,
@@ -33,7 +32,8 @@ interface Props {
   current: Session | null
   open: boolean
   collapsed: boolean
-  searchRef: RefObject<HTMLInputElement | null>
+  footer: ReactNode
+  onSearch: () => void
   busy: boolean
   profile: string
   workspace: string
@@ -52,30 +52,51 @@ const itemClass =
   'flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent data-[disabled]:opacity-40'
 
 export function SessionSidebar(props: Props) {
-  const { listing, current, busy, open, collapsed, profile, workspace, query, archived } = props
-  const [dialog, setDialog] = useState<{ session: SessionRow; action: 'rename' | 'delete' } | null>(
-    null
-  )
-  const [title, setTitle] = useState('')
-  const [saving, setSaving] = useState(false)
-  const selectAction = (session: SessionRow, action: Action) => {
-    if (action === 'rename' || action === 'delete') {
-      setTitle(session.title)
-      setDialog({ session, action })
-      return
+  const { listing, current, busy, open, collapsed } = props
+  const sidebarRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!open || !matchMedia('(max-width:767px)').matches) return
+    const previous = document.activeElement as HTMLElement | null
+    const main = document.querySelector('main')
+    if (main) main.inert = true
+    const timer = requestAnimationFrame(() =>
+      sidebarRef.current?.querySelector<HTMLElement>('button')?.focus()
+    )
+    const handle = (event: KeyboardEvent) => {
+      if (
+        document.querySelector('[data-slot="dialog-content"]') ||
+        document.querySelector('[role="menu"]')
+      )
+        return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        props.onClose()
+      }
+      if (event.key === 'Tab') {
+        const items = Array.from(
+          sidebarRef.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),[tabindex="0"]'
+          ) ?? []
+        ).filter((el) => el.getClientRects().length > 0)
+        const first = items[0],
+          last = items.at(-1)
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
+      }
     }
-    void props.onAction(session, action)
-  }
-  async function confirm() {
-    if (!dialog || saving) return
-    setSaving(true)
-    try {
-      await props.onAction(dialog.session, dialog.action, title)
-      setDialog(null)
-    } finally {
-      setSaving(false)
+    window.addEventListener('keydown', handle)
+    return () => {
+      cancelAnimationFrame(timer)
+      window.removeEventListener('keydown', handle)
+      if (main) main.inert = false
+      previous?.focus()
     }
-  }
+  }, [open])
   return (
     <>
       {open && (
@@ -86,6 +107,10 @@ export function SessionSidebar(props: Props) {
         />
       )}
       <aside
+        ref={sidebarRef}
+        role={open ? 'dialog' : undefined}
+        aria-modal={open || undefined}
+        aria-label="会话导航"
         id="sidebar"
         className={
           (open ? 'flex' : 'hidden') +
@@ -94,12 +119,24 @@ export function SessionSidebar(props: Props) {
         }
       >
         <div className="mb-4 flex h-10 items-center justify-between px-1.5">
-          <div className="flex items-center gap-2.5 font-semibold">
-            <span className="grid size-8 place-items-center rounded-lg bg-muted text-foreground">
-              <BrainCircuit size={19} />
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-semibold">
+            <span className="grid shrink-0 size-6 place-items-center rounded-lg bg-muted text-foreground">
+              <SquareCheck size={19} strokeWidth={1.75} />
             </span>
-            Workbench
+            <span className="truncate" title="Agent Workbench">
+              Agent Workbench
+            </span>
           </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="aw-action"
+            aria-label="搜索会话"
+            title="搜索会话 (Ctrl/⌘ K)"
+            onClick={props.onSearch}
+          >
+            <Search size={17} />
+          </Button>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -110,37 +147,11 @@ export function SessionSidebar(props: Props) {
             <PanelLeftClose size={17} />
           </Button>
         </div>
-        {listing?.workspaces && listing.workspaces.length > 1 && (
-          <label className="mb-2 block text-xs text-muted-foreground">
-            新会话工作区
-            <select
-              aria-label="新会话工作区"
-              className="aw-field mt-1 h-8 py-1 text-xs text-foreground"
-              value={workspace}
-              disabled={busy}
-              onChange={(e) => props.onWorkspace(e.target.value)}
-            >
-              {listing.workspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.label} · {w.mode === 'off' ? '聊天' : w.mode === 'read-only' ? '只读' : '编辑'}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {listing?.profiles && listing.profiles.length > 0 && (
-          <ModelPicker
-            profiles={listing.profiles}
-            value={profile}
-            disabled={busy}
-            onChange={props.onProfile}
-          />
-        )}
         <div className="mb-3 flex gap-2">
           <Button
             id="new-chat"
-            variant="secondary"
-            className="h-9 flex-1 justify-start border bg-muted text-foreground hover:bg-accent"
+            variant="ghost"
+            className="h-9 flex-1 justify-start text-foreground"
             disabled={busy}
             onClick={props.onCreate}
           >
@@ -148,43 +159,12 @@ export function SessionSidebar(props: Props) {
             新对话
           </Button>
         </div>
-        <WorkbenchCenter current={current} busy={busy} onSelect={props.onSelect} />
-        <label className="relative mb-3 block">
-          <Search className="absolute top-2.5 left-2.5 text-muted-foreground" size={15} />
-          <input
-            aria-label="搜索会话"
-            ref={props.searchRef}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') props.onQuery('')
-            }}
-            value={query}
-            onChange={(e) => props.onQuery(e.target.value)}
-            placeholder="搜索会话 …"
-            maxLength={100}
-            className="aw-field h-9 pr-12 pl-8 text-sm"
-          />
-          <kbd className="pointer-events-none absolute right-2 top-2.5 text-[10px] text-muted-foreground">
-            ⌘/Ctrl K
-          </kbd>
-        </label>
-        <div className="mb-2 flex items-center justify-between px-2 text-xs text-muted-foreground">
-          <span>{archived ? '已归档' : '历史会话'}</span>
-          <button
-            type="button"
-            className="rounded px-1.5 py-1 hover:bg-accent"
-            aria-pressed={archived}
-            onClick={() => props.onArchived(!archived)}
-          >
-            <Archive className="mr-1 inline size-3.5" />
-            {archived ? '返回历史' : '归档'}
-          </button>
-        </div>
         <nav
           id="sessions"
           aria-label="历史会话"
           className="min-h-0 flex-1 space-y-1 overflow-y-auto"
         >
-          {groupSessions(listing?.sessions ?? [], query).map((group) => (
+          {groupSessions(listing?.sessions ?? [], '').map((group) => (
             <section key={group.label} aria-label={group.label}>
               <h3 className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
                 {group.label}
@@ -209,85 +189,8 @@ export function SessionSidebar(props: Props) {
                       <span className="mr-1 text-xs text-muted-foreground">只读</span>
                     )}
                     {session.title}
-                    {listing?.workspaces && listing.workspaces.length > 1 && (
-                      <span className="block truncate text-[11px] text-muted-foreground">
-                        {listing.workspaces.find((w) => w.id === session.workspace)?.label ??
-                          '独立会话'}
-                      </span>
-                    )}
                   </button>
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="aw-action opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
-                        aria-label={'会话操作 ' + session.title}
-                        disabled={busy}
-                      >
-                        <Ellipsis size={17} />
-                      </Button>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content
-                        sideOffset={4}
-                        align="end"
-                        className="z-50 min-w-40 rounded-xl border bg-popover p-1 shadow-lg"
-                      >
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          onSelect={() => selectAction(session, 'rename')}
-                        >
-                          <Pencil size={15} />
-                          重命名
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          onSelect={() => selectAction(session, 'pin')}
-                        >
-                          <Pin size={15} />
-                          {session.pinned ? '取消置顶' : '置顶'}
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          onSelect={() => selectAction(session, 'archive')}
-                        >
-                          <Archive size={15} />
-                          {session.archived ? '取消归档' : '归档'}
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          disabled={!session.compatible}
-                          onSelect={() => selectAction(session, 'fork')}
-                        >
-                          <GitBranch size={15} />
-                          创建分支
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          onSelect={() => selectAction(session, 'export')}
-                        >
-                          <Download size={15} />
-                          导出 JSON
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item
-                          className={itemClass}
-                          onSelect={() => selectAction(session, 'export-md')}
-                        >
-                          <Download size={15} />
-                          导出 Markdown
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Separator className="my-1 border-t" />
-                        <DropdownMenu.Item
-                          className={itemClass + ' text-error'}
-                          onSelect={() => selectAction(session, 'delete')}
-                        >
-                          <Trash2 size={15} />
-                          删除
-                        </DropdownMenu.Item>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Root>
+                  <SessionMenu session={session} busy={busy} onAction={props.onAction} />
                 </div>
               ))}
             </section>
@@ -305,13 +208,170 @@ export function SessionSidebar(props: Props) {
             ))}
           </div>
         )}
-        <div className="mt-3 border-t px-2 pt-3 text-xs leading-relaxed text-muted-foreground">
-          <span className="mr-1 inline-block size-2 rounded-full bg-success" />
-          本地工作台
-          <br />
-          模型凭据不离开本地服务
-        </div>
+        <div className="mt-3 flex items-center gap-1 border-t pt-2">{props.footer}</div>
       </aside>
+    </>
+  )
+}
+
+export function SessionMenu({
+  session,
+  busy,
+  onAction,
+  header = false,
+}: {
+  session: SessionRow
+  busy: boolean
+  onAction: Props['onAction']
+  header?: boolean
+}) {
+  const [dialog, setDialog] = useState<{ session: SessionRow; action: 'rename' | 'delete' } | null>(
+    null
+  )
+  const [title, setTitle] = useState('')
+  const [config, setConfig] = useState<Session | null>(null)
+  const [configError, setConfigError] = useState('')
+  const [configOpen, setConfigOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const selectAction = (session: SessionRow, action: Action) => {
+    if (action === 'rename' || action === 'delete') {
+      setTitle(session.title)
+      setDialog({ session, action })
+      return
+    }
+    void onAction(session, action)
+  }
+  async function confirm() {
+    if (!dialog || saving) return
+    setSaving(true)
+    try {
+      await onAction(dialog.session, dialog.action, title)
+      setDialog(null)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      {' '}
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={
+              header
+                ? 'aw-action'
+                : 'aw-action opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:group-has-[aria-current]:opacity-100'
+            }
+            aria-label={header ? '更多会话操作' : '会话操作 ' + session.title}
+            disabled={busy}
+          >
+            <Ellipsis size={17} />
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            sideOffset={4}
+            align="end"
+            className="z-50 min-w-40 rounded-xl border bg-popover p-1 shadow-lg"
+          >
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => {
+                setConfigOpen(true)
+                setConfig(null)
+                setConfigError('')
+                void api<Session>(path(session.id))
+                  .then(setConfig)
+                  .catch((e) => setConfigError(String(e)))
+              }}
+            >
+              <Settings2 size={15} />
+              会话配置
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'rename')}
+            >
+              <Pencil size={15} />
+              重命名
+            </DropdownMenu.Item>
+            <DropdownMenu.Item className={itemClass} onSelect={() => selectAction(session, 'pin')}>
+              <Pin size={15} />
+              {session.pinned ? '取消置顶' : '置顶'}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'archive')}
+            >
+              <Archive size={15} />
+              {session.archived ? '取消归档' : '归档'}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              disabled={!session.compatible}
+              onSelect={() => selectAction(session, 'fork')}
+            >
+              <GitBranch size={15} />
+              创建分支
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'export')}
+            >
+              <Download size={15} />
+              导出 JSON
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'export-md')}
+            >
+              <Download size={15} />
+              导出 Markdown
+            </DropdownMenu.Item>
+            <DropdownMenu.Separator className="my-1 border-t" />
+            <DropdownMenu.Item
+              className={itemClass + ' text-error'}
+              onSelect={() => selectAction(session, 'delete')}
+            >
+              <Trash2 size={15} />
+              删除
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>{' '}
+      <Dialog open={configOpen} onOpenChange={setConfigOpen}>
+        <DialogContent>
+          <DialogTitle>会话配置</DialogTitle>
+          <DialogDescription>创建时绑定的执行配置。不改变已有权限。</DialogDescription>
+          {configError ? (
+            <p role="alert">{configError}</p>
+          ) : !config ? (
+            <p>正在读取…</p>
+          ) : (
+            <dl className="space-y-3 text-sm">
+              <dt className="text-muted-foreground">当前模型</dt>
+              <dd>
+                {config.model?.provider} / {config.model?.model}
+              </dd>
+              <dt className="text-muted-foreground">工作区与权限</dt>
+              <dd>
+                {config.workspaceInfo?.label ?? '未知'} ·{' '}
+                {config.workspaceInfo?.mode === 'edit'
+                  ? '可编辑'
+                  : config.workspaceInfo?.mode === 'read-only'
+                    ? '只读'
+                    : '不访问文件'}
+              </dd>
+              <dd className="text-xs text-muted-foreground">
+                实际执行权限由服务端策略与审批决定。
+              </dd>
+            </dl>
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={!!dialog}
         onOpenChange={(v) => {

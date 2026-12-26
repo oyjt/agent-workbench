@@ -9,21 +9,25 @@ export function UsagePanel({
   usage,
   onCompact,
   disabled,
+  section,
 }: {
   usage?: Usage
   onCompact: () => void
   disabled: boolean
+  section?: 'usage' | 'context'
 }) {
   const [mode, setMode] = useState<'session' | 'turn'>('session')
   const stats = usage?.[mode],
     t = stats?.totals
   return (
     <div className="h-full overflow-auto p-4">
-      <div className="mb-4 flex items-center gap-2">
+      <div className={section === 'context' ? 'hidden' : 'mb-4 flex items-center gap-2'}>
         <Activity className="size-4 text-primary" />
         <h2 className="font-semibold">Token 与缓存</h2>
       </div>
-      <div className="mb-4 flex rounded-lg bg-muted p-1 text-xs">
+      <div
+        className={section === 'context' ? 'hidden' : 'mb-4 flex rounded-lg bg-muted p-1 text-xs'}
+      >
         <Button
           size="sm"
           variant={mode === 'session' ? 'secondary' : 'ghost'}
@@ -41,7 +45,7 @@ export function UsagePanel({
           当前轮次
         </Button>
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className={section === 'context' ? 'hidden' : 'grid grid-cols-2 gap-2'}>
         {[
           ['输入 Token', t?.inputTokens],
           ['输出 Token', t?.outputTokens],
@@ -77,14 +81,14 @@ export function UsagePanel({
           表示供应商未报、配置缺失或统计不完整，不是 0。
         </p>
       </div>
-      <div className="my-4 flex items-center justify-between">
+      <div className={section === 'usage' ? 'hidden' : 'my-4 flex items-center justify-between'}>
         <h3 className="text-sm font-semibold">上下文压缩</h3>
         <Button size="sm" variant="outline" disabled={disabled} onClick={onCompact}>
           <Database className="size-3.5" />
           压缩
         </Button>
       </div>
-      <div className="space-y-2">
+      <div className={section === 'usage' ? 'hidden' : 'space-y-2'}>
         {usage?.compactions.length ? (
           usage.compactions.map((c) => (
             <div className="rounded-lg border p-2 text-xs" key={c.id}>

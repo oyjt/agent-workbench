@@ -11,7 +11,7 @@ async function capture(page: Page, name: string) {
 test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢复、确认放弃', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
-  await expect(page.locator('#new-chat')).toHaveAttribute('data-variant', 'secondary')
+  await expect(page.locator('#new-chat')).toHaveAttribute('data-variant', 'ghost')
   await expect(
     page.locator('#sidebar').getByRole('button', { name: '导入会话', exact: true })
   ).toHaveCount(0)
