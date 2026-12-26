@@ -1,5 +1,7 @@
 # v0.8.0 联网搜索与引用核查
 
+> 历史核查记录：联网搜索现已精简为模型供应商原生协议；旧独立 Tavily/SearXNG 适配不再提供，现行使用说明见[联网工具指南](../guides/web-tools.md)。
+
 基线：`72b409e01a947be887b3a6739dad3301c6a33f23`，原 P0/P1 PR #6 已合并。核查时间：2026-12-26。保留现有 pnpm workspace 和 AI SDK 7 ToolLoopAgent、Policy、Checkpoint、Context Management、Tool Discovery，不新建检索服务框架。
 
 | 用户目标 | 源码与处理 |

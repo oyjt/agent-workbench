@@ -563,31 +563,21 @@ export function SettingsDialog({
           {settings && tab === 'search' && (
             <section className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                每轮只选择一个搜索服务。原生搜索在模型服务商执行，选择即授权允许在启用的消息中搜索；若策略要求单次审批则禁止原生工具。已启用的消息默认允许受保护的内置网页读取和已配置的独立搜索；明确
-                ask/deny
-                和受限路径策略仍优先。关闭联网时不注册内置联网工具。密钥只在服务端环境变量中配置。
+                仅使用已知兼容的模型原生搜索。启用即授权在允许联网的消息中由供应商检索；
+                若策略要求单次审批或拒绝，原生搜索不会启用。关闭联网时也关闭内置网页读取。
+                无原生能力的模型仍可读取用户提供的公开网页。
               </p>
               <Field label="搜索服务">
                 <select
                   className={inputClass}
                   aria-label="搜索服务"
                   value={settings.search.provider}
-                  onChange={(e) => {
-                    const provider = e.target.value as SearchSettings['provider']
-                    patchSearch({
-                      provider,
-                      endpoint:
-                        provider === 'searxng'
-                          ? settings.search.endpoint || 'http://localhost:8080'
-                          : undefined,
-                      apiKeyEnv: provider === 'tavily' ? 'TAVILY_API_KEY' : undefined,
-                    })
-                  }}
+                  onChange={(e) =>
+                    patchSearch({ provider: e.target.value as SearchSettings['provider'] })
+                  }
                 >
-                  <option value="none">未配置</option>
+                  <option value="none">不启用原生搜索</option>
                   <option value="native">模型原生搜索</option>
-                  <option value="tavily">Tavily</option>
-                  <option value="searxng">SearXNG</option>
                 </select>
               </Field>
               <Field label="默认搜索模式">
@@ -602,32 +592,12 @@ export function SettingsDialog({
                   <option value="off">关闭</option>
                 </select>
               </Field>
-              {settings.search.provider === 'searxng' && (
-                <Field label="SearXNG 服务地址">
-                  <input
-                    className={inputClass}
-                    aria-label="SearXNG 服务地址"
-                    value={settings.search.endpoint || ''}
-                    onChange={(e) => patchSearch({ endpoint: e.target.value })}
-                  />
-                </Field>
-              )}
-              {settings.search.provider === 'tavily' && (
-                <Field label="Tavily 密钥环境变量名">
-                  <input
-                    className={inputClass}
-                    aria-label="Tavily 密钥环境变量名"
-                    value={settings.search.apiKeyEnv || ''}
-                    onChange={(e) => patchSearch({ apiKeyEnv: e.target.value })}
-                  />
-                </Field>
-              )}
               <Button
                 variant="outline"
                 disabled={busy || settings.search.provider === 'none'}
                 onClick={() => void testSearch()}
               >
-                测试连接
+                检查模型能力
               </Button>
               {testResult && (
                 <p aria-live="polite" className="text-xs text-muted-foreground">

@@ -29,6 +29,14 @@ await writeFile(
         baseURL: provider.url,
         apiKeyEnv: 'DUMMY_BROWSER_KEY',
       },
+      {
+        id: 'native-fixture',
+        label: '原生搜索测试模型',
+        provider: 'openai-responses',
+        model: 'gpt-5',
+        baseURL: provider.url,
+        apiKeyEnv: 'DUMMY_BROWSER_KEY',
+      },
     ],
   })
 )
@@ -52,8 +60,7 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     AGENT_WORKSPACE_COMMANDS: JSON.stringify({
       check: [process.execPath, '-e', 'setTimeout(()=>console.log("browser-job-ok"),700)'],
     }),
-    AGENT_SEARCH_PROVIDER: 'searxng',
-    AGENT_SEARXNG_URL: new URL(provider.url).origin,
+    AGENT_SEARCH_PROVIDER: 'native',
     AGENT_MCP_CONFIG: '',
     AGENT_SKILLS_DIR: '',
     AGENT_EXTENSIONS: '',

@@ -1,5 +1,7 @@
 # 内置工具与联网能力审计（2026-12-25）
 
+> 历史核查记录：联网搜索现已精简为模型供应商原生协议；旧独立 Tavily/SearXNG 适配不再提供，现行使用说明见[联网工具指南](../guides/web-tools.md)。
+
 基线 main: [96f5a5a57350a64fb3c17661bc8e725fd7db866a](https://github.com/oyjt/agent-workbench/tree/96f5a5a57350a64fb3c17661bc8e725fd7db866a)。审计以实际代码、锁定 AI SDK 7.1.20 和本地测试为准，不以产品宣传等同能力。基线 Node 24.24.0 冻结安装及 46 项测试通过。
 
 ## 源码级差距与优先级

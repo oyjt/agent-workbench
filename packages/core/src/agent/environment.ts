@@ -10,7 +10,6 @@ import { Workspace, workspaceConfig } from '../workspace/index.ts'
 import { runLimits } from './limits.ts'
 import { JobManager } from './jobs.ts'
 import { loadSearchSettings } from '../config/search.ts'
-import { webSearchTool } from '../tools/web-search.ts'
 import { webFetchTool } from '../tools/web-fetch.ts'
 import { globalRules } from '../workspace/rules.ts'
 
@@ -20,11 +19,7 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const search = loadSearchSettings(env)
   const preset = resolvePreset(env.AGENT_PRESET)
   const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
-  if (preset.tools !== 'no-external') {
-    tools.web_fetch = webFetchTool
-    if (search.provider === 'tavily' || search.provider === 'searxng')
-      tools.web_search = webSearchTool(search, env)
-  }
+  if (preset.tools !== 'no-external') tools.web_fetch = webFetchTool
   const restrictedPaths = policy.paths?.some((rule) => rule.decision !== 'allow') === true
   const extensions = await loadExtensions(
     restrictedPaths ? { ...env, AGENT_EXTENSIONS: undefined } : env

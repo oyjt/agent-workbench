@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 test('联网模式默认无反复审批、工具目录及来源刷新恢复', async ({ page }) => {
   await page.goto('/')
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await page.getByRole('combobox', { name: '新会话模型' }).selectOption('native-fixture')
   await freshBrowserSession(page)
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
   await page.getByRole('button', { name: '工具管理' }).click()
@@ -12,9 +14,9 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '联网搜索', exact: true }).click()
-  await expect(page.getByLabel('搜索服务')).toHaveValue('searxng')
-  await page.getByRole('button', { name: '测试连接' }).click()
-  await expect(page.getByText('搜索服务已返回有效结果')).toBeVisible()
+  await expect(page.getByLabel('搜索服务')).toHaveValue('native')
+  await page.getByRole('button', { name: '检查模型能力' }).click()
+  await expect(page.getByText(/未识别当前默认模型的原生搜索能力/)).toBeVisible()
   await page.keyboard.press('Escape')
   await page.getByRole('combobox', { name: '联网搜索模式' }).selectOption('auto')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索资料')
@@ -39,7 +41,6 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   )
   await first.click()
   await expect(page.getByRole('link', { name: /E2E 来源/ })).toBeFocused()
-  await expect(page.getByLabel('来源面板').getByText('真实本地搜索 fixture')).toBeVisible()
   await second.click()
   await expect(page.getByRole('link', { name: /第二来源/ })).toBeFocused()
   await page.reload()
@@ -56,4 +57,5 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
     0
   )
+  await expect(page.getByText('原生搜索未启用', { exact: true })).toBeVisible()
 })

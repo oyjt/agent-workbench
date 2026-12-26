@@ -9,21 +9,6 @@ export async function startWebModel() {
     lastMessages: unknown[] = [],
     lastBody: Record<string, unknown> = {}
   const server = createServer(async (req, res) => {
-    if (req.url?.startsWith('/search?')) {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-        JSON.stringify({
-          results: [
-            {
-              url: 'https://example.com/source',
-              title: 'E2E 来源',
-              content: '真实本地搜索 fixture',
-            },
-            { url: 'https://example.com/another', title: '第二来源', content: '另一个独立来源' },
-          ],
-        })
-      )
-      return
-    }
     if (req.method !== 'POST') {
       res.writeHead(404).end()
       return
@@ -31,6 +16,75 @@ export async function startWebModel() {
     const buffers: Buffer[] = []
     for await (const part of req) buffers.push(Buffer.from(part))
     const body = JSON.parse(Buffer.concat(buffers).toString())
+    // 模拟 Responses 协议的原生来源；仅在真正收到官方 web_search 工具时返回引用。
+    if (req.url?.endsWith('/responses')) {
+      const searched = body.tools?.some((t: { type?: string }) => t.type === 'web_search')
+      const text = searched
+        ? '第一项事实。第二项事实。[未知链接](https://example.com/not-a-source)'
+        : '原生搜索未启用'
+      const citations = searched
+        ? [
+            {
+              type: 'url_citation',
+              start_index: 0,
+              end_index: 5,
+              url: 'https://example.com/source',
+              title: 'E2E 来源',
+            },
+            {
+              type: 'url_citation',
+              start_index: 6,
+              end_index: 11,
+              url: 'https://example.com/another',
+              title: '第二来源',
+            },
+          ]
+        : []
+      const response = {
+        id: 'resp_fixture',
+        model: 'gpt-5',
+        created_at: 1,
+        status: 'completed',
+        output: [],
+        usage: {
+          input_tokens: 10,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens: 20,
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
+      }
+      const item = {
+        type: 'message',
+        id: 'msg_fixture',
+        role: 'assistant',
+        content: [{ type: 'output_text', text, annotations: citations }],
+      }
+      const index = { item_id: 'msg_fixture', output_index: 0, content_index: 0 }
+      const events = [
+        { type: 'response.created', response: { ...response, status: 'in_progress', usage: null } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+        {
+          type: 'response.content_part.added',
+          ...index,
+          part: { type: 'output_text', text: '', annotations: [] },
+        },
+        { type: 'response.output_text.delta', ...index, delta: text },
+        ...citations.map((annotation, annotation_index) => ({
+          type: 'response.output_text.annotation.added',
+          ...index,
+          annotation_index,
+          annotation,
+        })),
+        { type: 'response.output_text.done', ...index, text },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { ...response, output: [item] } },
+      ]
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const [sequence_number, event] of events.entries())
+        res.write('data: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n')
+      res.end('data: [DONE]\n\n')
+      return
+    }
     requests++
     lastMessages = body.messages
     lastBody = body
@@ -43,10 +97,6 @@ export async function startWebModel() {
       last?.role === 'user' &&
       String(last.content).includes('网页读取失败测试') &&
       body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'web_fetch')
-    const wantsSearch =
-      last?.role === 'user' &&
-      String(last.content).includes('联网检索') &&
-      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'web_search')
     const wantsQuestion = last?.role === 'user' && String(last.content).includes('需要我选择')
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
@@ -62,45 +112,41 @@ export async function startWebModel() {
       function: {
         name: wantsFetch
           ? 'web_fetch'
-          : wantsSearch
-            ? 'web_search'
-            : wantsQuestion
-              ? 'ask_user'
-              : wantsJob
-                ? 'start_job'
-                : wantsPlan
-                  ? 'update_plan'
-                  : wantsArtifact
-                    ? 'artifact_create'
-                    : 'replace_text',
+          : wantsQuestion
+            ? 'ask_user'
+            : wantsJob
+              ? 'start_job'
+              : wantsPlan
+                ? 'update_plan'
+                : wantsArtifact
+                  ? 'artifact_create'
+                  : 'replace_text',
         arguments: JSON.stringify(
           wantsFetch
             ? { url: 'http://127.0.0.1/fetch-test' }
-            : wantsSearch
-              ? { query: 'E2E 搜索' }
-              : wantsQuestion
-                ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
-                : wantsJob
-                  ? { name: 'check' }
-                  : wantsPlan
+            : wantsQuestion
+              ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+              : wantsJob
+                ? { name: 'check' }
+                : wantsPlan
+                  ? {
+                      items: [
+                        { id: 'read', title: '阅读需求', status: 'succeeded' },
+                        { id: 'verify', title: '检查结果', status: 'pending' },
+                      ],
+                    }
+                  : wantsArtifact
                     ? {
-                        items: [
-                          { id: 'read', title: '阅读需求', status: 'succeeded' },
-                          { id: 'verify', title: '检查结果', status: 'pending' },
-                        ],
+                        name: '交付.md',
+                        content:
+                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
                       }
-                    : wantsArtifact
-                      ? {
-                          name: '交付.md',
-                          content:
-                            '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
-                        }
-                      : {
-                          path: 'sample.txt',
-                          expectedSha: fixtureHash,
-                          oldText: 'version=1',
-                          newText: 'version=2',
-                        }
+                    : {
+                        path: 'sample.txt',
+                        expectedSha: fixtureHash,
+                        oldText: 'version=1',
+                        newText: 'version=2',
+                      }
         ),
       },
     }
@@ -156,22 +202,13 @@ export async function startWebModel() {
                   '![远程图片](https://evil.example/pixel.png)',
                   '<img src="https://evil.example/raw.png" onerror="alert(1)">',
                 ].join('\n')
-              : last?.role === 'tool' &&
-                  JSON.stringify(last.content).includes('https://example.com/source')
-                ? '第一项事实 [来源](https://example.com/source)。第二项事实 [来源](https://example.com/another)。[未知链接](https://example.com/not-a-source)'
-                : last?.role === 'tool' && String(last.content).includes('方案 B')
-                  ? '已选择：方案 B'
-                  : '任务完成：已处理'
+              : last?.role === 'tool' && String(last.content).includes('方案 B')
+                ? '已选择：方案 B'
+                : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsFetch ||
-        wantsTool ||
-        wantsPlan ||
-        wantsJob ||
-        wantsQuestion ||
-        wantsSearch ||
-        wantsArtifact
+        wantsFetch || wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsArtifact
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],
