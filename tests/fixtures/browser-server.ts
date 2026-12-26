@@ -6,6 +6,13 @@ import { spawn } from 'node:child_process'
 import { startWebModel, fixtureText } from './web-model.ts'
 const dir = await mkdtemp(join(tmpdir(), 'aw-browser-'))
 await writeFile(join(dir, 'sample.txt'), fixtureText)
+await mkdir(join(dir, 'reference-fixture'), { recursive: true })
+await writeFile(
+  join(dir, 'reference-fixture', 'index.ts'),
+  'export const fixture = "reference-browser-v1"\n'
+)
+await writeFile(join(dir, 'reference-fixture', 'queue.txt'), 'reference-queue-v1')
+
 await writeFile(
   join(dir, 'history-large.txt'),
   '真实工具输出标记\n' + 'history payload line\n'.repeat(700)
@@ -64,7 +71,8 @@ await writeFile(
   })
 )
 const skills = join(dir, 'skills'),
-  mcpConfig = join(dir, 'mcp.json')
+  mcpConfig = join(dir, 'mcp.json'),
+  mcpInstall = join(dir, 'mcp-install.json')
 await mkdir(join(skills, 'browser-skill'), { recursive: true })
 await mkdir(join(skills, 'invalid-skill'), { recursive: true })
 await mkdir(join(skills, 'document-generation'), { recursive: true })
@@ -83,6 +91,21 @@ await writeFile(
     servers: [
       {
         name: 'fixture',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
+        env: {},
+      },
+    ],
+  })
+)
+// 管理安装候选仅来自此本地可信清单；未暂存/重启前不会启动。
+await writeFile(
+  mcpInstall,
+  JSON.stringify({
+    servers: [
+      {
+        name: 'managed-fixture',
         transport: 'stdio',
         command: process.execPath,
         args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
@@ -113,6 +136,7 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     }),
     AGENT_SEARCH_PROVIDER: 'native',
     AGENT_MCP_CONFIG: mcpConfig,
+    AGENT_MCP_INSTALL_FILE: mcpInstall,
     AGENT_SKILLS_DIR: skills,
     AGENT_EXTENSIONS: '',
     AGENT_TRUST_LOCAL_EXTENSIONS: '',

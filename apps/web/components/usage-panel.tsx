@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Activity, Database, ChevronDown } from 'lucide-react'
 import { ContextOverview } from './context-usage.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/dialog.tsx'
@@ -12,13 +12,24 @@ export function UsagePanel({
   onCompact,
   disabled,
   section,
+  compactRequest,
+  onCompactRequestHandled,
 }: {
   usage?: Usage
   onCompact: () => Promise<boolean>
   disabled: boolean
   section?: 'usage' | 'context'
+  compactRequest?: number
+  onCompactRequestHandled?: () => void
 }) {
   const [confirmCompact, setConfirmCompact] = useState(false)
+  const handledRequest = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (compactRequest === undefined || handledRequest.current === compactRequest) return
+    handledRequest.current = compactRequest
+    onCompactRequestHandled?.()
+    if (!disabled && section === 'context') setConfirmCompact(true)
+  }, [compactRequest])
   const [compacting, setCompacting] = useState(false)
   const [mode, setMode] = useState<'session' | 'turn'>('session')
   const stats = usage?.[mode],

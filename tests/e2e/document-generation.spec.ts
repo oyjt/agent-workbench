@@ -66,6 +66,8 @@ test('真实加载文档 Skill、工具审批和三类实际二进制下载；�
     await expect(page.getByLabel('二进制文档')).toContainText('格式与内容已校验')
     await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
     await expect(page.getByLabel('产物正文')).toHaveCount(0)
+    await expect(page.getByLabel('产物版本历史')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /引用 v\d+ 到输入框/ })).toHaveCount(0)
     const item = files.find((file) => file.name === entry.name)!
     const response = await page.request.get(root + '/' + item.id)
     expect(await response.json()).toMatchObject({

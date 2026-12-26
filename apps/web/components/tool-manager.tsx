@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import type { ToolInfo, ManagementInfo, McpTestResult } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { ToolInstallations } from './tool-installations.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
 const testLabels = {
@@ -139,6 +140,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
         )}
         {tab === 'mcp' && (
           <div className="space-y-3 text-sm">
+            <ToolInstallations kind="mcp" />
+            <h3 className="font-medium">当前会话 · 已发现服务（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
               以下为服务启动时发现的工具。测试会新建短连接（stdio
               会启动已配置的进程），仅握手与发现工具，不执行工具。
@@ -192,6 +195,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
         )}
         {tab === 'skills' && (
           <div className="space-y-3 text-sm">
+            <ToolInstallations kind="skill" />
+            <h3 className="font-medium">当前会话 · 技能目录（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
               技能来自受信任的服务端目录。这里仅校验元数据和预览文本，不执行技能。
             </p>

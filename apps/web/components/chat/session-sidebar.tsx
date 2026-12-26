@@ -6,6 +6,7 @@ import {
   Download,
   Ellipsis,
   GitBranch,
+  ListTodo,
   MessageSquarePlus,
   PanelLeftClose,
   Pencil,
@@ -26,7 +27,7 @@ import {
 } from '../ui/dialog.tsx'
 
 type SessionRow = Listing['sessions'][number]
-type Action = 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md'
+type Action = 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md' | 'lineage'
 interface Props {
   listing: Listing | null
   current: Session | null
@@ -34,6 +35,8 @@ interface Props {
   collapsed: boolean
   footer: ReactNode
   onSearch: () => void
+  onTasks: () => void
+  taskBadge?: string
   busy: boolean
   profile: string
   workspace: string
@@ -159,6 +162,20 @@ export function SessionSidebar(props: Props) {
             新对话
           </Button>
         </div>
+        <Button
+          variant="ghost"
+          className="mb-2 h-9 w-full justify-start text-foreground"
+          onClick={props.onTasks}
+          aria-label="全局任务中心"
+        >
+          <ListTodo size={17} />
+          任务中心
+          {props.taskBadge && (
+            <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              {props.taskBadge}
+            </span>
+          )}
+        </Button>
         <nav
           id="sessions"
           aria-label="历史会话"
@@ -308,6 +325,13 @@ export function SessionMenu({
             >
               <Archive size={15} />
               {session.archived ? '取消归档' : '归档'}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'lineage')}
+            >
+              <GitBranch size={15} />
+              分支历史
             </DropdownMenu.Item>
             <DropdownMenu.Item
               className={itemClass}

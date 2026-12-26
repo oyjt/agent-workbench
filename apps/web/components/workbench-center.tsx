@@ -4,6 +4,8 @@ import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
 import type { TaskCenterItem, TaskFilter } from '@agent-workbench/protocol/run'
 import { api, path, statusName } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import type { TaskPulseView } from '../hooks/use-task-pulse.ts'
+import { MemorySuggestions } from './memory-suggestions.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
 export function WorkbenchCenter({
@@ -11,11 +13,13 @@ export function WorkbenchCenter({
   busy,
   onSelect,
   requested,
+  pulseView,
 }: {
   current: Session | null
   busy: boolean
   onSelect: (id: string, approvalRun?: string) => void
-  requested?: { kind: 'tasks' | 'memory'; seq: number }
+  requested?: { kind: 'tasks' | 'memory'; seq: number; status?: TaskFilter['status'] }
+  pulseView?: TaskPulseView
 }) {
   const [dialog, setDialog] = useState<'tasks' | 'memory' | null>(null)
   const [tasks, setTasks] = useState<TaskCenterItem[]>([])
@@ -140,7 +144,10 @@ export function WorkbenchCenter({
     setDeleting('')
   }, [session])
   useEffect(() => {
-    if (requested) show(requested.kind)
+    if (requested) {
+      show(requested.kind)
+      if (requested.kind === 'tasks' && requested.status) setTaskStatus(requested.status)
+    }
   }, [requested?.seq])
   return (
     <>
@@ -165,6 +172,71 @@ export function WorkbenchCenter({
           )}
           {dialog === 'tasks' ? (
             <>
+              {pulseView?.pulse && (
+                <div
+                  aria-label="全局任务状态"
+                  className="grid grid-cols-2 gap-2 rounded-lg border p-3 text-sm sm:grid-cols-4"
+                >
+                  {(
+                    [
+                      ['running', '运行中', 'active'],
+                      ['approval', '待审批', 'approval'],
+                      ['attention', '需核实', 'attention'],
+                      ['finished', '已结束', 'finished'],
+                    ] as const
+                  ).map(([key, label, status]) => (
+                    <button
+                      key={key}
+                      className="rounded px-1 text-left hover:bg-muted"
+                      onClick={() => setTaskStatus(status)}
+                    >
+                      <span className="block text-xs text-muted-foreground">{label}</span>
+                      <strong>
+                        {pulseView.pulse!.truncated ? '≥' : ''}
+                        {pulseView.pulse!.counts[key]}
+                      </strong>
+                    </button>
+                  ))}
+                  <p className="col-span-full text-xs text-muted-foreground">
+                    {pulseView.pulse.truncated
+                      ? '最多采样100项，计数为下界。'
+                      : '当前真实任务状态采样。'}
+                    {pulseView.stale ? ' 更新失败，显示上一次状态。' : ''}
+                  </p>
+                </div>
+              )}
+              {pulseView && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3">
+                  <div>
+                    <p className="text-sm font-medium">浏览器提醒</p>
+                    <p className="text-xs text-muted-foreground">
+                      页面打开时提醒状态变化，关闭后不保证送达；仅显示通用状态。
+                    </p>
+                    {pulseView.browserState === 'denied' && (
+                      <p className="text-xs text-muted-foreground">
+                        浏览器已拒绝，仍使用页面内提醒。
+                      </p>
+                    )}
+                    {pulseView.browserState === 'unsupported' && (
+                      <p className="text-xs text-muted-foreground">
+                        当前环境不支持，仍使用页面内提醒。
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pulseView.browserState === 'unsupported'}
+                    onClick={() => void pulseView.toggleBrowser()}
+                  >
+                    {pulseView.browserState === 'enabled'
+                      ? '关闭浏览器提醒'
+                      : pulseView.browserState === 'denied'
+                        ? '检查浏览器权限'
+                        : '启用浏览器提醒'}
+                  </Button>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
@@ -264,6 +336,18 @@ export function WorkbenchCenter({
             </>
           ) : (
             <>
+              {session && (
+                <MemorySuggestions
+                  key={session}
+                  session={session}
+                  disabled={!!(current?.readOnly || current?.archived || loading)}
+                  onSaved={() => {
+                    setQuery('')
+                    setRefresh((n) => n + 1)
+                  }}
+                />
+              )}
+              <div className="border-t" />
               <label className="block text-sm">
                 {editing ? '编辑记忆' : '添加记忆'}
                 <textarea
@@ -381,7 +465,13 @@ export function WorkbenchCenter({
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground break-words space-y-0.5">
                       <p>
-                        来源：用户手动保存
+                        来源：
+                        {item.source.kind === 'suggestion'
+                          ? '规则建议 · 用户确认保存'
+                          : '用户手动保存'}
+                        {item.source.kind === 'suggestion' && item.source.messageIndex !== undefined
+                          ? ' · 消息 #' + (item.source.messageIndex + 1)
+                          : ''}
                         {item.source.title
                           ? ' · ' + item.source.title
                           : item.source.session

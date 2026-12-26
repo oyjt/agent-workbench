@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import {
   artifactCreateSchema,
+  artifactContentSchema,
+  artifactVersionSchema,
+  artifactMaxVersions,
+  type ArtifactVersionList,
   artifactIdSchema,
   artifactMaxFiles,
   artifactMaxBinaryBytes,
@@ -57,6 +61,66 @@ export function readArtifact(store: AppStore, session: string, id: string): Arti
   if (metadata.mediaType) return { ...metadata, mediaType: metadata.mediaType }
   if (typeof row.text_content !== 'string') throw new ArtifactConflictError('产物正文无效')
   return { ...metadata, mediaType: undefined, content: row.text_content }
+}
+
+/** 当前与已经保存的历史文本版本一次有序读取；旧项目中缺失的版本不补造。 */
+export function listArtifactVersions(
+  store: AppStore,
+  session: string,
+  id: string
+): ArtifactVersionList {
+  const key = artifactIdSchema.parse(id)
+  const rows = store.db
+    .prepare(`
+    SELECT a.version, length(CAST(a.content AS BLOB)) AS size,a.updated,1 AS current
+    FROM artifacts a WHERE a.session=? AND a.id=? AND typeof(a.content)='text'
+    UNION ALL
+    SELECT v.version,length(CAST(v.content AS BLOB)),v.updated,0
+    FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact
+    WHERE a.session=? AND a.id=? AND typeof(a.content)='text'
+    ORDER BY version DESC LIMIT ?
+  `)
+    .all(session, key, session, key, artifactMaxVersions + 1)
+  const current = rows.find((row) => row.current === 1)
+  if (!current || rows.length > artifactMaxVersions)
+    throw new ArtifactConflictError('当前会话中没有此文本产物或版本记录无效')
+  return {
+    currentVersion: Number(current.version),
+    versions: rows.map((row) => ({
+      version: Number(row.version),
+      size: Number(row.size),
+      updated: Number(row.updated),
+      current: row.current === 1,
+    })),
+  }
+}
+
+/** 严格按会话和不可变版本读取，不接受二进制，也不回退到最新版本。 */
+export function readArtifactVersion(
+  store: AppStore,
+  session: string,
+  id: string,
+  version: number
+): ArtifactMeta & { mediaType?: undefined; content: string } {
+  const key = artifactIdSchema.parse(id),
+    selected = artifactVersionSchema.parse(version)
+  const row = store.db
+    .prepare(`
+    SELECT a.id,a.name,a.version,length(CAST(a.content AS BLOB)) AS size,a.created,a.updated,a.content
+    FROM artifacts a WHERE a.session=? AND a.id=? AND a.version=? AND typeof(a.content)='text'
+    UNION ALL
+    SELECT a.id,a.name,v.version,length(CAST(v.content AS BLOB)),a.created,v.updated,v.content
+    FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact
+    WHERE a.session=? AND a.id=? AND v.version=? AND typeof(a.content)='text'
+  `)
+    .get(session, key, selected, session, key, selected)
+  if (
+    !row ||
+    typeof row.content !== 'string' ||
+    !artifactContentSchema.safeParse(row.content).success
+  )
+    throw new ArtifactConflictError('文本产物版本不存在或不可读取')
+  return { ...meta(row), mediaType: undefined, content: row.content }
 }
 
 export function readArtifactDownload(store: AppStore, session: string, id: string) {
@@ -159,17 +223,37 @@ export function updateArtifact(
     } else if (store.session(session).archived || store.activeRow(session)) {
       throw new ArtifactConflictError('请结束未完成任务并恢复归档会话后再编辑')
     }
+    const key = artifactIdSchema.parse(id)
+    const previous = store.db
+      .prepare(
+        "SELECT version,content,updated FROM artifacts WHERE session=? AND id=? AND version=? AND typeof(content)='text'"
+      )
+      .get(session, key, input.expectedVersion)
+    if (
+      !previous ||
+      typeof previous.content !== 'string' ||
+      Number(previous.version) >= Number.MAX_SAFE_INTEGER
+    )
+      throw new ArtifactConflictError(
+        '产物不存在、版本已变化或二进制产物不支持文本编辑，请重新打开'
+      )
+    const count = Number(
+      store.db.prepare('SELECT count(*) AS n FROM artifact_versions WHERE artifact=?').get(key)?.n
+    )
+    if (count >= artifactMaxVersions - 1)
+      throw new ArtifactConflictError('已达 64 个文本版本上限；历史不自动删除，请创建新产物')
+    // 旧正文与 CAS 更新同一事务，不可能出现已成功更新而丢失旧版本的中间状态。
+    store.db
+      .prepare('INSERT INTO artifact_versions(artifact,version,content,updated) VALUES(?,?,?,?)')
+      .run(key, Number(previous.version), previous.content, Number(previous.updated))
     if (
       store.db
         .prepare(
           "UPDATE artifacts SET content=?,version=version+1,updated=? WHERE session=? AND id=? AND version=? AND typeof(content)='text'"
         )
-        .run(input.content, Date.now(), session, artifactIdSchema.parse(id), input.expectedVersion)
-        .changes !== 1
+        .run(input.content, Date.now(), session, key, input.expectedVersion).changes !== 1
     )
-      throw new ArtifactConflictError(
-        '产物不存在、版本已变化或二进制产物不支持文本编辑，请重新打开'
-      )
+      throw new ArtifactConflictError('产物不存在或版本已变化，请重新打开')
     return metadata(readArtifact(store, session, id))
   })
 }

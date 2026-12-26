@@ -8,6 +8,7 @@ import {
   ArrowDown,
   ArrowUp,
   ListTree,
+  GitBranch,
   ListTodo,
   Files,
   Square,
@@ -28,11 +29,24 @@ import {
   DraftAttachments,
   type DraftAttachment,
 } from './components/chat/attachments.tsx'
-import type { AttachmentPayload, AttachmentView } from '@agent-workbench/protocol/attachments'
+import {
+  maxAttachments,
+  maxTextAttachmentBytes,
+  maxTotalAttachmentBytes,
+  maxTotalTextAttachmentBytes,
+  isTextAttachmentName,
+  type AttachmentPayload,
+  type AttachmentView,
+  type WorkspaceFilePreview,
+} from '@agent-workbench/protocol/attachments'
 import { SessionSidebar, SessionMenu } from './components/chat/session-sidebar.tsx'
+import { SessionLineageDialog } from './components/chat/session-lineage.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
+import { useTaskPulse } from './hooks/use-task-pulse.ts'
+import { reminderText } from './lib/task-reminders.ts'
+import type { TaskFilter } from '@agent-workbench/protocol/run'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
@@ -47,7 +61,11 @@ import type {
 } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { FileChanges } from './components/chat/file-changes.tsx'
+import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
+import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
+import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
+import type { Artifact } from '@agent-workbench/protocol/artifacts'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { ContextRing } from './components/context-usage.tsx'
@@ -85,6 +103,7 @@ type QueuedMessage = {
   reasoning?: ReasoningEffort
   auto: boolean
   uncertain?: boolean
+  referenceRejected?: boolean
 }
 const MAX_QUEUE = 6
 function App() {
@@ -104,7 +123,11 @@ function App() {
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
     ),
     [panel, setPanelState] = useState<'run' | 'usage' | 'context' | 'plan' | 'files' | null>(null),
-    [extension, setExtension] = useState<{ kind: 'tasks' | 'memory' | 'tools'; seq: number }>(),
+    [extension, setExtension] = useState<{
+      kind: 'tasks' | 'memory' | 'tools'
+      seq: number
+      status?: TaskFilter['status']
+    }>(),
     [panelWidth, setPanelWidth] = useState(380),
     [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
@@ -126,6 +149,14 @@ function App() {
     [historyLoading, setHistoryLoading] = useState(false),
     [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
     [attachmentError, setAttachmentError] = useState('')
+  const [caret, setCaret] = useState(0)
+  const [hasSelection, setHasSelection] = useState(false)
+  const cancelComposerSelection = useRef<() => void>(() => {})
+  const composerInteraction = useRef(0)
+  const [composing, setComposing] = useState(false)
+  const [settingsRequest, setSettingsRequest] = useState<number>()
+  const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
+  const [filesTab, setFilesTab] = useState<'artifacts' | 'workspace'>('artifacts')
   const [queued, setQueued] = useState<QueuedMessage[]>([])
   const queueRef = useRef<QueuedMessage[]>([])
   const ownedSend = useRef(false)
@@ -139,6 +170,11 @@ function App() {
     changeQueue((items) =>
       items.map((item) => (item.session === id ? { ...item, auto: false } : item))
     )
+  const [lineageSession, setLineageSession] = useState<string>()
+  const openTasks = (status: TaskFilter['status'] = 'active') => {
+    setExtension({ kind: 'tasks', seq: Date.now(), status })
+  }
+  const taskPulse = useTaskPulse((status) => openTasks(status))
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -346,6 +382,7 @@ function App() {
   const select = useCallback(
     async (id: string, searchLocator?: string, approvalRun?: string) => {
       if (busyRef.current || !confirmArtifact()) return
+      cancelComposerSelection.current()
       artifactDirty.current = false
       setApprovalTarget(undefined)
       const generation = ++selectionGeneration.current
@@ -411,8 +448,9 @@ function App() {
       setSidebar(false)
       if (old !== id) {
         const saved = drafts.current.get(id)
-        setPrompt(saved?.text ?? '')
-        setAttachments(saved?.files ?? [])
+        draftRef.current = { text: saved?.text ?? '', files: saved?.files ?? [] }
+        setPrompt(draftRef.current.text)
+        setAttachments(draftRef.current.files)
       }
       await list()
     },
@@ -425,6 +463,7 @@ function App() {
   }
   const newChat = useCallback(async () => {
     if (busyRef.current || createLock.current || !confirmArtifact()) return
+    cancelComposerSelection.current()
     createLock.current = true
     setCreating(true)
     try {
@@ -572,7 +611,11 @@ function App() {
             ? {
                 action: mode,
                 text,
-                attachments: files.map((f) => f.payload),
+                attachments: files.flatMap((f) => (f.payload ? [f.payload] : [])),
+                workspaceReferences: files.flatMap((f) => (f.reference ? [f.reference] : [])),
+                artifactReferences: files.flatMap((f) =>
+                  f.artifactReference ? [f.artifactReference] : []
+                ),
                 searchMode: queuedItem?.searchMode ?? searchMode ?? listing?.search?.mode ?? 'auto',
                 chatMode: queuedItem?.chatMode ?? chatMode,
                 expectedCompletedRun,
@@ -612,7 +655,11 @@ function App() {
       if (!streamFailed) setNotice('运行状态已同步')
     } catch {
       transferFailed = true
-      setNotice('传输中断或会话状态已变更，正在同步；请核实后再发送')
+      setNotice(
+        rejectedResponse && files.some((f) => f.reference || f.artifactReference)
+          ? '文件引用或会话状态已变化，已暂停发送；请重新选择引用后再发送'
+          : '传输中断或会话状态已变更，正在同步；请核实后再发送'
+      )
     } finally {
       let authoritative: Session | undefined
       try {
@@ -635,7 +682,16 @@ function App() {
           reasoning,
           auto: false,
         }
-        changeQueue((items) => [{ ...item, auto: false, uncertain: !rejectedResponse }, ...items])
+        changeQueue((items) => [
+          {
+            ...item,
+            auto: false,
+            uncertain: !rejectedResponse,
+            referenceRejected:
+              rejectedResponse && files.some((f) => !!(f.reference || f.artifactReference)),
+          },
+          ...items,
+        ])
       }
       // 仅本页拥有的正常 send 且明确收到该 Run 的服务器完成状态，才自动领取下一条。
       const completed = authoritative?.runs?.[0]
@@ -742,7 +798,11 @@ function App() {
       }))
       setAttachments(files)
       if (result.draft) promptRef.current?.focus()
-      setNotice('已创建独立分支；历史工具不会被自动重放')
+      setNotice(
+        files.some((file) => file.preview.workspaceReference || file.preview.artifactReference)
+          ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区或产物'
+          : '已创建独立分支；历史工具不会被自动重放'
+      )
       if (regenerate && (result.draft || files.length)) {
         setPrompt('')
         setAttachments([])
@@ -797,10 +857,14 @@ function App() {
   }
   async function sessionAction(
     session: Listing['sessions'][number],
-    action: 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md',
+    action: 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md' | 'lineage',
     title?: string
   ) {
     try {
+      if (action === 'lineage') {
+        setLineageSession(session.id)
+        return
+      }
       if (action === 'fork') {
         await forkSession(session.id)
         return
@@ -863,6 +927,198 @@ function App() {
     (busy || ['running', 'paused'].includes(current.state.status))
   const inputDisabled = disabled && !queueable
   const sessionQueue = queued.filter((item) => item.session === current?.id)
+  const workspaceAvailable =
+    !!current?.workspaceInfo &&
+    current.workspaceInfo.mode !== 'off' &&
+    !current.readOnly &&
+    !current.archived
+  function addWorkspaceReference(file: WorkspaceFilePreview) {
+    if (inputDisabled || attachmentBusy || !workspaceAvailable) return false
+    const files = draftRef.current.files
+    if (files.some((item) => item.reference?.path === file.path)) {
+      setNotice('文件已引用，请先移除旧引用再选择新版本')
+      return false
+    }
+    if (
+      files.length >= maxAttachments ||
+      !file.size ||
+      file.size > maxTextAttachmentBytes ||
+      files.reduce((n, item) => n + item.preview.size, 0) + file.size > maxTotalAttachmentBytes ||
+      files
+        .filter(
+          (item) =>
+            item.reference ||
+            item.artifactReference ||
+            (!!item.payload && isTextAttachmentName(item.payload.name))
+        )
+        .reduce((n, item) => n + item.preview.size, 0) +
+        file.size >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('附件及文件引用合计最多 3 项，单个引用不超过 32 KiB，文本总量 40 KiB')
+      return false
+    }
+    const reference = { path: file.path, sha256: file.sha256 }
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        reference,
+        preview: {
+          name: file.path.split('/').at(-1)!,
+          mediaType: 'text/plain',
+          size: file.size,
+          workspaceReference: reference,
+        },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    if (mobileDetails) setPanel(null)
+    requestAnimationFrame(() => promptRef.current?.focus())
+    return true
+  }
+  function addArtifactReference(session: string, file: Artifact) {
+    const active = currentRef.current
+    if (
+      active?.id !== session ||
+      active.readOnly ||
+      active.archived ||
+      inputDisabled ||
+      attachmentBusy ||
+      file.mediaType ||
+      !file.size
+    )
+      return false
+    const files = draftRef.current.files
+    if (
+      files.some(
+        (item) =>
+          item.artifactReference?.id === file.id && item.artifactReference.version === file.version
+      )
+    ) {
+      setNotice('该产物版本已经引用')
+      return false
+    }
+    if (
+      files.length >= maxAttachments ||
+      file.size > maxTextAttachmentBytes ||
+      files.reduce((n, item) => n + item.preview.size, 0) + file.size > maxTotalAttachmentBytes ||
+      files
+        .filter(
+          (item) =>
+            item.reference ||
+            item.artifactReference ||
+            (!!item.payload && isTextAttachmentName(item.payload.name))
+        )
+        .reduce((n, item) => n + item.preview.size, 0) +
+        file.size >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('附件及引用合计最多 3 项，单个引用不超过 32 KiB，文本总量 40 KiB')
+      return false
+    }
+    const artifactReference = { id: file.id, version: file.version }
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        artifactReference,
+        preview: { name: file.name, size: file.size, mediaType: 'text/plain', artifactReference },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    if (mobileDetails) setPanel(null)
+    requestAnimationFrame(() => {
+      if (currentRef.current?.id === session) promptRef.current?.focus()
+    })
+    return true
+  }
+  function commandEnabled(id: ShortcutCommand) {
+    if (id === 'files') return workspaceAvailable
+    if (id === 'new') return !busy && !creating && !attachmentBusy
+    if (id === 'compact') return !disabled && !!current
+    if (id === 'settings') return !busy && !approvalBusy
+    return true
+  }
+  function runShortcut(id: ShortcutCommand) {
+    if (!commandEnabled(id)) return
+    switch (id) {
+      case 'new':
+        void newChat().catch(fail)
+        break
+      case 'files':
+        openWorkspace()
+        break
+      case 'settings':
+        setSettingsRequest(Date.now())
+        break
+      case 'compact': {
+        if (!current || (panel === 'files' && !confirmArtifact())) return
+        artifactDirty.current = false
+        setPanel('context')
+        setCompactRequest({ session: current.id, seq: Date.now() })
+        break
+      }
+      case 'tasks':
+      case 'memory':
+      case 'tools':
+        setExtension({ kind: id, seq: Date.now() })
+        break
+    }
+  }
+  const shortcuts = useComposerShortcuts({
+    session: current?.id,
+    text: prompt,
+    caret,
+    composing,
+    hasSelection,
+    isCurrent: () => {
+      const input = promptRef.current
+      return (
+        currentRef.current?.id === current?.id &&
+        draftRef.current.text === prompt &&
+        input?.value === prompt &&
+        input.selectionStart === caret &&
+        input.selectionEnd === caret
+      )
+    },
+    disabled: inputDisabled || attachmentBusy,
+    workspaceAvailable,
+    enabledCommand: commandEnabled,
+    onReference: addWorkspaceReference,
+    onCommand: runShortcut,
+    onText: (text, nextCaret) => {
+      draftRef.current = { ...draftRef.current, text }
+      setPrompt(text)
+      setCaret(nextCaret)
+      const session = current?.id
+      const interaction = composerInteraction.current
+      requestAnimationFrame(() => {
+        if (
+          composerInteraction.current === interaction &&
+          currentRef.current?.id === session &&
+          draftRef.current.text === text &&
+          promptRef.current?.value === text
+        ) {
+          promptRef.current.focus()
+          promptRef.current.setSelectionRange(nextCaret, nextCaret)
+        }
+      })
+    },
+  })
+  cancelComposerSelection.current = shortcuts.cancelSelection
+  useEffect(() => {
+    setHasSelection(false)
+    setCaret(prompt.length)
+    setComposing(false)
+    setCompactRequest(undefined)
+  }, [current?.id])
+  function openWorkspace() {
+    if (panel === 'files' && !confirmArtifact()) return
+    artifactDirty.current = false
+    setFilesTab('workspace')
+    setPanel('files')
+  }
   async function attachFiles(list: File[]) {
     if (!list.length || inputDisabled || attachmentLock.current) return
     const session = currentRef.current
@@ -897,6 +1153,7 @@ function App() {
     artifactDirty.current = false
     setPanelState(null)
     setHasArtifacts(false)
+    setFilesTab('artifacts')
   }, [current?.id])
   useEffect(() => {
     if (!current?.id) return
@@ -1011,6 +1268,7 @@ function App() {
   ])
 
   const submit = () => {
+    shortcuts.cancelSelection()
     const text = draftRef.current.text.trim(),
       files = draftRef.current.files
     if ((!text && !files.length) || inputDisabled || attachmentBusy || !currentRef.current) return
@@ -1052,6 +1310,27 @@ function App() {
   const editQueued = (item: QueuedMessage) => {
     editingQueueRef.current = item.id
     setEditingQueue({ id: item.id, text: item.text })
+  }
+  const reclaimReferenceDraft = (item: QueuedMessage) => {
+    if (
+      item.uncertain ||
+      !item.referenceRejected ||
+      item.session !== currentRef.current?.id ||
+      inputDisabled ||
+      busyRef.current
+    )
+      return
+    if (
+      (draftRef.current.text.trim() || draftRef.current.files.length) &&
+      !confirm('用退回的消息替换当前未发送草稿？')
+    )
+      return
+    changeQueue((items) => items.filter((entry) => entry.id !== item.id))
+    draftRef.current = { text: item.text, files: item.files }
+    setPrompt(item.text)
+    setAttachments(item.files)
+    setNotice('请移除已过期的引用并重新选择文件，再明确发送')
+    requestAnimationFrame(() => promptRef.current?.focus())
   }
   const sendQueued = (item: QueuedMessage) => {
     const session = currentRef.current
@@ -1141,39 +1420,98 @@ function App() {
         <div className="min-h-0 flex-1 overflow-auto">
           {panel === 'files' ? (
             <div className="p-4 space-y-3">
-              {!!current.fileChangeCount && (
-                <FileChanges
+              {workspaceAvailable && (
+                <div className="flex gap-1 border-b" aria-label="文件分类">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      'rounded-none border-b-2 ' +
+                      (filesTab === 'artifacts' ? 'border-primary' : 'border-transparent')
+                    }
+                    onClick={() => setFilesTab('artifacts')}
+                  >
+                    产物与附件
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      'rounded-none border-b-2 ' +
+                      (filesTab === 'workspace' ? 'border-primary' : 'border-transparent')
+                    }
+                    onClick={() => {
+                      if (confirmArtifact()) {
+                        artifactDirty.current = false
+                        setFilesTab('workspace')
+                      }
+                    }}
+                  >
+                    工作区
+                  </Button>
+                </div>
+              )}
+              {workspaceAvailable && filesTab === 'workspace' ? (
+                <WorkspaceBrowser
                   key={current.id}
                   session={current.id}
-                  revision={current.fileChangeCount + ':' + current.state.status}
+                  label={current.workspaceInfo!.label}
+                  canReference={!inputDisabled && !attachmentBusy}
+                  onReference={addWorkspaceReference}
                 />
-              )}
-              {attachmentError && <p role="alert">{attachmentError}</p>}
-              {attachmentEntries.map((file, i) => (
-                <details key={i} className="rounded-lg border p-2 text-xs">
-                  <summary>
-                    {file.name} · {Math.ceil(file.size / 1024)} KB
-                  </summary>
-                  {file.image && <img src={file.image} alt={file.name} className="max-w-full" />}
-                  {file.textPreview && (
-                    <pre className="whitespace-pre-wrap break-words">{file.textPreview}</pre>
+              ) : (
+                <>
+                  {!!current.fileChangeCount && (
+                    <FileChanges
+                      key={current.id}
+                      session={current.id}
+                      revision={current.fileChangeCount + ':' + current.state.status}
+                    />
                   )}
-                </details>
-              ))}
-              {hasArtifacts && (
-                <ArtifactDialog
-                  session={current.id}
-                  editable={
-                    !busy &&
-                    !current.readOnly &&
-                    !current.archived &&
-                    current.state.status === 'idle'
-                  }
-                  inline
-                  onDirtyChange={(v) => {
-                    artifactDirty.current = v
-                  }}
-                />
+                  {attachmentError && <p role="alert">{attachmentError}</p>}
+                  {attachmentEntries.map((file, i) => (
+                    <details key={i} className="rounded-lg border p-2 text-xs">
+                      <summary>
+                        {file.workspaceReference?.path ?? file.name} · {Math.ceil(file.size / 1024)}{' '}
+                        KB{' '}
+                        {file.workspaceReference
+                          ? '· 引用快照'
+                          : file.artifactReference
+                            ? '· 产物引用快照 v' + file.artifactReference.version
+                            : ''}
+                      </summary>
+                      {file.image && (
+                        <img src={file.image} alt={file.name} className="max-w-full" />
+                      )}
+                      {file.textPreview && (
+                        <pre className="whitespace-pre-wrap break-words">{file.textPreview}</pre>
+                      )}
+                    </details>
+                  ))}
+                  {hasArtifacts && (
+                    <ArtifactDialog
+                      key={current.id}
+                      session={current.id}
+                      canReference={
+                        !inputDisabled && !attachmentBusy && !current.readOnly && !current.archived
+                      }
+                      onReference={(file) => addArtifactReference(current.id, file)}
+                      editable={
+                        !busy &&
+                        !current.readOnly &&
+                        !current.archived &&
+                        current.state.status === 'idle'
+                      }
+                      inline
+                      onDirtyChange={(v) => {
+                        artifactDirty.current = v
+                      }}
+                    />
+                  )}
+                  {!hasArtifacts && !hasAttachments && !current.fileChangeCount && (
+                    <p className="text-xs text-muted-foreground">暂无产物或附件。</p>
+                  )}
+                </>
               )}
             </div>
           ) : panel === 'plan' ? (
@@ -1193,6 +1531,10 @@ function App() {
               usage={usage}
               section={panel === 'context' ? 'context' : 'usage'}
               disabled={disabled}
+              compactRequest={
+                compactRequest?.session === current.id ? compactRequest.seq : undefined
+              }
+              onCompactRequestHandled={() => setCompactRequest(undefined)}
               onCompact={async () => {
                 const id = currentRef.current?.id
                 if (!id || busyRef.current) return false
@@ -1230,6 +1572,29 @@ function App() {
           setSearchArchived(false)
           setSearchOpen(true)
         }}
+        onTasks={() => openTasks(taskPulse.pulse?.counts.approval ? 'approval' : 'active')}
+        taskBadge={
+          taskPulse.pulse
+            ? [
+                taskPulse.pulse.counts.approval
+                  ? (taskPulse.pulse.truncated ? '≥' : '') +
+                    taskPulse.pulse.counts.approval +
+                    ' 待审批'
+                  : taskPulse.pulse.counts.running
+                    ? (taskPulse.pulse.truncated ? '≥' : '') +
+                      taskPulse.pulse.counts.running +
+                      ' 运行中'
+                    : taskPulse.pulse.counts.attention
+                      ? (taskPulse.pulse.truncated ? '≥' : '') +
+                        taskPulse.pulse.counts.attention +
+                        ' 需核实'
+                      : '',
+                taskPulse.stale ? '待更新' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
         footer={
           <ThemeManager
             extensionThemes={listing?.harness?.themes}
@@ -1237,6 +1602,8 @@ function App() {
               <SettingsDialog
                 {...theme}
                 disabled={busy || approvalBusy}
+                request={settingsRequest}
+                onRequestHandled={() => setSettingsRequest(undefined)}
                 onImport={importSession}
                 onArchive={() => {
                   setSearchArchived(true)
@@ -1282,18 +1649,78 @@ function App() {
         onRestore={(session) => sessionAction(session, 'archive')}
       />
       <WorkbenchCenter
+        pulseView={taskPulse}
         current={current}
         busy={busy}
         onSelect={(id, approvalRun) => void select(id, undefined, approvalRun).catch(fail)}
         requested={
           extension && extension.kind !== 'tools'
-            ? { kind: extension.kind, seq: extension.seq }
+            ? { kind: extension.kind, seq: extension.seq, status: extension.status }
             : undefined
         }
       />
+      {taskPulse.reminders.length > 0 && (
+        <div
+          aria-label="任务提醒"
+          role="status"
+          aria-live="polite"
+          className={
+            'fixed bottom-40 left-3 right-3 z-40 max-w-sm space-y-2 rounded-xl border bg-card p-3 shadow-md md:right-auto ' +
+            (desktopCollapsed ? 'md:left-4' : 'md:left-[272px]')
+          }
+        >
+          {taskPulse.reminders.map((item, i) => (
+            <p className="text-sm font-medium" key={i}>
+              {reminderText[item.kind]}
+              {item.count > 1 ? '（' + item.count + ' 项）' : ''}
+            </p>
+          ))}
+          <div className="flex justify-between gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                openTasks(
+                  taskPulse.reminders.some((item) => item.kind === 'approval')
+                    ? 'approval'
+                    : taskPulse.reminders.some((item) => item.kind === 'attention')
+                      ? 'attention'
+                      : 'finished'
+                )
+                taskPulse.clearReminders()
+              }}
+            >
+              查看任务中心
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="关闭任务提醒"
+              onClick={taskPulse.clearReminders}
+            >
+              关闭
+            </Button>
+          </div>
+        </div>
+      )}
       <ToolManager
         session={current?.id}
         request={extension?.kind === 'tools' ? extension.seq : undefined}
+      />
+      <SessionLineageDialog
+        session={lineageSession}
+        current={current?.id}
+        busy={busy || creating || attachmentBusy || approvalBusy || controlBusy}
+        onClose={() => setLineageSession(undefined)}
+        onNavigate={async (id) => {
+          try {
+            await select(id)
+            return currentRef.current?.id === id
+          } catch (error) {
+            fail(error)
+            return false
+          }
+        }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <header className={'aw-header ' + (empty ? 'border-transparent' : '')}>
@@ -1353,6 +1780,19 @@ function App() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
+            {current && (!empty || current.parentSession) && (
+              <Button
+                size="icon-sm"
+                className="aw-action"
+                variant="ghost"
+                aria-label="会话分支历史"
+                title="会话分支历史"
+                disabled={busy || creating || attachmentBusy || approvalBusy || controlBusy}
+                onClick={() => setLineageSession(current.id)}
+              >
+                <GitBranch size={16} />
+              </Button>
+            )}
             {!!current?.plan?.length && (
               <Button
                 aria-label="任务计划"
@@ -1365,7 +1805,8 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount) && (
+            {((!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount)) ||
+              panel === 'files') && (
               <Button
                 aria-label="会话产物"
                 title="文件与产物"
@@ -1658,6 +2099,21 @@ function App() {
                           {item.chatMode === 'agent' ? 'Agent' : '普通对话'} · 附件{' '}
                           {item.files.length}
                           {item.uncertain && ' · 发送结果待核实'}
+                          {item.referenceRejected &&
+                            ' · 文件引用或配置已变化，请取回草稿后重新选择'}
+                          {item.files
+                            .filter((file) => file.reference || file.artifactReference)
+                            .map((file, index) => (
+                              <span key={index} className="block break-all">
+                                {file.reference
+                                  ? file.reference.path +
+                                    ' · 版本 ' +
+                                    file.reference.sha256.slice(0, 12)
+                                  : file.preview.name +
+                                    ' · 产物版本 v' +
+                                    file.artifactReference!.version}
+                              </span>
+                            ))}
                         </p>
                       </div>
                       <Button
@@ -1678,7 +2134,17 @@ function App() {
                       >
                         取消
                       </Button>
-                      {!disabled && !item.auto && (
+                      {!disabled && item.referenceRejected && !item.uncertain && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => reclaimReferenceDraft(item)}
+                        >
+                          取回草稿
+                        </Button>
+                      )}
+                      {!disabled && !item.auto && !item.referenceRejected && (
                         <Button
                           type="button"
                           size="sm"
@@ -1745,7 +2211,7 @@ function App() {
               <form
                 id="composer"
                 className={
-                  'aw-content aw-composer ' +
+                  'aw-content aw-composer relative ' +
                   (dropActive ? 'border-primary ring-2 ring-primary/20' : '')
                 }
                 onDragOver={(event) => {
@@ -1779,6 +2245,7 @@ function App() {
                   submit()
                 }}
               >
+                {shortcuts.popup}
                 {dropActive && (
                   <p className="my-1 text-center text-xs text-primary">释放文件添加附件</p>
                 )}
@@ -1801,12 +2268,46 @@ function App() {
                   placeholder={queueable ? '输入补充指令，加入待发送队列' : composerHint}
                   className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
+                  aria-autocomplete="list"
+                  aria-controls={shortcuts.visible ? 'composer-shortcut-options' : undefined}
+                  aria-activedescendant={shortcuts.activeId}
+                  onCompositionStart={() => {
+                    composerInteraction.current++
+                    shortcuts.cancelSelection()
+                    setComposing(true)
+                  }}
+                  onCompositionEnd={(e) => {
+                    setComposing(false)
+                    setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                    setHasSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd)
+                  }}
+                  onSelect={(e) => {
+                    const next = e.currentTarget.selectionStart ?? e.currentTarget.value.length
+                    const selected = next !== e.currentTarget.selectionEnd
+                    if (next !== caret || selected !== hasSelection) {
+                      composerInteraction.current++
+                      shortcuts.cancelSelection()
+                      setCaret(next)
+                      setHasSelection(selected)
+                    }
+                  }}
                   onChange={(e) => {
+                    composerInteraction.current++
+                    shortcuts.cancelSelection()
                     draftRef.current = { ...draftRef.current, text: e.target.value }
                     setPrompt(e.target.value)
+                    setCaret(e.target.selectionStart ?? e.target.value.length)
+                    setHasSelection(e.target.selectionStart !== e.target.selectionEnd)
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    if (shortcuts.handleKey(e)) return
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !composing &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
                       e.preventDefault()
                       submit()
                     }
@@ -1819,6 +2320,7 @@ function App() {
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
                       onExtension={(kind) => setExtension({ kind, seq: Date.now() })}
+                      onWorkspace={workspaceAvailable ? openWorkspace : undefined}
                     />
                     {attachmentBusy && (
                       <span

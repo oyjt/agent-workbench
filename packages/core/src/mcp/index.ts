@@ -48,15 +48,22 @@ const configSchema = z
   })
   .strict()
 
-async function readConfig(path: string) {
-  const raw = await readFile(path, 'utf8')
-  if (raw.length > 64_000) throw Error('MCP 配置过大')
-  const config = configSchema.parse(JSON.parse(raw))
+export function parseMcpConfig(value: unknown) {
+  const config = configSchema.parse(value)
   if (new Set(config.servers.map((s) => s.name)).size !== config.servers.length)
     throw Error('MCP 服务名称重复')
-  return { config, hash: createHash('sha256').update(raw).digest('hex') }
+  return config
 }
-type Server = z.infer<typeof configSchema>['servers'][number]
+export async function readMcpConfig(path: string) {
+  const raw = await readFile(path, 'utf8')
+  if (Buffer.byteLength(raw) > 64_000) throw Error('MCP 配置过大')
+  return {
+    config: parseMcpConfig(JSON.parse(raw)),
+    hash: createHash('sha256').update(raw).digest('hex'),
+  }
+}
+export type McpDefinition = ReturnType<typeof parseMcpConfig>['servers'][number]
+type Server = McpDefinition
 async function connect(server: Server) {
   // 不接受客户端命令、URL、环境变量或头部；仅采用用户可信的服务端配置。
   const transport =
@@ -116,8 +123,9 @@ function schemaStructure(value: unknown, depth = 0, budget = { nodes: 256 }): un
   return result
 }
 
-export async function openMcp(path: string) {
-  const { config, hash } = await readConfig(path)
+export async function openMcp(path?: string, managed: readonly McpDefinition[] = []) {
+  const original = path ? await readMcpConfig(path) : undefined
+  const config = parseMcpConfig({ servers: [...(original?.config.servers ?? []), ...managed] })
   const clients: MCPClient[] = []
   const tools: ToolSet = Object.create(null)
   const servers: McpServerInfo[] = []
@@ -158,9 +166,11 @@ export async function openMcp(path: string) {
         let client: MCPClient | undefined
         const durationMs = () => Math.round(performance.now() - started)
         try {
-          const latest = await readConfig(path)
-          if (latest.hash !== hash) return { status: 'changed' as const, durationMs: durationMs() }
-          const configured = latest.config.servers.find((s) => s.name === name)
+          const latest = path ? await readMcpConfig(path) : undefined
+          if (latest?.hash !== original?.hash)
+            return { status: 'changed' as const, durationMs: durationMs() }
+          // 受管定义仅来自本次启动快照；待安装/卸载文件绝不参与当前测试连接。
+          const configured = config.servers.find((s) => s.name === name)
           if (!configured) return { status: 'unavailable' as const, durationMs: durationMs() }
           client = await connect(configured)
           const result = await client.listTools({ options: { timeout: 5_000 } })

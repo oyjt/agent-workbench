@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mountChat } from '../apps/server/src/chat.ts'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import type { Listing, Session } from '@agent-workbench/protocol/api'
+import type { Listing, Session, SessionLineage } from '@agent-workbench/protocol/api'
 import { startWebModel } from './fixtures/web-model.ts'
 
 it('实际 Hono API：跨 Provider 文本历史、只读配置、并发独立分支、审批隔离和确认过期', async () => {
@@ -87,6 +87,7 @@ it('实际 Hono API：跨 Provider 文本历史、只读配置、并发独立分
     })
     expect(chat.ok).toBe(true)
     await chat.text()
+    await request(url + '/metadata', { title: '独立标题' })
     const original = store.history(source.id),
       originalRequest = provider.body()
     const crossKey = await confirmation('cross')
@@ -114,6 +115,27 @@ it('实际 Hono API：跨 Provider 文本历史、只读配置、并发独立分
     expect(provider.body().model).toBe('cross-model')
     expect(JSON.stringify(provider.messages())).toContain('只继承文本')
     expect(store.history(source.id)).toEqual(original)
+    const forkResponse = await request(url + '/fork', { before: 0 })
+    expect(forkResponse.status).toBe(201)
+    const fork = (await forkResponse.json()) as { session: Session }
+    const forkId = fork.session.id
+    const lineage = async (id: string) =>
+      (await (await request('/api/sessions/' + id + '/lineage')).json()) as SessionLineage
+    const initialTree = await lineage(branch.id)
+    expect(initialTree.root).toBe(source.id)
+    expect(initialTree.nodes.find((n) => n.id === forkId)).toMatchObject({
+      parentSession: source.id,
+      parentMessage: 0,
+      model: 'old-model',
+    })
+    expect(initialTree.nodes.find((n) => n.id === branch.id)).toMatchObject({
+      parentSession: source.id,
+      profile: 'cross',
+      model: 'cross-model',
+    })
+    expect(JSON.stringify(initialTree)).not.toContain('只继承文本')
+    expect(JSON.stringify(initialTree)).not.toContain('safetyScope')
+    expect(store.listRuns(forkId)).toHaveLength(0)
     const key = await confirmation('new')
     const beforeCount = (await listing()).sessions.length
     expect(
@@ -164,6 +186,25 @@ it('实际 Hono API：跨 Provider 文本历史、只读配置、并发独立分
     expect(readonlyChild.readOnly).toBe(false)
     expect(store.history(readonlyChild.id)).toEqual(original)
     expect(store.listRuns(readonlyChild.id)).toEqual([])
+    expect((await lineage(readonlyChild.id)).nodes.find((n) => n.id === source.id)).toMatchObject({
+      readOnly: true,
+      profile: 'old',
+    })
+    expect(
+      (await lineage(readonlyChild.id)).nodes.find((n) => n.id === source.id)?.model
+    ).toBeUndefined()
+    await request('/api/sessions/' + forkId + '/metadata', { archived: true })
+    expect((await lineage(branch.id)).nodes.find((n) => n.id === forkId)).toMatchObject({
+      archived: true,
+      readOnly: true,
+    })
+    expect((await request(url + '/delete', {})).ok).toBe(true)
+    const orphan = await lineage(branch.id)
+    expect(orphan.missingParent).toBe(source.id)
+    expect(orphan.root).toBeUndefined()
+    expect(orphan.nodes.some((n) => n.id === source.id)).toBe(false)
+    expect(orphan.nodes.some((n) => n.id === forkId)).toBe(true)
+    expect((await request(url + '/lineage')).ok).toBe(false)
   } finally {
     await web?.close()
     if (!web) store.close()

@@ -49,3 +49,50 @@ export type McpTestResult = {
 }
 export type SkillInfo = { name: string; description?: string; valid: boolean }
 export type ManagementInfo = { mcp: McpServerInfo[]; skills: SkillInfo[] }
+
+/** 受管安装与当前会话工具目录分离；安装仅暂存，重启才可能启用。 */
+export type InstallationEntry = {
+  kind: 'mcp' | 'skill'
+  name: string
+  digest: string
+  source: string
+  active: boolean
+  installed: boolean
+  transport?: 'stdio' | 'http'
+  description?: string
+  endpoint?: string
+}
+export type InstallationState = {
+  revision: string
+  restartRequired: boolean
+  manifestConfigured: boolean
+  activationError?: string
+  manifestError?: string
+  mcp: InstallationEntry[]
+  skills: InstallationEntry[]
+  candidates: InstallationEntry[]
+}
+export type SkillInstallPreview = InstallationEntry & { content: string }
+const installName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
+const installDigest = z.string().regex(/^[a-f0-9]{64}$/)
+const installBase = {
+  name: installName,
+  digest: installDigest,
+  revision: installDigest,
+  confirmed: z.literal(true),
+}
+export const installationChangeSchema = z.union([
+  z
+    .object({ ...installBase, kind: z.literal('mcp'), action: z.enum(['install', 'uninstall']) })
+    .strict(),
+  z
+    .object({
+      ...installBase,
+      kind: z.literal('skill'),
+      action: z.literal('install'),
+      content: z.string().min(1).max(32_000),
+    })
+    .strict(),
+  z.object({ ...installBase, kind: z.literal('skill'), action: z.literal('uninstall') }).strict(),
+])
+export type InstallationChange = z.infer<typeof installationChangeSchema>

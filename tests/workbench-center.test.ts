@@ -13,7 +13,7 @@ import {
   editMemory,
   deleteMemory,
 } from '@agent-workbench/core/storage/memory'
-import { listTasks } from '@agent-workbench/core/storage/task-center'
+import { listTasks, taskPulse } from '@agent-workbench/core/storage/task-center'
 import { streamChat } from '@agent-workbench/core/agent/chat'
 import { guardedTools } from '@agent-workbench/core/tools/effect-guard'
 import { timedTools } from '../packages/core/src/agent/tool-timing.ts'
@@ -382,7 +382,54 @@ it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重�
     )
     expect(store.state('approval').status).toBe('awaiting')
     expect(store.state('paused').status).toBe('paused')
+    const pulse = (await (await app.request('/api/tasks/pulse')).json()) as ReturnType<
+      typeof taskPulse
+    >
+    expect(pulse.items).toHaveLength(100)
+    expect(pulse.truncated).toBe(true)
+    expect(pulse.counts.approval).toBe(1)
+    expect(pulse.items.find((item) => item.id === pending.id)).toMatchObject({
+      kind: 'run',
+      status: 'awaiting',
+      pendingApprovals: 1,
+    })
+    expect(
+      pulse.items.every((item) => !('session' in item) && !('title' in item) && !('output' in item))
+    ).toBe(true)
+    expect(JSON.stringify(pulse)).not.toMatch(/not-visible|hidden-result|审批真实任务|失败命令任务/)
+    expect(store.state('approval').status).toBe('awaiting')
     expect((await app.request('/api/tasks?status=fiction')).status).toBe(400)
+  } finally {
+    store.close()
+  }
+})
+
+it('全局采样实际事件时间、后台失败和断进程不改变原账本', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('pulse', 'scope')
+    const run = store.start('pulse', '标题秘密')
+    const job = store.createJob(run, '后台敏感名')
+    store.complete(run, [...run.messages, { role: 'assistant', content: '敏感正文' }])
+    const first = taskPulse(store)
+    const completion = first.items.find((i) => i.id === run.id)!
+    expect(completion.status).toBe('completed')
+    expect(completion.transitionAt).toBeGreaterThan(0)
+    store.finishJob(job, 'failed', { secret: 'output-secret' })
+    const second = taskPulse(store)
+    expect(second.items.find((i) => i.id === run.id)?.transitionAt).toBe(completion.transitionAt)
+    expect(second.items.find((i) => i.id === job)).toMatchObject({ kind: 'job', status: 'failed' })
+    expect(JSON.stringify(second)).not.toMatch(/秘密|敏感名|敏感正文|output-secret/)
+    const next = store.start('pulse', '中断命令')
+    const interrupted = store.createJob(next, 'dead')
+    store.db.prepare('UPDATE background_jobs SET pid=? WHERE id=?').run(2147483647, interrupted)
+    const before = store.db
+      .prepare('SELECT status FROM background_jobs WHERE id=?')
+      .get(interrupted)
+    expect(taskPulse(store).items.find((i) => i.id === interrupted)?.status).toBe('interrupted')
+    expect(
+      store.db.prepare('SELECT status FROM background_jobs WHERE id=?').get(interrupted)
+    ).toEqual(before)
   } finally {
     store.close()
   }

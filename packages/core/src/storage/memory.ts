@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { tool } from 'ai'
 import { z } from 'zod'
 import type { AppStore } from './index.ts'
-import type { MemoryItem } from '@agent-workbench/protocol/api'
+import { stableHash } from '../agent/prompt.ts'
+import type { ModelMessage } from 'ai'
+import type { MemoryItem, MemorySuggestion } from '@agent-workbench/protocol/api'
 
 const memoryText = z.string().trim().min(1).max(1000)
 const querySchema = z.string().trim().max(100)
@@ -10,9 +12,10 @@ const secret =
   /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[A-Z0-9]{16})\b|(?:api[ _-]?key|password|secret|token|密码|密钥)[\s"']*[:=：]\s*["']?[^\s"']{3,}|https?:\/\/[^\s/@:]+:[^\s/@]+@)/i
 
 const columns = `m.id,m.text,m.created,meta.updated,meta.version,meta.source_session,meta.edited_session,
-  origin.title AS source_title,edited.title AS edited_title`
+  origin.title AS source_title,edited.title AS edited_title,suggest.message_index`
 const relation = `FROM memories m
   LEFT JOIN memory_metadata meta ON meta.id=m.id
+  LEFT JOIN memory_suggestion_sources suggest ON suggest.id=m.id
   LEFT JOIN sessions origin ON origin.id=meta.source_session AND origin.scope=m.scope
   LEFT JOIN sessions edited ON edited.id=meta.edited_session AND edited.scope=m.scope`
 const ordered = 'ORDER BY COALESCE(meta.updated,m.created) DESC,m.id'
@@ -26,7 +29,8 @@ function decode(row: Record<string, unknown>): MemoryItem {
     version: Number(row.version ?? 1),
     scope: 'configuration',
     source: {
-      kind: 'user',
+      kind: row.message_index === undefined || row.message_index === null ? 'user' : 'suggestion',
+      ...(row.message_index == null ? {} : { messageIndex: Number(row.message_index) }),
       ...(row.source_session ? { session: String(row.source_session) } : {}),
       ...(row.source_title ? { title: String(row.source_title) } : {}),
     },
@@ -78,28 +82,179 @@ export function listMemory(
     .map(decode)
 }
 
+function insertMemory(
+  store: AppStore,
+  session: string,
+  scope: string,
+  content: string,
+  source?: MemorySuggestion
+): MemoryItem {
+  const existing = store.db
+    .prepare(`SELECT ${columns} ${relation} WHERE m.scope=? AND m.text=?`)
+    .get(scope, content)
+  if (existing) return decode(existing)
+  if (
+    Number(store.db.prepare('SELECT count(*) AS n FROM memories WHERE scope=?').get(scope)?.n) >=
+    500
+  )
+    throw Error('当前配置记忆数量已达上限，请清理后再保存')
+  const id = randomUUID(),
+    now = Date.now()
+  store.db
+    .prepare('INSERT INTO memories(id,scope,text,created) VALUES (?,?,?,?)')
+    .run(id, scope, content, now)
+  store.db
+    .prepare('INSERT INTO memory_metadata(id,source_session,updated,version) VALUES (?,?,?,1)')
+    .run(id, session, now)
+  if (source)
+    store.db
+      .prepare('INSERT INTO memory_suggestion_sources(id,source_hash,message_index) VALUES(?,?,?)')
+      .run(id, source.sourceHash, source.messageIndex)
+  return decode(queryMemory(store, scope, id)!)
+}
+
 export function saveMemory(store: AppStore, session: string, text: string): MemoryItem {
   const content = validateText(text)
-  return store.transaction(() => {
-    const scope = store.session(session).scope
-    const existing = store.db
-      .prepare(`SELECT ${columns} ${relation} WHERE m.scope=? AND m.text=?`)
-      .get(scope, content)
-    if (existing) return decode(existing)
-    if (
-      Number(store.db.prepare('SELECT count(*) AS n FROM memories WHERE scope=?').get(scope)?.n) >=
-      500
+  return store.transaction(() =>
+    insertMemory(store, session, store.session(session).scope, content)
+  )
+}
+
+// 只识别显式长期偏好前缀；不分析附件、工具、助手推理、引文或多行代码。
+const durableIntent =
+  /^(?:以后请记住|今后请记住|请记住|以后请|今后请|以后都|今后都|请始终|我偏好|我的长期偏好(?:是)?|remember(?: that)?\b|in future\b|i prefer\b)\s*[:：,，]?\s*(.+)$/iu
+const sensitiveSuggestion =
+  /(?:\b(?:bearer|credential|password|secret|api[ _-]?key|access[ _-]?token|private[ _-]?key)\b|密钥|密码|令牌|凭证|身份证|银行卡)/i
+// 来源只能是本会话实际发送并已完成的 Run；旧事件无标记时保守拒绝，不推断导入/复制历史。
+function localSources(store: AppStore, session: string, history: ModelMessage[]) {
+  const verified = new Set<number>()
+  const rows = store.db
+    .prepare(
+      `SELECT r.id,e.data FROM
+        (SELECT id FROM chat_runs WHERE session=? AND status='completed' ORDER BY rowid DESC LIMIT 80) r
+        JOIN run_events e ON e.run=r.id AND e.type='run.started'`
     )
-      throw Error('当前配置记忆数量已达上限，请清理后再保存')
-    const id = randomUUID(),
-      now = Date.now()
-    store.db
-      .prepare('INSERT INTO memories(id,scope,text,created) VALUES (?,?,?,?)')
-      .run(id, scope, content, now)
-    store.db
-      .prepare('INSERT INTO memory_metadata(id,source_session,updated,version) VALUES (?,?,?,1)')
-      .run(id, session, now)
-    return decode(queryMemory(store, scope, id)!)
+    .all(session)
+  for (const row of rows) {
+    const data = JSON.parse(String(row.data)) as {
+      userMessageIndex?: number
+      userMessageHash?: string
+    }
+    const index = data.userMessageIndex
+    if (
+      typeof index !== 'number' ||
+      !Number.isSafeInteger(index) ||
+      index < Math.max(0, history.length - 80)
+    )
+      continue
+    const message = history[index]
+    if (message?.role !== 'user') continue
+    const raw =
+      typeof message.content === 'string'
+        ? message.content
+        : message.content[0]?.type === 'text'
+          ? message.content[0].text
+          : ''
+    if (data.userMessageHash === stableHash([session, String(row.id), index, raw]))
+      verified.add(index)
+  }
+  return verified
+}
+function candidate(
+  message: ModelMessage,
+  session: string,
+  scope: string,
+  messageIndex: number
+): MemorySuggestion | undefined {
+  if (message.role !== 'user') return
+  const raw =
+    typeof message.content === 'string'
+      ? message.content
+      : message.content[0]?.type === 'text'
+        ? message.content[0].text
+        : ''
+  const excerpt = raw.trim()
+  if (
+    !excerpt ||
+    excerpt.length > 600 ||
+    /[\r\n]/.test(excerpt) ||
+    excerpt.startsWith('[Workbench ') ||
+    secret.test(excerpt) ||
+    sensitiveSuggestion.test(excerpt)
+  )
+    return
+  const match = durableIntent.exec(excerpt)
+  const text = match?.[1]?.trim()
+  if (!text || text.length < 4 || text.length > 500 || /^[“"'‘>`]/u.test(text)) return
+  try {
+    validateText(text)
+  } catch {
+    return
+  }
+  return {
+    text,
+    excerpt,
+    messageIndex,
+    sourceHash: stableHash([session, scope, messageIndex, raw]),
+  }
+}
+function eligibleSource(store: AppStore, session: string, index: number) {
+  const row = store.session(session)
+  if (row.archived) throw Error('归档会话不可生成记忆建议')
+  const history = store.history(session)
+  if (!localSources(store, session, history).has(index)) throw Error('建议来源已失效')
+  const item = candidate(history[index], session, row.scope, index)
+  if (!item) throw Error('建议来源已失效')
+  return { scope: row.scope, item }
+}
+
+/** 本地规则分析最近已提交的可见用户原文；只返回候选，绝不写入记忆或调用模型。 */
+export function suggestMemory(store: AppStore, session: string): MemorySuggestion[] {
+  const row = store.session(session)
+  if (row.archived) throw Error('归档会话不可生成记忆建议')
+  const history = store.history(session),
+    result: MemorySuggestion[] = [],
+    seen = new Set<string>(),
+    verified = localSources(store, session, history)
+  for (
+    let index = history.length - 1;
+    index >= Math.max(0, history.length - 80) && result.length < 5;
+    index--
+  ) {
+    if (!verified.has(index)) continue
+    const item = candidate(history[index], session, row.scope, index)
+    if (!item || seen.has(item.text)) continue
+    seen.add(item.text)
+    if (
+      store.db
+        .prepare('SELECT 1 FROM memories WHERE scope=? AND text=?')
+        .get(row.scope, item.text) ||
+      store.db
+        .prepare('SELECT 1 FROM memory_suggestion_sources WHERE source_hash=?')
+        .get(item.sourceHash)
+    )
+      continue
+    result.push(item)
+  }
+  return result
+}
+
+/** 确认时重新核验来源、scope 与用户编辑内容；一次来源最多保存一条，不重写已有记忆。 */
+export function confirmMemorySuggestion(
+  store: AppStore,
+  session: string,
+  input: { messageIndex: number; sourceHash: string; text: string }
+): MemoryItem {
+  const content = validateText(input.text)
+  if (sensitiveSuggestion.test(content)) throw Error('建议内容疑似包含敏感凭据')
+  return store.transaction(() => {
+    const { scope, item } = eligibleSource(store, session, input.messageIndex)
+    if (item.sourceHash !== input.sourceHash) throw Error('建议来源已变化')
+    const previous = store.db
+      .prepare(`SELECT ${columns} ${relation} WHERE m.scope=? AND suggest.source_hash=?`)
+      .get(scope, item.sourceHash)
+    if (previous) return decode(previous)
+    return insertMemory(store, session, scope, content, item)
   })
 }
 

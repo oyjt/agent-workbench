@@ -106,6 +106,12 @@ export type HistoryPageInfo = {
   hasAttachments: boolean
 }
 export type HistoryPage = HistoryPageInfo & { entries: Entry[] }
+export type MemorySuggestion = {
+  text: string
+  excerpt: string
+  messageIndex: number
+  sourceHash: string
+}
 export type MemoryItem = {
   id: string
   text: string
@@ -113,7 +119,7 @@ export type MemoryItem = {
   updatedAt: number
   version: number
   scope: 'configuration'
-  source: { kind: 'user'; session?: string; title?: string }
+  source: { kind: 'user' | 'suggestion'; session?: string; title?: string; messageIndex?: number }
   lastEdited?: { session: string; title?: string }
 }
 export type Usage = {
@@ -148,6 +154,29 @@ export type SessionMeta = {
   profile?: string
   workspace?: string
   preset?: PresetId
+}
+/** 与原始会话历史分离的有限关系视图；不返回权限哈希、聊天内容或执行账本。 */
+export type SessionBranchNode = {
+  id: string
+  title: string
+  parentSession?: string
+  parentMessage?: number
+  created: number
+  archived: boolean
+  readOnly: boolean
+  profile?: string
+  model?: string
+  modelLabel?: string
+  provider?: PublicProfile['provider']
+}
+export type SessionLineage = {
+  requested: string
+  root?: string
+  top: string
+  missingParent?: string
+  cycle: boolean
+  truncated: boolean
+  nodes: SessionBranchNode[]
 }
 export type Transcript = {
   version: 1

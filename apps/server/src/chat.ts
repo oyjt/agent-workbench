@@ -10,6 +10,8 @@ import {
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
+import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
+import { installationChangeSchema } from '@agent-workbench/protocol/search'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat, contextForTurn, type Environment } from '@agent-workbench/core/agent/chat'
 import { parseProfiles, publicProfile, saveModelSettings } from '@agent-workbench/core/config/index'
@@ -25,8 +27,19 @@ import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
-import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
-import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
+import {
+  attachmentPayloadSchema,
+  maxAttachments,
+  maxTextAttachmentBytes,
+  workspaceReferenceSchema,
+} from '@agent-workbench/protocol/attachments'
+import { readArtifactVersion } from '@agent-workbench/core/storage/artifacts'
+import { artifactReferenceSchema } from '@agent-workbench/protocol/artifacts'
+import {
+  prepareUserContent,
+  inspectUserMessage,
+  type ArtifactReferenceSnapshot,
+} from '@agent-workbench/core/agent/attachments'
 import {
   chatModeSchema,
   diagnosticRequestSchema,
@@ -52,13 +65,30 @@ const inputSchema = z.discriminatedUnion('action', [
       action: z.literal('send'),
       text: z.string().trim().max(32_000),
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
+      workspaceReferences: z.array(workspaceReferenceSchema).max(maxAttachments).optional(),
+      artifactReferences: z.array(artifactReferenceSchema).max(maxAttachments).optional(),
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
       expectedCompletedRun: z.uuid().optional(),
     })
     .strict()
-    .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
+    .refine(
+      (v) =>
+        !!v.text ||
+        !!v.attachments?.length ||
+        !!v.workspaceReferences?.length ||
+        !!v.artifactReferences?.length,
+      '至少输入消息、附件或文件引用'
+    )
+    .refine(
+      (v) =>
+        (v.attachments?.length ?? 0) +
+          (v.workspaceReferences?.length ?? 0) +
+          (v.artifactReferences?.length ?? 0) <=
+        maxAttachments,
+      '附件及文件引用合计最多 3 项'
+    ),
   z.object({ action: z.literal('resume') }).strict(),
 ])
 
@@ -257,7 +287,15 @@ function responseVersions(store: AppStore, id: string) {
 }
 
 export async function mountChat(app: Hono, store: AppStore = openStore()) {
-  let catalog = await ExecutionCatalog.build(process.env)
+  const installations = await ManagedInstallations.open(process.env)
+  let catalog: ExecutionCatalog
+  try {
+    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+  } catch (error) {
+    if (!installations.disableActive()) throw error
+    // 部分连接由 ExecutionCatalog.build/openEnvironment 关闭；不再重试受管服务。
+    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+  }
   let harnessInfo = catalog.harnessConfig()
   const environments = new Map<string, Promise<Environment>>()
   let closing = false
@@ -299,10 +337,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const env = catalog.take(profile)
       environments.set(
         id,
-        (env ? Promise.resolve(env) : openEnvironment(profile.env)).catch((error) => {
-          environments.delete(id)
-          throw error
-        })
+        (env ? Promise.resolve(env) : openEnvironment(profile.env, installations.active)).catch(
+          (error) => {
+            environments.delete(id)
+            throw error
+          }
+        )
       )
     }
     return await environments.get(id)!
@@ -400,6 +440,60 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     store,
     (id) => !closing && !starting.has(id) && !running.has(id) && !!profileFor(id)
   )
+  function browseWorkspace(id: string) {
+    if (closing || configuring || diagnostic) throw Error('服务正在关闭或更新配置')
+    const session = store.session(id)
+    const profile = profileFor(id)
+    if (!profile || session.archived || !profile.workspaceBrowser)
+      throw Error('当前会话没有可用工作区')
+    return profile
+  }
+  async function verifyBrowse(id: string, profile: ReturnType<typeof browseWorkspace>) {
+    if (!(await profile.verifyScope?.()) || browseWorkspace(id) !== profile)
+      throw Error('执行环境配置已变化')
+  }
+  app.get('/api/sessions/:id/workspace/files', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const directory = z.string().min(1).max(512).optional().parse(c.req.query('directory'))
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.list(directory)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '工作区目录不可访问或当前权限不允许读取' }, 403)
+    }
+  })
+  app.get('/api/sessions/:id/workspace/suggest', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const query = z
+        .string()
+        .max(100)
+        .parse(c.req.query('q') ?? '')
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.suggest(query)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '工作区文件搜索不可用或没有读取权限' }, 403)
+    }
+  })
+  app.get('/api/sessions/:id/workspace/file', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const filePath = z.string().min(1).max(512).parse(c.req.query('path'))
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.read(filePath)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '文件不可预览（权限、隐藏/敏感路径、链接、文件格式或大小限制）' }, 403)
+    }
+  })
   mountWorkbenchCenter(app, store, check)
   app.get('/api/models', (c) => c.json(catalog.public()))
   let diagnosticRevision = randomUUID()
@@ -441,6 +535,33 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   const managementSelection = (session?: string) =>
     (session ? profileFor(idSchema.parse(session)) : catalog.select())?.management
+  app.get('/api/tools/installations', async (c) => c.json(await installations.state()))
+  app.post('/api/tools/installations/skills/preview', async (c) => {
+    const { content } = z
+      .object({ content: z.string().min(1).max(32_000) })
+      .strict()
+      .parse(await c.req.json())
+    return c.json(installations.previewSkill(content))
+  })
+  app.post('/api/tools/installations/change', async (c) => {
+    const input = installationChangeSchema.parse(await c.req.json())
+    if (closing || configuring || diagnostic || starting.size || running.size)
+      return c.json({ error: '请先结束当前操作再暂存安装变更' }, 409)
+    try {
+      if (input.action === 'install' && input.kind === 'skill') {
+        const known = catalog
+          .select()
+          ?.management?.skills.some((skill) => skill.name === input.name)
+        const installed = (await installations.state()).skills.some(
+          (skill) => skill.name === input.name && skill.active
+        )
+        if (known && !installed) throw Error('技能名称与已注册外部技能冲突')
+      }
+      return c.json(await installations.change(input))
+    } catch {
+      return c.json({ error: '安装清单、来源版本、权限或名称校验失败，请重新预览' }, 409)
+    }
+  })
   app.get('/api/tools/management', (c) => {
     const details = managementSelection(c.req.query('session'))
     return c.json({ mcp: details?.mcp ?? [], skills: details?.skills ?? [] })
@@ -548,7 +669,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           AGENT_PRESETS_JSON: JSON.stringify(presets),
         },
         models,
-        workspaces
+        workspaces,
+        installations.active
       )
       try {
         if (closing) throw Error('服务正在关闭')
@@ -658,6 +780,33 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.get('/api/sessions/:id', (c) => {
     const id = idSchema.parse(c.req.param('id'))
     return c.json(detail(id, !profileFor(id), c.req.query('view') === 'page'))
+  })
+  app.get('/api/sessions/:id/lineage', (c) => {
+    const result = store.sessionLineage(idSchema.parse(c.req.param('id')))
+    return c.json({
+      ...result,
+      nodes: result.nodes.map((row) => {
+        const profile = profileForRow(row)
+        // 仅当前绑定配置一致时提供模型标签；不推测已经变更的配置。
+        return {
+          id: row.id,
+          title: row.title,
+          parentSession: row.parentSession,
+          parentMessage: row.parentMessage,
+          archived: row.archived,
+          created: row.created,
+          readOnly: !profile || row.archived,
+          profile: row.profile,
+          ...(profile
+            ? {
+                model: profile.profile.config.model,
+                modelLabel: profile.profile.label,
+                provider: profile.profile.config.provider,
+              }
+            : {}),
+        }
+      }),
+    })
   })
   app.get('/api/sessions/:id/history', (c) => {
     const id = idSchema.parse(c.req.param('id'))
@@ -898,16 +1047,88 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         return c.json({ error: '执行环境配置已变化' }, 409)
       if (closing || configuring || diagnostic)
         return c.json({ error: '服务正在关闭或更新配置' }, 503)
+      // 发送（包括排队后的发送）前重新读取已显式选择的参考文件。
+      const references = []
+      if (body.action === 'send' && body.workspaceReferences?.length) {
+        const browser = env.harness?.workspaceBrowser
+        if (!browser) return c.json({ error: '当前会话没有可用工作区，请移除文件引用' }, 409)
+        const seen = new Set<string>()
+        for (const reference of body.workspaceReferences) {
+          try {
+            if (seen.has(reference.path)) throw Error('重复引用')
+            seen.add(reference.path)
+            const actual = await browser.read(reference.path)
+            if (
+              actual.sha256 !== reference.sha256 ||
+              !actual.size ||
+              actual.size > maxTextAttachmentBytes
+            )
+              throw Error('引用版本或大小不符')
+            references.push(actual)
+          } catch {
+            return c.json({ error: '工作区引用已变化或不可读取，请移除后重新选择文件' }, 409)
+          }
+        }
+      }
+      const artifactSnapshots: ArtifactReferenceSnapshot[] = []
+      if (body.action === 'send' && body.artifactReferences?.length) {
+        const seen = new Set<string>()
+        try {
+          for (const ref of body.artifactReferences) {
+            const key = ref.id + ':' + ref.version
+            if (seen.has(key)) throw Error('重复版本引用')
+            seen.add(key)
+            const actual = readArtifactVersion(store, id, ref.id, ref.version)
+            if (!actual.size || actual.size > maxTextAttachmentBytes)
+              throw Error('引用版本不能为空或超过大小限制')
+            artifactSnapshots.push({
+              id: actual.id,
+              version: actual.version,
+              name: actual.name,
+              text: actual.content,
+              size: actual.size,
+            })
+          }
+        } catch {
+          return c.json({ error: '产物版本不可读取、为空或不属于当前会话，请移除后重新选择' }, 409)
+        }
+      }
+      let prepared
+      if (body.action === 'send') {
+        let content
+        try {
+          content = await prepareUserContent(
+            body.text,
+            body.attachments ?? [],
+            profile.profile.supportsImages === true,
+            references,
+            artifactSnapshots
+          )
+        } catch (error) {
+          if (artifactSnapshots.length)
+            return c.json({ error: '产物版本引用或附件超过安全限制，请重新选择' }, 409)
+          throw error
+        }
+        prepared = {
+          content,
+          context: body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+        }
+      }
+      // 所有异步读取和附件解析结束后，在同步事务前重新核对冻结环境。
+      if (
+        (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==
+          profile.scope ||
+        profileFor(id) !== profile
+      )
+        return c.json({ error: '执行环境配置已变化' }, 409)
+      if (closing || configuring || diagnostic)
+        return c.json({ error: '服务正在关闭或更新配置' }, 503)
       const run =
         body.action === 'send'
           ? store.start(
               id,
-              await prepareUserContent(
-                body.text,
-                body.attachments ?? [],
-                profile.profile.supportsImages === true
-              ),
-              body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+              prepared!.content,
+              prepared!.context,
               body.searchMode ?? catalog.search.mode,
               { chatMode: body.chatMode, reasoning: body.reasoning },
               body.expectedCompletedRun

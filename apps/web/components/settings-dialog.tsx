@@ -38,6 +38,8 @@ export function SettingsDialog({
   onAppearanceClose,
   onAppearanceStart,
   onArchive,
+  request,
+  onRequestHandled,
 }: {
   onSaved: () => Promise<void>
   onImport: (file: File) => Promise<void>
@@ -47,6 +49,8 @@ export function SettingsDialog({
   onAppearanceClose: () => void
   onAppearanceStart: () => void
   onArchive: () => void
+  request?: number
+  onRequestHandled?: () => void
 }) {
   const [open, setOpen] = useState(false),
     [settings, setSettings] = useState<Settings>()
@@ -97,6 +101,16 @@ export function SettingsDialog({
       setBusy(false)
     }
   }
+  const handledRequest = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (request === undefined || handledRequest.current === request) return
+    handledRequest.current = request
+    onRequestHandled?.()
+    if (!disabled) {
+      setTab('models')
+      void show()
+    }
+  }, [request])
   const patchModel = (index: number, patch: Partial<ModelSetting>) =>
     setSettings(
       (old) =>

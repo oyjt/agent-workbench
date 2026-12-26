@@ -18,6 +18,7 @@ export function initializeSchema(db: DatabaseSync) {
         parent_session TEXT,parent_message INTEGER,messages TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL,updated INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_list ON sessions(archived,pinned DESC,updated DESC);
+      CREATE INDEX IF NOT EXISTS session_lineage ON sessions(parent_session,created,id);
       CREATE TABLE IF NOT EXISTS session_presets(
         session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, preset TEXT NOT NULL
       );
@@ -61,9 +62,18 @@ export function initializeSchema(db: DatabaseSync) {
         name TEXT NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,
         UNIQUE(session,name)
       );
+      CREATE TABLE IF NOT EXISTS artifact_versions(
+        artifact TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK(version>0),content TEXT NOT NULL CHECK(typeof(content)='text'),updated INTEGER NOT NULL,
+        PRIMARY KEY(artifact,version)
+      );
       CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5(id UNINDEXED,scope UNINDEXED,text,created UNINDEXED,tokenize='trigram');
       CREATE TABLE IF NOT EXISTS memory_metadata(
         id TEXT PRIMARY KEY,source_session TEXT,edited_session TEXT,updated INTEGER NOT NULL,version INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS memory_suggestion_sources(
+        id TEXT PRIMARY KEY REFERENCES memory_metadata(id) ON DELETE CASCADE,
+        source_hash TEXT NOT NULL UNIQUE,message_index INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS tool_timings(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,

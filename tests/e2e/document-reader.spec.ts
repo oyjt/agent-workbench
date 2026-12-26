@@ -31,8 +31,25 @@ test('PDF 与 DOCX 文件选择、文本预览、刷新及重新编辑分支', a
   const entry = page.locator('article[data-role="user"]').filter({ hasText: '阅读文档' })
   await entry.hover()
   await entry.getByRole('button', { name: '编辑并创建分支' }).click()
-  await expect(page.getByRole('button', { name: '移除附件 报告.pdf.txt' })).toBeVisible()
-  await expect(page.getByRole('button', { name: '移除附件 记录.docx.txt' })).toBeVisible()
+  // 草稿保留真实原文件名和已提取状态；重新发送的实际载荷必须仍是已保存的 UTF-8 文本。
+  await expect(page.getByRole('button', { name: '移除附件 报告.pdf' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '移除附件 记录.docx' })).toBeVisible()
+  await expect(page.locator('#composer').getByText('已提取文字', { exact: true })).toHaveCount(2)
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/chat') && request.method() === 'POST'
+  )
   await page.getByRole('button', { name: '发送消息' }).click()
+  const body = (await sent).postDataJSON()
+  expect(body.attachments.map((file: { name: string }) => file.name)).toEqual([
+    '报告.pdf.txt',
+    '记录.docx.txt',
+  ])
+  const texts = body.attachments.map((file: { data: string }) =>
+    Buffer.from(file.data, 'base64').toString('utf8')
+  )
+  expect(texts[0]).toContain('Real PDF document')
+  expect(texts[1]).toContain('文档内容 & DOCX')
+  expect(body.workspaceReferences).toEqual([])
+  expect(body.artifactReferences).toEqual([])
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible({ timeout: 30_000 })
 })

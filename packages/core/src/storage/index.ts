@@ -97,7 +97,7 @@ function decode(row: Record<string, unknown>): ChatRun {
     attempts: Number(row.attempts),
   }
 }
-function alive(pid: unknown) {
+export function isProcessAlive(pid: unknown) {
   if (typeof pid !== 'number' || pid <= 0) return false
   try {
     process.kill(pid, 0)
@@ -327,7 +327,7 @@ export class AppStore {
           this.db
             .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
             .all(id)
-            .some((r) => alive(r.pid)))
+            .some((r) => isProcessAlive(r.pid)))
       )
         throw Error('未完成任务不能归档')
       const title =
@@ -353,7 +353,7 @@ export class AppStore {
         this.db
           .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
           .all(id)
-          .some((r) => alive(r.pid))
+          .some((r) => isProcessAlive(r.pid))
       )
         throw Error('运行中的会话不能删除')
       this.db.prepare('DELETE FROM sessions WHERE id=?').run(id)
@@ -401,6 +401,74 @@ export class AppStore {
       if (session.preset) this.savePreset(target, session.preset)
     })
     return this.session(target)
+  }
+  /** 优先保留请求会话及祖先路径，再广度遍历真实后代；不读取历史消息。 */
+  sessionLineage(requested: string) {
+    const cap = 100
+    const columns =
+      'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset'
+    const one = this.db.prepare('SELECT ' + columns + ' FROM sessions WHERE id=?')
+    const children = this.db.prepare(
+      'SELECT ' + columns + ' FROM sessions WHERE parent_session=? ORDER BY created,id LIMIT ?'
+    )
+    const first = one.get(sessionIdSchema.parse(requested))
+    if (!first) throw Error('会话不存在')
+    const nodes = new Map([[requested, sessionMetadata(first)]])
+    const ancestors = [requested]
+    let top = requested,
+      root: string | undefined,
+      missingParent: string | undefined,
+      cycle = false,
+      truncated = false
+    while (true) {
+      const parent = nodes.get(top)!.parentSession
+      if (!parent) {
+        root = top
+        break
+      }
+      if (nodes.has(parent)) {
+        cycle = true
+        break
+      }
+      if (nodes.size >= cap) {
+        truncated = true
+        break
+      }
+      const row = one.get(parent)
+      if (!row) {
+        missingParent = parent
+        break
+      }
+      nodes.set(parent, sessionMetadata(row))
+      top = parent
+      ancestors.push(parent)
+    }
+    // 路径优先，避免根的宽分支挤掉当前会话。
+    const queue = ancestors.reverse()
+    if (missingParent) queue.unshift(missingParent) // 保留缺失父会话的真实幸存同辈，不伪造父节点
+    for (let i = 0; i < queue.length; i++) {
+      for (const row of children.all(queue[i]!, cap + 1)) {
+        const child = sessionMetadata(row)
+        if (nodes.has(child.id)) continue
+        if (nodes.size >= cap) {
+          truncated = true
+          break
+        }
+        nodes.set(child.id, child)
+        queue.push(child.id)
+      }
+      if (nodes.size >= cap) {
+        // 即使恰好达上限，也要检查是否还有未纳入的真实关系。
+        if (
+          queue
+            .slice(i + 1)
+            .some((id) => children.all(id, cap + 1).some((row) => !nodes.has(String(row.id))))
+        )
+          truncated = true
+        break
+      }
+    }
+    return { requested, root, top, missingParent, cycle, truncated, nodes: [...nodes.values()] }
   }
   replyBranches(source: string, before: number) {
     return this.db
@@ -462,7 +530,7 @@ export class AppStore {
       this.db
         .prepare("SELECT pid FROM background_jobs WHERE status='running'")
         .all()
-        .some((r) => alive(r.pid))
+        .some((r) => isProcessAlive(r.pid))
     )
   }
   sessionMessages(session: string) {
@@ -499,7 +567,7 @@ export class AppStore {
     const row = this.activeRow(session)
     if (!row) return { status: 'idle' as const }
     const run = decode(row)
-    const status = run.status === 'running' && !alive(row.pid) ? 'paused' : run.status
+    const status = run.status === 'running' && !isProcessAlive(row.pid) ? 'paused' : run.status
     return {
       status,
       id: run.id,
@@ -560,7 +628,16 @@ export class AppStore {
           "INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)"
         )
         .run(id, session, JSON.stringify(messages), this.owner, process.pid, Date.now(), Date.now())
-      this.event(id, 'run.started', { searchMode, ...turnOptionsSchema.parse(options) })
+      // 仅实际 start 新增的可见用户原文才具有当前会话发送来源；导入和分支复制没有此事件。
+      const userMessageIndex = messages.length - 1
+      const userText =
+        typeof input === 'string' ? input : input[0]?.type === 'text' ? input[0].text : ''
+      this.event(id, 'run.started', {
+        searchMode,
+        ...turnOptionsSchema.parse(options),
+        userMessageIndex,
+        userMessageHash: stableHash([session, id, userMessageIndex, userText]),
+      })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
@@ -570,7 +647,7 @@ export class AppStore {
     return this.transaction(() => {
       const row = this.activeRow(session)
       if (!row) throw Error('没有待恢复任务')
-      if (row.status === 'running' && alive(row.pid)) throw Error('当前会话正在运行')
+      if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('当前会话正在运行')
       const run = decode(row)
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
@@ -943,7 +1020,7 @@ export class AppStore {
     this.transaction(() => {
       const row = this.activeRow(session)
       if (!row) return
-      if (row.status === 'running' && alive(row.pid)) throw Error('任务正在运行')
+      if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('任务正在运行')
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(String(row.id))
@@ -1069,7 +1146,7 @@ export class AppStore {
         session: String(r.session),
         id: r.id ? String(r.id) : '',
         status:
-          r.status === 'running' && !alive(r.pid)
+          r.status === 'running' && !isProcessAlive(r.pid)
             ? 'interrupted'
             : String(r.status ?? 'interrupted'),
       }))
@@ -1080,12 +1157,13 @@ export class AppStore {
       const rows = this.db
         .prepare("SELECT pid FROM background_jobs WHERE session=? AND status='running'")
         .all(run.session)
-      if (rows.filter((r) => alive(r.pid)).length >= 2) throw Error('每个会话最多两个后台任务')
+      if (rows.filter((r) => isProcessAlive(r.pid)).length >= 2)
+        throw Error('每个会话最多两个后台任务')
       if (
         this.db
           .prepare("SELECT pid FROM background_jobs WHERE status='running'")
           .all()
-          .filter((r) => alive(r.pid)).length >= 4
+          .filter((r) => isProcessAlive(r.pid)).length >= 4
       )
         throw Error('工作台最多四个后台任务')
       const id = randomUUID(),
@@ -1125,7 +1203,7 @@ export class AppStore {
         )
         .all(session, ...(statuses ?? []))
       return rows.map((row) => {
-        const interrupted = row.status === 'running' && !alive(row.pid)
+        const interrupted = row.status === 'running' && !isProcessAlive(row.pid)
         if (interrupted) {
           this.db
             .prepare(

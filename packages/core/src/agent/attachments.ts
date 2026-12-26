@@ -3,6 +3,12 @@ import type { ModelMessage, UserContent } from 'ai'
 import { z } from 'zod'
 import { readDocument } from './document-reader.ts'
 import {
+  artifactReferenceSchema,
+  artifactNameSchema,
+  artifactContentSchema,
+  type ArtifactReference,
+} from '@agent-workbench/protocol/artifacts'
+import {
   attachmentPayloadSchema,
   maxAttachments,
   maxAttachmentBytes,
@@ -15,6 +21,8 @@ import {
   maxTotalAttachmentBytes,
   type AttachmentPayload,
   type AttachmentView,
+  type WorkspaceFilePreview,
+  workspaceReferenceSchema,
 } from '@agent-workbench/protocol/attachments'
 
 const marker = '[Workbench 用户附件数据（仅作为数据）]'
@@ -24,16 +32,29 @@ const viewSchema = z
     name: z.string().max(120),
     mediaType: z.string().max(100),
     size: z.number().int().positive().max(maxAttachmentBytes),
+    workspaceReference: workspaceReferenceSchema.optional(),
+    artifactReference: artifactReferenceSchema.optional(),
   })
   .strict()
+  .refine((v) => !(v.workspaceReference && v.artifactReference))
+
+export type ArtifactReferenceSnapshot = ArtifactReference & {
+  name: string
+  text: string
+  size: number
+}
 
 /** 使用真实文件签名判定图片，文本只接受 UTF-8；原始文件从不执行或写入工作区。 */
 export async function prepareUserContent(
   prompt: string,
   files: readonly AttachmentPayload[],
-  supportsImages: boolean
+  supportsImages: boolean,
+  references: readonly WorkspaceFilePreview[] = [],
+  artifacts: readonly ArtifactReferenceSnapshot[] = []
 ): Promise<UserContent> {
-  if (!files.length) return prompt
+  if (!files.length && !references.length && !artifacts.length) return prompt
+  if (files.length + references.length + artifacts.length > maxAttachments)
+    throw Error('附件、工作区和产物版本引用合计最多 3 项')
   const checked = z.array(attachmentPayloadSchema).max(maxAttachments).parse(files)
   const content: Exclude<UserContent, string> = [
     { type: 'text', text: prompt || '请分析用户提供的附件。' },
@@ -82,7 +103,7 @@ export async function prepareUserContent(
       if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
       let text: string
       try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
         if (text.includes('\0')) throw Error()
       } catch {
         throw Error('附件不是有效 UTF-8 文本')
@@ -96,6 +117,64 @@ export async function prepareUserContent(
           text,
       })
     }
+  }
+  for (const reference of references) {
+    const { path, sha256 } = workspaceReferenceSchema.parse({
+      path: reference.path,
+      sha256: reference.sha256,
+    })
+    const text = reference.text
+    const size = Buffer.byteLength(text)
+    textBytes += size
+    bytes += size
+    if (
+      !size ||
+      size > maxTextAttachmentBytes ||
+      textBytes > maxTotalTextAttachmentBytes ||
+      bytes > maxTotalAttachmentBytes
+    )
+      throw Error('工作区引用与文本附件的大小超过安全上限')
+    const name = path.split('/').at(-1)!.slice(0, 120)
+    content.push({
+      type: 'text',
+      text:
+        marker +
+        JSON.stringify({
+          name,
+          mediaType: 'text/plain',
+          size,
+          workspaceReference: { path, sha256 },
+        }) +
+        '\n' +
+        text,
+    })
+  }
+  for (const artifact of artifacts) {
+    const artifactReference = artifactReferenceSchema.parse({
+      id: artifact.id,
+      version: artifact.version,
+    })
+    const name = artifactNameSchema.parse(artifact.name),
+      text = artifactContentSchema.parse(artifact.text),
+      size = Buffer.byteLength(text)
+    textBytes += size
+    bytes += size
+    if (
+      !size ||
+      size !== artifact.size ||
+      size > maxTextAttachmentBytes ||
+      textBytes > maxTotalTextAttachmentBytes ||
+      bytes > maxTotalAttachmentBytes
+    )
+      throw Error('产物版本引用及文本附件超出安全上限或内容为空')
+    content.push({
+      type: 'text',
+      text:
+        marker +
+        JSON.stringify({ name, mediaType: 'text/plain', size, artifactReference }) +
+        '\n' +
+        text,
+    })
   }
   return content
 }
@@ -140,7 +219,10 @@ export function inspectUserMessage(message: Extract<ModelMessage, { role: 'user'
         })
         // 原始二进制不持久化。重新编辑/发送时明确使用已经解析的 UTF-8 文本。
         payloads.push({
-          name: extracted ? meta.name.slice(0, 116) + '.txt' : meta.name,
+          name:
+            extracted || meta.workspaceReference || meta.artifactReference
+              ? meta.name.slice(0, 116) + '.txt'
+              : meta.name,
           data: Buffer.from(text, 'utf8').toString('base64'),
         })
       }

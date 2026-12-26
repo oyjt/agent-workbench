@@ -3,11 +3,13 @@ import { z } from 'zod'
 import type { AppStore } from '@agent-workbench/core/storage/index'
 import {
   deleteMemory,
+  suggestMemory,
+  confirmMemorySuggestion,
   editMemory,
   listMemory,
   saveMemory,
 } from '@agent-workbench/core/storage/memory'
-import { listTasks } from '@agent-workbench/core/storage/task-center'
+import { listTasks, taskPulse } from '@agent-workbench/core/storage/task-center'
 import { taskFilterSchema } from '@agent-workbench/protocol/run'
 
 /** 记忆修改只接受本地用户的显式请求；既有 Host/Origin/JSON 中间件继续生效。 */
@@ -17,9 +19,29 @@ export function mountWorkbenchCenter(
   checkWritable: (session: string) => unknown
 ) {
   app.get('/api/tasks', (c) => c.json(listTasks(store, taskFilterSchema.parse(c.req.query()))))
+  app.get('/api/tasks/pulse', (c) => c.json(taskPulse(store)))
   app.get('/api/sessions/:id/memory', (c) =>
     c.json(listMemory(store, c.req.param('id'), c.req.query('q')))
   )
+  app.get('/api/sessions/:id/memory/suggestions', (c) => {
+    const id = c.req.param('id')
+    checkWritable(id)
+    return c.json(suggestMemory(store, id))
+  })
+  app.post('/api/sessions/:id/memory/suggestions/confirm', async (c) => {
+    const id = c.req.param('id')
+    const body = z
+      .object({
+        messageIndex: z.int().min(0),
+        sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
+        text: z.string().trim().min(1).max(1000),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(await c.req.json())
+    checkWritable(id)
+    return c.json(confirmMemorySuggestion(store, id, body), 201)
+  })
   app.post('/api/sessions/:id/memory', async (c) => {
     const { text } = z
       .object({ text: z.string().trim().min(1).max(1000), confirmed: z.literal(true) })

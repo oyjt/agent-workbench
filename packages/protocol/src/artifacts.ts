@@ -3,6 +3,7 @@ import type { DocumentMediaType } from './attachments.ts'
 
 export const artifactMaxBytes = 32 * 1024
 export const artifactMaxFiles = 32
+export const artifactMaxVersions = 64
 
 // 文件名是显示和下载元数据，绝不是服务端文件系统路径。
 export const artifactNameSchema = z
@@ -33,6 +34,18 @@ export const artifactContentSchema = z
 
 export const artifactIdSchema = z.uuid()
 export const artifactVersionSchema = z.int().positive().max(Number.MAX_SAFE_INTEGER)
+export const artifactReferenceSchema = z
+  .object({ id: artifactIdSchema, version: artifactVersionSchema })
+  .strict()
+export type ArtifactReference = z.infer<typeof artifactReferenceSchema>
+export type ArtifactVersionInfo = {
+  version: number
+  size: number
+  updated: number
+  current: boolean
+}
+export type ArtifactVersionList = { currentVersion: number; versions: ArtifactVersionInfo[] }
+
 export const artifactCreateSchema = z
   .object({ name: artifactNameSchema, content: artifactContentSchema })
   .strict()
