@@ -1,8 +1,8 @@
-import type { ModelMessage } from 'ai'
+import type { ModelMessage, LanguageModelCallStartEvent } from 'ai'
 import type { AppStore, ChatRun } from '../storage/index.ts'
 import { compactContext, contextChars, estimatedContextTokens } from './context.ts'
 import { stableHash } from './prompt.ts'
-import type { ContextChange } from '@agent-workbench/protocol/context'
+import type { ContextChange, RequestContextEstimate } from '@agent-workbench/protocol/context'
 export type { ContextChange } from '@agent-workbench/protocol/context'
 export function contextChange(
   before: ModelMessage[],
@@ -66,4 +66,32 @@ export function prepareContext(store: AppStore, run: ChatRun, budget: number, fo
     projected = restoreContext(store, run.session, run.messages)
   }
   return projected
+}
+
+/** SDK 已标准化的最终发送输入：消息（含附件和工具结果）只估算一次，指令和工具定义另计。 */
+export function estimateRequestContext(
+  event: Pick<LanguageModelCallStartEvent, 'messages' | 'instructions' | 'tools'>,
+  limits: {
+    windowTokens: number | null
+    charBudget: number
+    maxOutputTokens: number | null
+    runTokenBudget: number
+  }
+): Omit<RequestContextEstimate, 'callId' | 'run' | 'attempt' | 'createdAt'> {
+  const estimate = (value: unknown) =>
+    value === undefined || value === null
+      ? 0
+      : Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 4)
+  const messageTokens = estimatedContextTokens(event.messages),
+    instructionTokens = estimate(event.instructions),
+    toolDefinitionTokens = event.tools?.length ? estimate(event.tools) : 0
+  return {
+    ...limits,
+    estimatedInputTokens: messageTokens + instructionTokens + toolDefinitionTokens,
+    messageTokens,
+    instructionTokens,
+    toolDefinitionTokens,
+    messages: event.messages.length,
+    projectedChars: contextChars(event.messages),
+  }
 }

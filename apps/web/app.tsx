@@ -43,6 +43,7 @@ import { ToolManager } from './components/tool-manager.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
+import { ContextRing } from './components/context-usage.tsx'
 import { UsagePanel } from './components/usage-panel.tsx'
 import { Task, TaskTrigger, TaskContent, TaskItem } from './components/ai-elements/task.tsx'
 import type { RunSummary, JobSummary } from '@agent-workbench/protocol/run'
@@ -1477,6 +1478,10 @@ function App() {
                         <X size={16} />
                       </Button>
                     )}
+                    <ContextRing
+                      usage={usage}
+                      onOpen={() => setPanel((v) => (v === 'context' ? null : 'context'))}
+                    />
                     <Button
                       id="send"
                       size="icon"

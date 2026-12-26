@@ -13,6 +13,7 @@ import {
   type CallMetric,
   type ToolDelta,
 } from '../agent/metrics.ts'
+import type { RequestContextEstimate } from '@agent-workbench/protocol/context'
 import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
@@ -949,6 +950,7 @@ export class AppStore {
       modelId: string
       toolCount: number
       tools?: readonly Record<string, unknown>[]
+      context?: Omit<RequestContextEstimate, 'callId' | 'run' | 'attempt' | 'createdAt'>
     }
   ) {
     this.transaction(() => {
@@ -997,6 +999,17 @@ export class AppStore {
           attempt: run.attempts,
           provider: call.provider,
           model: call.modelId,
+          ...(call.context
+            ? {
+                context: {
+                  ...call.context,
+                  callId: call.callId,
+                  run: run.id,
+                  attempt: run.attempts,
+                  createdAt: Date.now(),
+                },
+              }
+            : {}),
         })
     })
   }
@@ -1076,7 +1089,16 @@ export class AppStore {
     const latestRun = this.db
       .prepare('SELECT id FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 1')
       .get(session)?.id
+    const snapshot = this.db
+      .prepare(
+        "SELECT e.data FROM run_events e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND e.type='model.started' AND json_type(e.data,'$.context')='object' ORDER BY e.id DESC LIMIT 1"
+      )
+      .get(session)
+    const context: RequestContextEstimate | undefined = snapshot
+      ? JSON.parse(String(snapshot.data)).context
+      : undefined
     return {
+      context,
       session: summarizeUsage(calls),
       turn: summarizeUsage(calls.filter((c) => c.run === latestRun)),
       calls: calls.slice(-100),

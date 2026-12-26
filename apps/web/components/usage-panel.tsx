@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Activity, Database, ChevronDown } from 'lucide-react'
+import { ContextOverview } from './context-usage.tsx'
 import { Button } from './ui/button.tsx'
 import { statusName } from '../lib/api.ts'
 import type { Usage } from '../lib/api.ts'
@@ -21,6 +22,7 @@ export function UsagePanel({
     t = stats?.totals
   return (
     <div className="h-full overflow-auto p-4">
+      {section === 'context' && <ContextOverview usage={usage} />}
       <div className={section === 'context' ? 'hidden' : 'mb-4 flex items-center gap-2'}>
         <Activity className="size-4 text-primary" />
         <h2 className="font-semibold">Token 与缓存</h2>
@@ -63,13 +65,17 @@ export function UsagePanel({
           </div>
         ))}
       </div>
-      <div className="mt-3 rounded-xl border p-3 text-xs space-y-2">
+      <div
+        className={
+          section === 'context' ? 'hidden' : 'mt-3 rounded-xl border p-3 text-xs space-y-2'
+        }
+      >
         <div className="flex justify-between">
           <span>缓存命中率</span>
           <strong>{pct(stats?.cacheHitRate)}</strong>
         </div>
         <div className="flex justify-between">
-          <span>上下文窗口占用率</span>
+          <span>最近一次供应商输入 / 窗口</span>
           <strong>{pct(stats?.contextWindowUsage)}</strong>
         </div>
         <div className="flex justify-between">
@@ -105,69 +111,73 @@ export function UsagePanel({
           <p className="text-xs text-muted-foreground">暂无压缩记录</p>
         )}
       </div>
-      <h3 className="mt-5 mb-2 text-sm font-semibold">工具执行耗时</h3>
-      <p className="mb-2 text-xs text-muted-foreground">
-        最近 100 次本地实际执行；供应商原生工具与复用缓存结果不计入耗时。
-      </p>
-      <div className="space-y-2">
-        {usage?.toolTimings?.map((call) => (
-          <div
-            className="flex items-center justify-between gap-2 rounded-lg border p-2 text-xs"
-            key={call.run + ':' + call.attempt + ':' + call.id}
-          >
-            <span className="min-w-0 break-words">
-              {call.tool} · {call.status === 'started' ? '待返回或中断' : statusName(call.status)}
-            </span>
-            <strong className="shrink-0">
-              {call.durationMs === null ? '未知' : n(call.durationMs) + ' ms'}
-            </strong>
-          </div>
-        ))}
-        {!usage?.toolTimings?.length && (
-          <p className="text-xs text-muted-foreground">暂无本地工具执行记录</p>
-        )}
-      </div>
-      <h3 className="mt-5 mb-2 text-sm font-semibold">模型调用</h3>
-      <div className="space-y-2">
-        {[...(usage?.calls ?? [])].reverse().map((call, index) => (
-          <details
-            className="rounded-lg border p-2 text-xs"
-            key={call.run + ':' + call.attempt + ':' + call.id}
-          >
-            <summary className="flex cursor-pointer items-center gap-1 font-medium">
-              <ChevronDown className="size-3" />
-              <span className="truncate">{call.model}</span>
-              <span className="ml-auto shrink-0">
-                {call.usage?.inputTokens == null ? '待返回' : n(call.usage.inputTokens) + ' 输入'}
+      <div className={section === 'context' ? 'hidden' : undefined}>
+        <h3 className="mt-5 mb-2 text-sm font-semibold">工具执行耗时</h3>
+        <p className="mb-2 text-xs text-muted-foreground">
+          最近 100 次本地实际执行；供应商原生工具与复用缓存结果不计入耗时。
+        </p>
+        <div className="space-y-2">
+          {usage?.toolTimings?.map((call) => (
+            <div
+              className="flex items-center justify-between gap-2 rounded-lg border p-2 text-xs"
+              key={call.run + ':' + call.attempt + ':' + call.id}
+            >
+              <span className="min-w-0 break-words">
+                {call.tool} · {call.status === 'started' ? '待返回或中断' : statusName(call.status)}
               </span>
-            </summary>
-            <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground">
-              <span>第 {index + 1} 条</span>
-              <span>{call.provider}</span>
-              <span>输出 {n(call.usage?.outputTokens)}</span>
-              <span>缓存读 {n(call.usage?.cacheReadTokens)}</span>
-              <span>缓存写 {n(call.usage?.cacheWriteTokens)}</span>
-              <span>非缓存 {n(call.usage?.nonCachedInputTokens)}</span>
-              <span>总量 {n(call.usage?.totalTokens)}</span>
-              <span>推理 {n(call.usage?.reasoningTokens)}</span>
-              <span>TTFT {n(call.usage?.ttftMs)} ms</span>
-              <span>耗时 {n(call.usage?.durationMs)} ms</span>
-              <span>可见工具 {call.toolCount}</span>
-              <span>
-                工具 Δ{' '}
-                {call.toolDelta
-                  ? '+' +
-                    call.toolDelta.added.length +
-                    ' / -' +
-                    call.toolDelta.removed.length +
-                    ' / ~' +
-                    call.toolDelta.changed.length
-                  : '—'}
-              </span>
+              <strong className="shrink-0">
+                {call.durationMs === null ? '未知' : n(call.durationMs) + ' ms'}
+              </strong>
             </div>
-          </details>
-        ))}
-        {!usage?.calls.length && <p className="text-xs text-muted-foreground">等待真实调用数据</p>}
+          ))}
+          {!usage?.toolTimings?.length && (
+            <p className="text-xs text-muted-foreground">暂无本地工具执行记录</p>
+          )}
+        </div>
+        <h3 className="mt-5 mb-2 text-sm font-semibold">模型调用</h3>
+        <div className="space-y-2">
+          {[...(usage?.calls ?? [])].reverse().map((call, index) => (
+            <details
+              className="rounded-lg border p-2 text-xs"
+              key={call.run + ':' + call.attempt + ':' + call.id}
+            >
+              <summary className="flex cursor-pointer items-center gap-1 font-medium">
+                <ChevronDown className="size-3" />
+                <span className="truncate">{call.model}</span>
+                <span className="ml-auto shrink-0">
+                  {call.usage?.inputTokens == null ? '待返回' : n(call.usage.inputTokens) + ' 输入'}
+                </span>
+              </summary>
+              <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground">
+                <span>第 {index + 1} 条</span>
+                <span>{call.provider}</span>
+                <span>输出 {n(call.usage?.outputTokens)}</span>
+                <span>缓存读 {n(call.usage?.cacheReadTokens)}</span>
+                <span>缓存写 {n(call.usage?.cacheWriteTokens)}</span>
+                <span>非缓存 {n(call.usage?.nonCachedInputTokens)}</span>
+                <span>总量 {n(call.usage?.totalTokens)}</span>
+                <span>推理 {n(call.usage?.reasoningTokens)}</span>
+                <span>TTFT {n(call.usage?.ttftMs)} ms</span>
+                <span>耗时 {n(call.usage?.durationMs)} ms</span>
+                <span>可见工具 {call.toolCount}</span>
+                <span>
+                  工具 Δ{' '}
+                  {call.toolDelta
+                    ? '+' +
+                      call.toolDelta.added.length +
+                      ' / -' +
+                      call.toolDelta.removed.length +
+                      ' / ~' +
+                      call.toolDelta.changed.length
+                    : '—'}
+                </span>
+              </div>
+            </details>
+          ))}
+          {!usage?.calls.length && (
+            <p className="text-xs text-muted-foreground">等待真实调用数据</p>
+          )}
+        </div>
       </div>
     </div>
   )

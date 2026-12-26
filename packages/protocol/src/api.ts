@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
-import type { ContextChange } from './context.ts'
+import type { ContextChange, RequestContextEstimate } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
@@ -66,6 +66,7 @@ export type Entry = {
 }
 export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
+  context?: RequestContextEstimate
   session: ReturnType<typeof summarizeUsage>
   turn: ReturnType<typeof summarizeUsage>
   calls: CallMetric[]

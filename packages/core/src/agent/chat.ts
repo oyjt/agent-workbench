@@ -10,7 +10,7 @@ import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '..
 import type { openEnvironment } from './environment.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, compactContext, contextChars } from './context.ts'
-import { prepareContext, contextChange } from './context-snapshot.ts'
+import { prepareContext, contextChange, estimateRequestContext } from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
 import { runLimits } from './limits.ts'
@@ -283,6 +283,12 @@ export async function streamChat(
           modelId: event.modelId,
           toolCount: event.tools?.length ?? 0,
           tools: event.tools,
+          context: estimateRequestContext(event, {
+            windowTokens: config.window,
+            charBudget: budget,
+            maxOutputTokens: limits.output,
+            runTokenBudget: limits.tokens,
+          }),
         }),
       onLanguageModelCallEnd: async (event) => {
         const usage = normalizeUsage(event.usage, event.performance, config.window, config.prices)
