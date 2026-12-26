@@ -11,6 +11,7 @@ test('模型切换选择与取消、确认独立分支、历史保留及后续�
   await input.fill('模型切换前文本')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(input).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible()
   const source = await page.evaluate(() => localStorage.getItem('aw-session'))
   const count = async () =>
@@ -43,6 +44,7 @@ test('模型切换选择与取消、确认独立分支、历史保留及后续�
   await input.fill('等待后续用户发送')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(input).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByText('任务完成：已处理', { exact: true }).last()).toBeVisible()
   expect(
     ((await (await page.request.get('/api/sessions/' + branch)).json()) as Session).runs

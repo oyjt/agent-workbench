@@ -60,6 +60,7 @@ const localTools = new Set([
   'delegate',
   'cancel_job',
   'artifact_create',
+  'artifact_generate_document',
   'artifact_update',
 ])
 export function readPolicy(value?: string): Policy {

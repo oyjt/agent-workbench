@@ -1,3 +1,4 @@
+import { htmlArtifact, svgArtifact, jsArtifact, cssArtifact } from './static-artifacts.ts'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
@@ -59,6 +60,12 @@ export async function startWebModel() {
         role: 'assistant',
         content: [{ type: 'output_text', text, annotations: citations }],
       }
+      if (!body.stream) {
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ ...response, output: [item] }))
+        return
+      }
       const index = { item_id: 'msg_fixture', output_index: 0, content_index: 0 }
       const events = [
         { type: 'response.created', response: { ...response, status: 'in_progress', usage: null } },
@@ -89,35 +96,113 @@ export async function startWebModel() {
     lastMessages = body.messages
     lastBody = body
     const last = body.messages.at(-1)
+    if (
+      !body.stream &&
+      body.tools?.some(
+        (t: { function?: { name?: string } }) => t.function?.name === 'diagnostic_echo'
+      )
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'diagnostic',
+          object: 'chat.completion',
+          created: 1,
+          model: 'mock',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'probe',
+                    type: 'function',
+                    function: { name: 'diagnostic_echo', arguments: '{"code":"awb-check"}' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+        })
+      )
+      return
+    }
     if (last?.role === 'user' && String(last.content).includes('并发请求'))
       await new Promise((r) => setTimeout(r, 600))
     if (last?.role === 'user' && String(last.content).includes('停止测试'))
       await new Promise((r) => setTimeout(r, 6000))
+    if (last?.role === 'user' && String(last.content).includes('队列慢请求'))
+      await new Promise((r) => setTimeout(r, 2200))
     const wantsFetch =
       last?.role === 'user' &&
       String(last.content).includes('网页读取失败测试') &&
       body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'web_fetch')
     const wantsQuestion = last?.role === 'user' && String(last.content).includes('需要我选择')
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
+    const latestUser = body.messages.findLast(
+      (message: { role: string }) => message.role === 'user'
+    )
+    const documentPrompt = String(latestUser?.content)
+    const wantsDocumentSkill = last?.role === 'user' && documentPrompt.includes('生成真实文档')
+    const wantsDocument =
+      last?.role === 'tool' &&
+      documentPrompt.includes('生成真实文档') &&
+      String(last.content).includes('# 文件生成')
+    const documentInput = documentPrompt.includes('文档PDF')
+      ? {
+          format: 'pdf',
+          name: 'Delivery.pdf',
+          title: 'Delivery report',
+          paragraphs: ['Checked 12 tasks.', 'All accepted.'],
+        }
+      : documentPrompt.includes('文档DOCX')
+        ? {
+            format: 'docx',
+            name: '交付报告.docx',
+            title: '研发交付报告',
+            paragraphs: ['功能已验证。'],
+          }
+        : {
+            format: 'xlsx',
+            name: '任务清单.xlsx',
+            sheet: '交付清单',
+            rows: [
+              ['任务', '数量'],
+              ['测试', 12],
+              ['=1+1', true],
+            ],
+          }
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const artifactPrompt = String(last?.content)
-    const artifactFixture = artifactPrompt.includes('产物JSON')
-      ? { name: '数据.json', content: '{"name":"交付","count":2}' }
-      : artifactPrompt.includes('产物CSV')
-        ? {
-            name: '清单.csv',
-            content:
-              '名称,数量,备注\r\n"项目,一",2,"多行\n备注"\r\n=1+1,3,"<img src=""https://evil.example/csv.png"">"',
-          }
-        : artifactPrompt.includes('产物代码')
-          ? { name: '示例.ts', content: 'const result = "交付完成";\nconsole.log(result);' }
-          : artifactPrompt.includes('产物无效')
-            ? { name: '无效.json', content: '{"name":' }
-            : {
-                name: '交付.md',
-                content:
-                  '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">\n\n[外部链接](https://evil.example/link)\n\n![外部图片](https://evil.example/image.png)',
-              }
+    const artifactFixture = artifactPrompt.includes('产物HTML')
+      ? htmlArtifact
+      : artifactPrompt.includes('产物SVG')
+        ? svgArtifact
+        : artifactPrompt.includes('产物JS') && !artifactPrompt.includes('产物JSON')
+          ? jsArtifact
+          : artifactPrompt.includes('产物CSS')
+            ? cssArtifact
+            : artifactPrompt.includes('产物JSON')
+              ? { name: '数据.json', content: '{"name":"交付","count":2}' }
+              : artifactPrompt.includes('产物CSV')
+                ? {
+                    name: '清单.csv',
+                    content:
+                      '名称,数量,备注\r\n"项目,一",2,"多行\n备注"\r\n=1+1,3,"<img src=""https://evil.example/csv.png"">"',
+                  }
+                : artifactPrompt.includes('产物代码')
+                  ? { name: '示例.ts', content: 'const result = "交付完成";\nconsole.log(result);' }
+                  : artifactPrompt.includes('产物无效')
+                    ? { name: '无效.json', content: '{"name":' }
+                    : {
+                        name: '交付.md',
+                        content:
+                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">\n\n[外部链接](https://evil.example/link)\n\n![外部图片](https://evil.example/image.png)',
+                      }
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
     const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsHistoryRead =
@@ -133,50 +218,62 @@ export async function startWebModel() {
       id: 'tool_' + requests,
       type: 'function',
       function: {
-        name: wantsHistoryRead
-          ? 'read_file'
-          : wantsFetch
-            ? 'web_fetch'
-            : wantsQuestion
-              ? 'ask_user'
-              : wantsJob
-                ? 'start_job'
-                : wantsPlan
-                  ? 'update_plan'
-                  : wantsArtifact
-                    ? 'artifact_create'
-                    : wantsCreateFile
-                      ? 'create_file'
-                      : 'replace_text',
+        name: wantsDocumentSkill
+          ? 'load_skill'
+          : wantsDocument
+            ? 'artifact_generate_document'
+            : wantsHistoryRead
+              ? 'read_file'
+              : wantsFetch
+                ? 'web_fetch'
+                : wantsQuestion
+                  ? 'ask_user'
+                  : wantsJob
+                    ? 'start_job'
+                    : wantsPlan
+                      ? 'update_plan'
+                      : wantsArtifact
+                        ? 'artifact_create'
+                        : wantsCreateFile
+                          ? 'create_file'
+                          : 'replace_text',
         arguments: JSON.stringify(
-          wantsHistoryRead
-            ? { path: 'history-large.txt' }
-            : wantsFetch
-              ? { url: 'http://127.0.0.1/fetch-test' }
-              : wantsQuestion
-                ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
-                : wantsJob
-                  ? { name: 'check' }
-                  : wantsPlan
+          wantsDocumentSkill
+            ? { name: 'document-generation' }
+            : wantsDocument
+              ? documentInput
+              : wantsHistoryRead
+                ? { path: 'history-large.txt' }
+                : wantsFetch
+                  ? { url: 'http://127.0.0.1/fetch-test' }
+                  : wantsQuestion
                     ? {
-                        items: [
-                          { id: 'read', title: '阅读需求', status: 'succeeded' },
-                          { id: 'verify', title: '检查结果', status: 'pending' },
-                        ],
+                        question: '请选择实施方案',
+                        options: ['方案 A', '方案 B'],
+                        allowCustom: false,
                       }
-                    : wantsArtifact
-                      ? artifactFixture
-                      : wantsCreateFile
+                    : wantsJob
+                      ? { name: 'check' }
+                      : wantsPlan
                         ? {
-                            path: 'file-diff-fixture-' + requests + '.txt',
-                            text: 'first line\nsecond line\n',
+                            items: [
+                              { id: 'read', title: '阅读需求', status: 'succeeded' },
+                              { id: 'verify', title: '检查结果', status: 'pending' },
+                            ],
                           }
-                        : {
-                            path: 'sample.txt',
-                            expectedSha: fixtureHash,
-                            oldText: 'version=1',
-                            newText: 'version=2',
-                          }
+                        : wantsArtifact
+                          ? artifactFixture
+                          : wantsCreateFile
+                            ? {
+                                path: 'file-diff-fixture-' + requests + '.txt',
+                                text: 'first line\nsecond line\n',
+                              }
+                            : {
+                                path: 'sample.txt',
+                                expectedSha: fixtureHash,
+                                oldText: 'version=1',
+                                newText: 'version=2',
+                              }
         ),
       },
     }
@@ -238,6 +335,8 @@ export async function startWebModel() {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
+        wantsDocumentSkill ||
+        wantsDocument ||
         wantsHistoryRead ||
         wantsFetch ||
         wantsTool ||

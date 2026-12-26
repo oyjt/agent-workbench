@@ -9,8 +9,22 @@ import {
 describe('产物预览纯函数', () => {
   it('只支持现有受控文本扩展名，HTML 不参与执行', () => {
     expect(
-      ['md', 'json', 'csv', 'ts', 'py', 'yml', 'html'].map((ext) => artifactFormat('a.' + ext))
-    ).toEqual(['markdown', 'json', 'csv', 'typescript', 'python', 'yaml', 'text'])
+      ['md', 'json', 'csv', 'ts', 'py', 'yml', 'html', 'svg', 'js', 'css', 'exe'].map((ext) =>
+        artifactFormat('a.' + ext)
+      )
+    ).toEqual([
+      'markdown',
+      'json',
+      'csv',
+      'typescript',
+      'python',
+      'yaml',
+      'html',
+      'svg',
+      'javascript',
+      'css',
+      'text',
+    ])
   })
   it('格式化 JSON 对象和标量，错误回退而不改变内容', () => {
     expect(prettyJson('{"x":1}')).toBe('{\n  "x": 1\n}')

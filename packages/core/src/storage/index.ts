@@ -53,6 +53,7 @@ const sessionIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const messageSchema = z.array(modelMessageSchema)
 const statuses = ['running', 'awaiting', 'paused', 'reconcile', 'completed', 'abandoned'] as const
 type Status = (typeof statuses)[number]
+export class QueuedTurnConflict extends Error {}
 export type ChatRun = {
   id: string
   session: string
@@ -511,10 +512,30 @@ export class AppStore {
     input: UserContent,
     delta?: { hash: string; message?: ModelMessage },
     searchMode: SearchMode = 'auto',
-    options: TurnOptions = { chatMode: 'agent' }
+    options: TurnOptions = { chatMode: 'agent' },
+    expectedCompletedRun?: string
   ): ChatRun {
     return this.transaction(() => {
-      if (this.activeRow(session)) throw Error('存在未完成任务，请先恢复或放弃')
+      if (this.activeRow(session)) {
+        if (expectedCompletedRun) throw new QueuedTurnConflict('存在未完成任务，请先恢复或放弃')
+        throw Error('存在未完成任务，请先恢复或放弃')
+      }
+      if (expectedCompletedRun) {
+        try {
+          this.assertContextCompactable(session)
+        } catch {
+          throw new QueuedTurnConflict('会话还有未完成或结果不确定的任务')
+        }
+        const latest = this.db
+          .prepare('SELECT id,status FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 1')
+          .get(session)
+        if (
+          latest?.id !== expectedCompletedRun ||
+          latest.status !== 'completed' ||
+          this.pending(expectedCompletedRun).length
+        )
+          throw new QueuedTurnConflict('前一轮安全完成状态已变化，请核实后手动发送')
+      }
       const metadata = this.db
         .prepare('SELECT archived,title FROM sessions WHERE id=?')
         .get(session)
@@ -1358,20 +1379,46 @@ export class AppStore {
       .prepare('INSERT INTO context_changes(session,created,detail) VALUES(?,?,?)')
       .run(session, Date.now(), JSON.stringify(change))
   }
+  /** 只读检查，禁止压缩触发后台任务恢复或修改执行账本。 */
+  assertContextCompactable(session: string) {
+    if (this.session(session).archived) throw Error('归档会话不能压缩')
+    if (
+      this.activeRow(session) ||
+      this.db
+        .prepare(
+          "SELECT 1 FROM background_jobs WHERE session=? AND status IN ('running','interrupted') LIMIT 1"
+        )
+        .get(session) ||
+      this.db
+        .prepare(
+          "SELECT 1 FROM effects e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND e.status IN ('unknown','executing') LIMIT 1"
+        )
+        .get(session)
+    )
+      throw Error('请先核实并完成/放弃当前任务及不确定操作')
+  }
   saveContextSnapshot(
     session: string,
     raw: ModelMessage[],
     messages: ModelMessage[],
-    change: ContextChange
+    change: ContextChange,
+    archives: unknown[] = []
   ) {
     this.transaction(() => {
+      this.assertContextCompactable(session)
       if (stableHash(this.history(session)) !== stableHash(raw))
         throw Error('会话历史已经更新，压缩未提交')
+      for (const archive of archives) this.archiveContext(session, archive)
       this.db
         .prepare(
           'INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages'
         )
-        .run(session, raw.length, stableHash(raw), JSON.stringify(messageSchema.parse(messages)))
+        .run(
+          session,
+          raw.length,
+          'safe-v1:' + stableHash(raw),
+          JSON.stringify(messageSchema.parse(messages))
+        )
       this.recordContextChange(session, change)
     })
   }

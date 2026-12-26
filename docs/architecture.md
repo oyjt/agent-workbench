@@ -35,16 +35,23 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 
 模型与工作区由受信任本地目录指定。每个会话固定配置指纹（Provider、Base URL、模型、工作区、工具 Schema、MCP 配置、权限等）；配置发生变化后旧会话只读。配置设置在空闲状态下重新建立验证过的执行环境，只保存 API 密钥的环境变量名称。服务默认最多四个并发父任务、有限执行环境和后台命令。
 
-上下文投影保留用户约束、当前工具链及审批，旧工具结果可归档读取；图像预算是本地估算，实际用量按 Provider 报告，不能将已知预算视为严格账单承诺。
+手动上下文投影保留完整用户/助手文字、工具调用及审批，原始历史不变；仅归档已完成的大型普通工具结果，并与校验快照、事件原子提交；默认关闭自动压缩。无归档读取权限或普通对话/续写时回退完整历史；图像预算是本地估算，实际用量按 Provider 报告，不能将已知预算视为严格账单承诺。
 
 ## 内置工具与产品能力
 
 - 联网：原生 provider tool 由官方 SDK 构造；百炼兼容 Chat 使用已核实的 Provider Options，不配置独立搜索服务；`web-fetch.ts` 在每次连接前固定经检查的公网 DNS 地址。运行搜索模式、实际来源保存在现有 Run 事件中。Policy 不因 Web 选项放宽。
 - 文档：`agent/attachments.ts` 统一入口，PDF/OOXML 解析 Worker 限时、限内存。只保存提取文本及附件元数据。
-- 产物：`storage/artifacts.ts` 与 `tools/artifacts.ts` 使用同一 SQLite、Run 权限审批、会话隔离和版本检查；只允许文本，预览不执行。
+- 产物：`storage/artifacts.ts` 与 `tools/artifacts.ts` 使用同一 SQLite、Run 权限审批、会话隔离和版本检查；文本及经独立验证的真实 PDF/DOCX/XLSX 二进制 BLOB 存于同一表。HTML/SVG 只在无权限 iframe 中显示白名单静态内容；独立 CSS/JS 只提供源码下载。
 - 记忆：`storage/memory.ts` 使用 scope 限定的 FTS5 用户记忆，显式人工保存和删除；Agent 只负责查询。任务中心读取既有 Run/Job/Approval 视图，不新建调度器。
 - 工具耗时：`agent/tool-timing.ts` 在真实本地 execute 周围测量，未知与取消独立显示；模型 Token/cache/cost 沿用原 metrics。浏览器通过已有 MCP 接入。
 
 ## 明确不实现
 
-分布式执行器、通用 DAG/Pregel、完整插件市场、任意生成 HTML 的执行、远程多租户、盲目外部重试，以及未验证的 OS 沙箱能力。未来若出现明确的长时间跨进程业务编排场景，再独立评估 Workflow。
+分布式执行器、通用 DAG/Pregel、完整插件市场、任意生成 HTML/JS 的执行、远程多租户、盲目外部重试，以及未验证的 OS 沙箱能力。未来若出现明确的长时间跨进程业务编排场景，再独立评估 Workflow。
+
+## v1.0 P0 增量边界
+
+- **Provider 诊断**：`apps/server/src/model-diagnostics.ts` 以官方 SDK 固定单步请求核实连接、流、工具、思考、视觉、结构化及原生搜索协议，已保存模型 ID 与版本校验并在执行目录锁内运行。Usage 来自真实报告，未知不按模型名推断；不启用工具执行器，不读取用户会话，不存储模型密钥或响应。
+- **队列**：Web Composer 保持页内有界待发送草稿，HTTP 接受时的 Run ID 与权威状态证明正常完成；自动发送携带完成 Run ID，`AppStore.start` 在同一 SQLite 事务复核最新已完成实例、审批、任务和副作用。不会将队列写到在途模型或工具链，停止/异常/审批恢复不自动领取。
+- **文档生成**：新结构化工具 `artifact_generate_document` 复用同一审批与 effect guard，固定 PDFKit/fontkit、docx、write-excel-file 适配器在有界 Worker 内生成（不是 OS sandbox），复用独立 PDF/OOXML 解析器检查格式与提取内容，校验失败不写。仅管理员配置可信字体路径，模型无文件路径/脚本/网络入口。SQLite 动态类型存 BLOB，不改旧历史或迁移。正文 API、模型和事件只持有元数据，按会话下载原字节与正确 MIME。
+- **Agent Eval**：本地 SDK mock、真实 loopback HTTP、SQLite 和独立子进程故障场景用于确定性回归；另设用户主动选择且约束不放宽的真实评测入口，不自动发送付费请求。

@@ -17,6 +17,7 @@ test('真实创建文件：审批前拟议 Unified Diff、实际写入后的文�
   }
   await approval.getByRole('button', { name: '批准' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.getByRole('button', { name: '会话产物' }).click()
   const changes = page.getByRole('region', { name: '文件变更' })
   await expect(changes).toContainText('实际变更 · 已验证')

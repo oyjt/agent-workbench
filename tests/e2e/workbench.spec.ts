@@ -11,6 +11,7 @@ async function screen(page: Page, name: string) {
 async function start(page: Page) {
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30_000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30_000 })
 }
 async function askTool(page: Page) {
   await page.getByRole('textbox', { name: '输入消息' }).fill('使用工具修改文件')
@@ -67,6 +68,7 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
   }
   // 等待请求真正通过及会话恢复可输入，再移除路由。
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.unroute('**/api/sessions')
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible({ timeout: 15000 })
   await page.getByRole('button', { name: '运行详情', exact: true }).click()
@@ -152,6 +154,7 @@ test('选择新会话模型、刷新后保留原会话模型', async ({ page }) 
   await page.getByLabel('新会话配置').click()
   await page.getByRole('combobox', { name: '新会话模型' }).selectOption('secondary')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
   const selected = await page.evaluate(() => localStorage.getItem('aw-session'))
   expect(selected).not.toBe(original)
@@ -216,6 +219,7 @@ test('会话搜索、重命名、置顶、分支、归档、导入和导出', as
   await page.getByRole('textbox', { name: '输入消息' }).fill('会话验收 alpha')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   const original = await page.evaluate(() => localStorage.getItem('aw-session'))
   await page.getByRole('button', { name: '会话操作 会话验收 alpha' }).click()
   await page.getByRole('menuitem', { name: '重命名' }).click()
@@ -306,10 +310,12 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   await page.getByLabel('新会话配置').click()
   await page.getByRole('combobox', { name: '新会话模型' }).selectOption({ label: 'E2E 模型' })
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page
     .getByRole('combobox', { name: '新会话工作区' })
     .selectOption({ label: '只读项目 · 只读' })
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#model')).toContainText('browser-third')
   await expect(page.locator('#model')).toContainText('browser-third')
   await page.getByRole('textbox', { name: '输入消息' }).fill('分析项目')
@@ -323,6 +329,7 @@ test('附件上传、图片预览与 Agent 结构化提问在同一运行协议�
   await page.getByLabel('新会话配置').click()
   await page.getByRole('combobox', { name: '新会话模型' }).selectOption('browser')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   const previous = await page.evaluate(() => localStorage.getItem('aw-session'))
   await page.locator('#new-chat').click()
   await expect
@@ -340,6 +347,7 @@ test('附件上传、图片预览与 Agent 结构化提问在同一运行协议�
   await page.getByRole('textbox', { name: '输入消息' }).fill('分析附件')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 15000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 15000 })
   await expect(page.getByText(/pixel\.png ·/)).toBeVisible()
   await page.getByText(/pixel\.png ·/).click()
   await expect(page.getByRole('img', { name: 'pixel.png' })).toBeVisible()
@@ -405,6 +413,7 @@ test('统一界面布局、桌面侧栏折叠、键盘搜索、附件拖放与�
   await expect(page.getByRole('button', { name: '移除附件 粘贴.txt' })).toBeVisible()
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(input).toBeEnabled({ timeout: 15000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 15000 })
   await expect(page.getByText(/拖放\.txt ·/)).toBeVisible()
   await expect(page.getByText(/粘贴\.txt ·/)).toBeVisible()
   await expect(page.locator('article[data-role="user"]')).toHaveCount(1)

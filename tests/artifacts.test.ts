@@ -107,7 +107,7 @@ it('产物保持会话边界、原子版本、文件名/长度限制，不随分
     const file = createArtifact(store, run, { name: '报告.md', content: '# 内容' })
     expect(() => readArtifact(store, 'other', file.id)).toThrow('没有此产物')
     expect(() => createArtifact(store, run, { name: '../危险.txt', content: 'x' })).toThrow()
-    expect(() => createArtifact(store, run, { name: '危险.html', content: 'x' })).toThrow()
+    expect(() => createArtifact(store, run, { name: '危险.exe', content: 'x' })).toThrow()
     expect(() => createArtifact(store, run, { name: '坏\n名字.txt', content: 'x' })).toThrow()
     expect(() =>
       createArtifact(store, run, { name: '大.txt', content: '中'.repeat(artifactMaxBytes) })

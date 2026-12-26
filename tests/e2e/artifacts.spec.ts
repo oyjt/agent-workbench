@@ -8,6 +8,7 @@ test('真实产物工具审批、纯文本预览、编辑冲突、下载及刷�
   await freshBrowserSession(page)
   const prompt = page.getByRole('textbox', { name: '输入消息' })
   await expect(prompt).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await prompt.fill('生成文本产物')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(
@@ -18,6 +19,7 @@ test('真实产物工具审批、纯文本预览、编辑冲突、下载及刷�
   expect(await (await page.request.get(root)).json()).toEqual([])
   await page.getByRole('button', { name: '批准', exact: true }).click()
   await expect(prompt).toBeEnabled({ timeout: 15000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 15000 })
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible()
   let hostileRequest = false
   await page.route('https://evil.example/**', async (route) => {
@@ -80,6 +82,7 @@ test('通过实际工具审批生成 JSON、CSV、代码与无效文件，并保
     await expect(approval.getByRole('button', { name: '批准', exact: true })).toBeVisible()
     await approval.getByRole('button', { name: '批准', exact: true }).click()
     await expect(prompt).toBeEnabled()
+    await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   }
   let hostileRequest = false
   await page.route('https://evil.example/**', async (route) => {
@@ -118,4 +121,120 @@ test('通过实际工具审批生成 JSON、CSV、代码与无效文件，并保
   await page.getByRole('button', { name: '无效.json' }).click()
   await expect(preview.getByRole('status')).toContainText('无法解析')
   await expect(preview.getByLabel('产物正文')).toHaveText('{"name":')
+})
+
+test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请求、导航或执行', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  const prompt = page.getByRole('textbox', { name: '输入消息' })
+  for (const type of ['HTML', 'SVG', 'JS', 'CSS']) {
+    await prompt.fill('生成文本产物' + type)
+    await page.getByRole('button', { name: '发送消息' }).click()
+    const approval = page.getByRole('region', { name: '工具审批：artifact_create' }).last()
+    await expect(approval.getByRole('button', { name: '批准', exact: true })).toBeVisible()
+    await approval.getByRole('button', { name: '批准', exact: true }).click()
+    await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  }
+  const requests: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('artifact-probe')) requests.push(r.url())
+  })
+  const navigation: string[] = []
+  page.on('framenavigated', (frame) => {
+    if (frame.url().includes('artifact-probe') || frame.url().startsWith('file:'))
+      navigation.push(frame.url())
+  })
+  const popups: string[] = []
+  page.on('popup', (popup) => popups.push(popup.url()))
+  await page.getByRole('button', { name: '会话产物' }).click()
+  const iframe = page.locator('iframe[title="隔离产物预览"]')
+  const frame = page.frameLocator('iframe[title="隔离产物预览"]')
+  const snap = async (name: string) => {
+    if (process.env.AW_SCREENSHOTS) {
+      mkdirSync(process.env.AW_SCREENSHOTS, { recursive: true })
+      await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/' + name + '.png' })
+    }
+  }
+  await page.getByRole('button', { name: '交付报告.html' }).click()
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toHaveCSS(
+    'color',
+    'rgb(37, 99, 235)'
+  )
+  await expect(
+    frame.locator('script,img,iframe,form,a,base,link,meta[http-equiv="refresh"]')
+  ).toHaveCount(0)
+  await expect(iframe).toHaveAttribute('sandbox', '')
+  expect(await iframe.evaluate((node: HTMLIFrameElement) => node.contentDocument === null)).toBe(
+    true
+  )
+  await expect(frame.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+    'content',
+    /default-src 'none'.*script-src 'none'.*connect-src 'none'/
+  )
+  await frame.getByText('更多结果').click()
+  await expect(frame.getByText('静态详情')).toBeVisible()
+  await frame.getByText('外部地址').click()
+  await frame.getByText('本地地址').click()
+  await expect(prompt).toBeVisible()
+  await snap('artifact-html-safe')
+  await page.getByRole('button', { name: '全屏', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: /交付报告.html · 全屏产物/ })).toBeVisible()
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  await expect(iframe).toHaveAttribute('sandbox', '')
+  expect(await iframe.evaluate((node: HTMLIFrameElement) => node.contentDocument === null)).toBe(
+    true
+  )
+  await snap('artifact-html-fullscreen')
+  const modal = page.getByRole('dialog', { name: /交付报告.html · 全屏产物/ })
+  await modal.getByRole('button', { name: '源码', exact: true }).click()
+  await expect(modal.getByLabel('产物正文')).toContainText('<script>')
+  await expect(iframe).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  const href = await modal.getByRole('link', { name: '下载' }).getAttribute('href')
+  const headers = (await page.request.get(href!)).headers()
+  expect(headers['content-type']).toContain('text/plain')
+  expect(headers['content-disposition']).toContain('attachment')
+  expect(headers['content-security-policy']).toContain('sandbox')
+  expect(headers['x-content-type-options']).toBe('nosniff')
+  await modal.getByRole('link', { name: '下载' }).click()
+  const { htmlArtifact } = await import('../fixtures/static-artifacts.ts')
+  const file = await download
+  expect(file.suggestedFilename()).toBe(htmlArtifact.name)
+  expect(await readFile(await file.path(), 'utf8')).toBe(htmlArtifact.content)
+  await modal.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('button', { name: '指标图.svg' }).click()
+  await expect(frame.getByText('指标趋势')).toBeVisible()
+  await expect(frame.locator('svg rect')).toHaveCount(4)
+  await expect(frame.locator('image,use,a,foreignObject,animate,script,iframe')).toHaveCount(0)
+  await snap('artifact-svg-safe')
+  await page.getByRole('button', { name: '交互.js' }).click()
+  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeDisabled()
+  await expect(page.getByLabel('产物正文')).toContainText('location.href')
+  await expect(page.getByText(/JavaScript 执行无法确保/)).toBeVisible()
+  await expect(iframe).toHaveCount(0)
+  await snap('artifact-js-source')
+  await page.getByRole('button', { name: '样式.css' }).click()
+  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeDisabled()
+  await expect(page.getByLabel('产物正文')).toContainText('@import')
+  await expect(iframe).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  // 移动端复用同一文件面板和 Radix 全屏对话框。
+  const htmlButton = page.getByRole('button', { name: '交付报告.html' })
+  await expect(htmlButton).toBeVisible()
+  await htmlButton.click()
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  await page.getByRole('button', { name: '全屏', exact: true }).click()
+  await expect(modal).toBeVisible()
+  await expect(iframe).toHaveAttribute('sandbox', '')
+  expect(await iframe.evaluate((node: HTMLIFrameElement) => node.contentDocument === null)).toBe(
+    true
+  )
+  await snap('artifact-html-fullscreen-mobile')
+  await modal.getByRole('button', { name: '关闭', exact: true }).click()
+  expect(requests).toEqual([])
+  expect(navigation).toEqual([])
+  expect(popups).toEqual([])
+  await page.getByRole('button', { name: '关闭运行详情', exact: true }).click()
+  await expect(prompt).toBeVisible()
 })

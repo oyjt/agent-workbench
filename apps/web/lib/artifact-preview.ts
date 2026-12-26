@@ -8,6 +8,14 @@ export function artifactFormat(name: string) {
       return 'json'
     case 'csv':
       return 'csv'
+    case 'html':
+      return 'html'
+    case 'svg':
+      return 'svg'
+    case 'css':
+      return 'css'
+    case 'js':
+      return 'javascript'
     case 'ts':
       return 'typescript'
     case 'py':

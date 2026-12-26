@@ -66,6 +66,7 @@ test('分页长历史、稳定锚点、切换还原、搜索真实旧消息与�
   await prompt.fill('历史延迟读取测试')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(prompt).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   // 真实本地文件工具执行完毕，历史页只包含延迟引用，大结果在打开后读取。
   const calls = page
     .locator('details[data-tool-state="output-available"]')

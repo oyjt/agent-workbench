@@ -1,4 +1,4 @@
-import { compactSession } from '@agent-workbench/core/agent/context-snapshot'
+import { compactSession, canReadContext } from '@agent-workbench/core/agent/context-snapshot'
 import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
@@ -268,7 +268,13 @@ async function main() {
           try {
             console.log(
               JSON.stringify(
-                compactSession(store, session, budget, 'manual') ?? {
+                compactSession(
+                  store,
+                  session,
+                  budget,
+                  'manual',
+                  canReadContext(environment.policy, environment.harness?.env)
+                ) ?? {
                   message: '没有可安全压缩的历史',
                 },
                 null,

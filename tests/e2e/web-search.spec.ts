@@ -3,11 +3,14 @@ import { freshBrowserSession } from '../fixtures/browser-session.ts'
 test('联网模式默认无反复审批、工具目录及来源刷新恢复', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
   await page.getByRole('combobox', { name: '新会话模型' }).selectOption('native-fixture')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await page.getByRole('menuitem', { name: '工具管理' }).click()
   await expect(page.getByText('web_search', { exact: true })).toBeVisible()
@@ -30,6 +33,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
     'https://example.com/source'
   )
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
     0
   )
@@ -57,6 +61,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索但关闭')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
     0
   )

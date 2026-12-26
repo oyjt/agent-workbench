@@ -11,6 +11,7 @@ import {
 import type { SearchSettings } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { ModelDiagnostics } from './model-diagnostics.tsx'
 import {
   Dialog,
   DialogContent,
@@ -49,6 +50,8 @@ export function SettingsDialog({
 }) {
   const [open, setOpen] = useState(false),
     [settings, setSettings] = useState<Settings>()
+  const [savedSettings, setSavedSettings] = useState<Settings>()
+  const [diagnosticProfile, setDiagnosticProfile] = useState<ModelSetting>()
   const [tab, setTab] = useState<
       'models' | 'workspaces' | 'search' | 'presets' | 'data' | 'appearance'
     >('models'),
@@ -62,6 +65,7 @@ export function SettingsDialog({
   }, [appearanceOpen])
   const close = () => {
     setOpen(false)
+    setDiagnosticProfile(undefined)
     onAppearanceClose()
   }
   const selectTab = (next: typeof tab) => {
@@ -81,6 +85,7 @@ export function SettingsDialog({
     try {
       const next = await api<Settings>('/api/settings')
       setSettings(next)
+      setSavedSettings(next)
       setPresetId((id) =>
         next.presetOptions?.some((p) => p.id === id)
           ? id
@@ -380,26 +385,46 @@ export function SettingsDialog({
                         <h3 className="text-sm font-semibold">
                           {profile.label || '模型 ' + (index + 1)}
                         </h3>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={'移除模型 ' + (index + 1)}
-                          disabled={settings.models.profiles.length < 2}
-                          onClick={() => {
-                            const profiles = settings.models.profiles.filter((_, i) => i !== index)
-                            setSettings({
-                              ...settings,
-                              models: {
-                                default: profiles.some((p) => p.id === settings.models.default)
-                                  ? settings.models.default
-                                  : profiles[0].id,
-                                profiles,
-                              },
-                            })
-                          }}
-                        >
-                          <Trash2 size={15} />
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              busy ||
+                              disabled ||
+                              !savedSettings?.diagnosticRevision ||
+                              JSON.stringify(
+                                savedSettings.models.profiles.find((p) => p.id === profile.id)
+                              ) !== JSON.stringify(profile)
+                            }
+                            title="仅测试已保存且未修改的配置"
+                            onClick={() => setDiagnosticProfile(profile)}
+                          >
+                            能力诊断
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={'移除模型 ' + (index + 1)}
+                            disabled={settings.models.profiles.length < 2}
+                            onClick={() => {
+                              const profiles = settings.models.profiles.filter(
+                                (_, i) => i !== index
+                              )
+                              setSettings({
+                                ...settings,
+                                models: {
+                                  default: profiles.some((p) => p.id === settings.models.default)
+                                    ? settings.models.default
+                                    : profiles[0].id,
+                                  profiles,
+                                },
+                              })
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </Button>
+                        </div>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="配置 ID">
@@ -876,6 +901,13 @@ export function SettingsDialog({
           </div>
         </DialogContent>
       </Dialog>
+      {diagnosticProfile && savedSettings?.diagnosticRevision && (
+        <ModelDiagnostics
+          profile={diagnosticProfile}
+          revision={savedSettings.diagnosticRevision}
+          onClose={() => setDiagnosticProfile(undefined)}
+        />
+      )}
     </>
   )
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Activity, Database, ChevronDown } from 'lucide-react'
 import { ContextOverview } from './context-usage.tsx'
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/dialog.tsx'
 import { Button } from './ui/button.tsx'
 import { statusName } from '../lib/api.ts'
 import type { Usage } from '../lib/api.ts'
@@ -13,10 +14,12 @@ export function UsagePanel({
   section,
 }: {
   usage?: Usage
-  onCompact: () => void
+  onCompact: () => Promise<boolean>
   disabled: boolean
   section?: 'usage' | 'context'
 }) {
+  const [confirmCompact, setConfirmCompact] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const [mode, setMode] = useState<'session' | 'turn'>('session')
   const stats = usage?.[mode],
     t = stats?.totals
@@ -89,19 +92,63 @@ export function UsagePanel({
       </div>
       <div className={section === 'usage' ? 'hidden' : 'my-4 flex items-center justify-between'}>
         <h3 className="text-sm font-semibold">上下文压缩</h3>
-        <Button size="sm" variant="outline" disabled={disabled} onClick={onCompact}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled || compacting}
+          onClick={() => setConfirmCompact(true)}
+        >
           <Database className="size-3.5" />
           压缩
         </Button>
       </div>
-      <div className={section === 'usage' ? 'hidden' : 'space-y-2'}>
+      <p className={section === 'usage' ? 'hidden' : 'mb-3 text-xs text-muted-foreground'}>
+        仅压缩未来请求的上下文投影。保留原始历史、用户约束、关键决策及执行记录；默认不自动压缩。
+      </p>
+      <Dialog open={confirmCompact} onOpenChange={setConfirmCompact}>
+        <DialogContent>
+          <DialogTitle>压缩上下文？</DialogTitle>
+          <DialogDescription>
+            只归档较长的已完成工具输出，不删除聊天记录或修改原始
+            Run、审批及副作用记录。无法安全压缩时保留原投影。下列压缩统计是本地估算，不代表已计费
+            Token。
+          </DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmCompact(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={disabled || compacting}
+              onClick={async () => {
+                setConfirmCompact(false)
+                setCompacting(true)
+                try {
+                  await onCompact()
+                } finally {
+                  setCompacting(false)
+                }
+              }}
+            >
+              确认压缩
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <div aria-live="polite" className={section === 'usage' ? 'hidden' : 'space-y-2'}>
         {usage?.compactions.length ? (
           usage.compactions.map((c) => (
-            <div className="rounded-lg border p-2 text-xs" key={c.id}>
-              <div>
+            <div className="rounded-lg border p-3 text-xs" key={c.id}>
+              <p className="mb-2 font-medium">
+                {c.trigger === 'manual' ? '压缩成功 · 手动' : '历史压缩记录'}
+              </p>
+              <div className="text-base font-semibold">
                 {n(c.estimatedBeforeTokens)} → {n(c.estimatedAfterTokens)}{' '}
                 <span className="text-muted-foreground">估算 Token</span>
               </div>
+              <p className="mt-1 text-muted-foreground">
+                字符数 {n(c.beforeChars)} → {n(c.afterChars)}
+              </p>
+              <p className="text-muted-foreground">原始历史及执行记录保持不变。</p>
               <div className="text-muted-foreground">
                 {c.trigger} · {new Date(c.createdAt).toLocaleTimeString()}
               </div>

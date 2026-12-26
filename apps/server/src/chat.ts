@@ -19,14 +19,17 @@ import {
   publicWorkspace,
 } from '@agent-workbench/core/config/workspaces'
 import { savePresetSettings, type PresetId } from '@agent-workbench/core/presets/index'
+import { diagnoseModel } from './model-diagnostics.ts'
+import { runLimits } from '@agent-workbench/core/agent/limits'
 import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
-import { AppStore, openStore } from '@agent-workbench/core/storage/index'
+import { AppStore, openStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import {
   chatModeSchema,
+  diagnosticRequestSchema,
   presetIdSchema,
   presetSettingsSchema,
   reasoningEffortSchema,
@@ -52,6 +55,7 @@ const inputSchema = z.discriminatedUnion('action', [
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
+      expectedCompletedRun: z.uuid().optional(),
     })
     .strict()
     .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
@@ -398,7 +402,38 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   )
   mountWorkbenchCenter(app, store, check)
   app.get('/api/models', (c) => c.json(catalog.public()))
-  app.get('/api/settings', (c) => c.json(catalog.settings()))
+  let diagnosticRevision = randomUUID()
+  const currentSettings = () => ({ ...catalog.settings(), diagnosticRevision })
+  app.get('/api/settings', (c) => c.json(currentSettings()))
+  let diagnostic: { controller: AbortController; done: Promise<unknown> } | undefined
+  app.post('/api/settings/models/:id/diagnose', async (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const body = diagnosticRequestSchema.parse(await c.req.json())
+    if (diagnostic || configuring || closing || starting.size || running.size)
+      return c.json({ error: '当前已有诊断或模型执行，请稍后重试' }, 409)
+    if (body.revision !== diagnosticRevision)
+      return c.json({ error: '已保存配置发生变化，请重新打开设置' }, 409)
+    const selected = catalog.select(id, catalog.defaultWorkspace, catalog.defaultPreset)
+    if (!selected) return c.json({ error: '模型配置未保存或不可用' }, 404)
+    const limits = runLimits(selected.env)
+    const controller = new AbortController()
+    const done = diagnoseModel(selected.profile, body.probes, {
+      signal: AbortSignal.any([controller.signal, c.req.raw.signal]),
+      nativeAllowed:
+        catalog.search.provider === 'native' &&
+        catalog.search.mode !== 'off' &&
+        selected.tools.some((t) => t.name === 'web_search' && t.permission === 'allow'),
+      output: limits.output ?? 512,
+      timeout: limits.timeout,
+      tokens: limits.tokens,
+    })
+    diagnostic = { controller, done }
+    try {
+      return c.json(await done)
+    } finally {
+      diagnostic = undefined
+    }
+  })
   app.get('/api/tools', (c) => {
     const session = c.req.query('session')
     const entry = session ? profileFor(idSchema.parse(session)) : catalog.select()
@@ -469,7 +504,14 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   let configuring = false,
     configurationSettled: Promise<void> | undefined
   async function reconfigure(kind: 'models' | 'workspaces' | 'search' | 'presets', value: unknown) {
-    if (configuring || closing || starting.size || running.size || store.hasUnfinishedWork())
+    if (
+      diagnostic ||
+      configuring ||
+      closing ||
+      starting.size ||
+      running.size ||
+      store.hasUnfinishedWork()
+    )
       throw Error('请先结束或放弃未完成任务，再调整运行配置')
     configuring = true
     let finished!: () => void
@@ -522,8 +564,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       environments.clear()
       await catalog.close()
       catalog = next
+      diagnosticRevision = randomUUID()
       harnessInfo = catalog.harnessConfig()
-      return catalog.settings()
+      return currentSettings()
     } finally {
       configuring = false
       finished()
@@ -791,8 +834,18 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     z.object({})
       .strict()
       .parse(await c.req.json())
+    if (starting.has(id) || running.has(id)) return c.json({ error: '当前会话正在执行' }, 409)
+    if (configuring || closing) return c.json({ error: '服务正在关闭或更新配置' }, 503)
+    const profile = profileFor(id)
+    if (!profile) return c.json({ error: '会话配置已变化，仅允许读取' }, 409)
     return c.json({
-      change: compactSession(store, id, profileFor(id)!.budget, 'manual'),
+      change: compactSession(
+        store,
+        id,
+        profile.budget,
+        'manual',
+        profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow')
+      ),
       ...detail(id, false, c.req.query('view') === 'page'),
     })
   })
@@ -823,7 +876,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.post('/api/sessions/:id/chat', async (c) => {
     const id = check(c.req.param('id')),
       body = inputSchema.parse(await c.req.json())
-    if (closing || configuring) return c.json({ error: '服务正在关闭或更新配置' }, 503)
+    if (closing || configuring || diagnostic)
+      return c.json({ error: '服务正在关闭或更新配置' }, 503)
     if (running.has(id) || starting.has(id)) return c.json({ error: '当前会话正在执行' }, 409)
     if (starting.size + running.size >= 4) return c.json({ error: '服务并发运行数已达上限' }, 429)
     let ready!: () => void
@@ -842,7 +896,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         profile.scope
       )
         return c.json({ error: '执行环境配置已变化' }, 409)
-      if (closing || configuring) return c.json({ error: '服务正在关闭或更新配置' }, 503)
+      if (closing || configuring || diagnostic)
+        return c.json({ error: '服务正在关闭或更新配置' }, 503)
       const run =
         body.action === 'send'
           ? store.start(
@@ -854,7 +909,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
               ),
               body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
               body.searchMode ?? catalog.search.mode,
-              { chatMode: body.chatMode, reasoning: body.reasoning }
+              { chatMode: body.chatMode, reasoning: body.reasoning },
+              body.expectedCompletedRun
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
@@ -920,8 +976,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           onError: (error) => safeWebErrorText(error) ?? '运行中断，请查看会话状态',
         }),
         keepAliveMs: 15000,
-        headers: { 'cache-control': 'no-store' },
+        headers: { 'cache-control': 'no-store', 'x-workbench-run-id': run.id },
       })
+    } catch (error) {
+      if (error instanceof QueuedTurnConflict) return c.json({ error: error.message }, 409)
+      throw error
     } finally {
       starting.delete(id)
       stopRequested.delete(id)
@@ -932,6 +991,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     async close() {
       closing = true
       await configurationSettled
+      if (diagnostic) {
+        diagnostic.controller.abort()
+        await diagnostic.done.catch(() => {})
+      }
       await Promise.allSettled(starting.values())
       for (const controller of running.values()) controller.abort()
       await Promise.allSettled(settling.values())

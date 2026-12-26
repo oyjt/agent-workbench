@@ -8,6 +8,7 @@ test('PDF 与 DOCX 文件选择、文本预览、刷新及重新编辑分支', a
   await page.goto('/')
   await freshBrowserSession(page)
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30_000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30_000 })
   await page.getByLabel('选择附件').setInputFiles([
     { name: '报告.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
     {
@@ -21,6 +22,7 @@ test('PDF 与 DOCX 文件选择、文本预览、刷新及重新编辑分支', a
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.reload()
   await page.getByText(/报告\.pdf ·/).click()
   await expect(page.getByText(/Real PDF document/)).toBeVisible()
