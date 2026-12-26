@@ -173,6 +173,46 @@ export type ModelSetting = {
   supportsImages?: boolean
   reasoning?: ReasoningCapability
 }
+export const diagnosticProbeSchema = z.enum([
+  'connection',
+  'streaming',
+  'tools',
+  'reasoning',
+  'vision',
+  'structured',
+  'native-search',
+])
+export type DiagnosticProbe = z.infer<typeof diagnosticProbeSchema>
+export const diagnosticRequestSchema = z
+  .object({
+    confirmed: z.literal(true),
+    revision: z.uuid(),
+    probes: z
+      .array(diagnosticProbeSchema)
+      .min(1)
+      .max(7)
+      .refine((v) => new Set(v).size === v.length),
+  })
+  .strict()
+export type DiagnosticStatus = 'verified' | 'unknown' | 'error' | 'not-run' | 'blocked'
+export type DiagnosticResult = {
+  profile: string
+  rows: {
+    probe: DiagnosticProbe | 'usage'
+    declaration: 'declared' | 'undeclared' | 'protocol-candidate'
+    status: DiagnosticStatus
+    detail: string
+    elapsedMs?: number
+  }[]
+  requests: number
+  elapsedMs: number
+  usage: {
+    reportedCalls: number
+    inputTokens: number | null
+    outputTokens: number | null
+    totalTokens: number | null
+  }
+}
 export type WorkspaceSetting = {
   id: string
   label: string
@@ -208,6 +248,7 @@ export const presetSettingsSchema = z.partialRecord(presetIdSchema, presetCustom
 export type PresetSettings = z.infer<typeof presetSettingsSchema>
 export type PresetOption = { id: PresetId; name: string; profile?: string }
 export type Settings = {
+  diagnosticRevision?: string
   presets?: PresetSettings
   presetOptions?: PresetOption[]
   search: SearchSettings

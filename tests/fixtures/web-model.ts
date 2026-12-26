@@ -59,6 +59,12 @@ export async function startWebModel() {
         role: 'assistant',
         content: [{ type: 'output_text', text, annotations: citations }],
       }
+      if (!body.stream) {
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ ...response, output: [item] }))
+        return
+      }
       const index = { item_id: 'msg_fixture', output_index: 0, content_index: 0 }
       const events = [
         { type: 'response.created', response: { ...response, status: 'in_progress', usage: null } },
@@ -89,6 +95,41 @@ export async function startWebModel() {
     lastMessages = body.messages
     lastBody = body
     const last = body.messages.at(-1)
+    if (
+      !body.stream &&
+      body.tools?.some(
+        (t: { function?: { name?: string } }) => t.function?.name === 'diagnostic_echo'
+      )
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'diagnostic',
+          object: 'chat.completion',
+          created: 1,
+          model: 'mock',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'probe',
+                    type: 'function',
+                    function: { name: 'diagnostic_echo', arguments: '{"code":"awb-check"}' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+        })
+      )
+      return
+    }
     if (last?.role === 'user' && String(last.content).includes('并发请求'))
       await new Promise((r) => setTimeout(r, 600))
     if (last?.role === 'user' && String(last.content).includes('停止测试'))
