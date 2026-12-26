@@ -4,6 +4,8 @@ import {
   searchModeSchema,
   webSourceSchema,
 } from '@agent-workbench/protocol/search'
+import type { ModelBinding } from './scope.ts'
+import { assertPortableHistory } from './switch-history.ts'
 import { stableHash } from '../agent/prompt.ts'
 import { turnOptionsSchema, type TurnOptions } from '@agent-workbench/protocol/api'
 import {
@@ -113,10 +115,16 @@ export class AppStore {
       throw e
     }
   }
-  ensureSession(id: string, scope: string, profile?: string, workspace?: string) {
+  ensureSession(
+    id: string,
+    scope: string,
+    profile?: string,
+    workspace?: string,
+    binding?: ModelBinding
+  ) {
     sessionIdSchema.parse(id)
     this.transaction(() => {
-      this.db
+      const inserted = this.db
         .prepare(
           'INSERT OR IGNORE INTO sessions(id,scope,created,updated,profile,workspace) VALUES (?,?,?,?,?,?)'
         )
@@ -130,7 +138,92 @@ export class AppStore {
         stored.workspace !== (workspace ?? null)
       )
         throw Error('会话配置已变化，请选择其他会话 ID')
+      if (binding && inserted.changes === 1) this.saveModelBinding(id, binding)
     })
+  }
+  private saveModelBinding(session: string, binding: ModelBinding) {
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO session_model_bindings(session,safety_scope,service_scope) VALUES (?,?,?)'
+      )
+      .run(session, binding.safetyScope, binding.serviceScope)
+    const stored = this.modelBinding(session)
+    if (stored?.safetyScope !== binding.safetyScope || stored.serviceScope !== binding.serviceScope)
+      throw Error('会话权限配置已变化')
+  }
+  modelBinding(session: string): ModelBinding | undefined {
+    const row = this.db
+      .prepare('SELECT safety_scope,service_scope FROM session_model_bindings WHERE session=?')
+      .get(session)
+    return row
+      ? { safetyScope: String(row.safety_scope), serviceScope: String(row.service_scope) }
+      : undefined
+  }
+  /** 不绕开当前会话未完成、未核实操作和后台任务。 */
+  canSwitchModel(session: string) {
+    const source = this.session(session)
+    return (
+      !source.archived &&
+      !!source.workspace &&
+      !!source.profile &&
+      !this.activeRow(session) &&
+      !this.db
+        .prepare("SELECT 1 FROM background_jobs WHERE session=? AND status='running' LIMIT 1")
+        .get(session) &&
+      !this.db
+        .prepare(
+          "SELECT 1 FROM effects e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND e.status IN ('unknown','executing') LIMIT 1"
+        )
+        .get(session)
+    )
+  }
+  /** 唯一的新会话插入发生在事务内，原会话与任何运行账本保持不变。 */
+  switchModel(
+    source: string,
+    target: string,
+    destination: {
+      profile: string
+      workspace: string
+      scope: string
+      binding: ModelBinding
+      supportsImages: boolean
+    },
+    verifiedSource?: { scope: string; binding: ModelBinding }
+  ) {
+    this.transaction(() => {
+      const session = this.session(source)
+      if (!this.canSwitchModel(source)) throw Error('会话存在未完成、未核实操作或不可切换')
+      if (session.workspace !== destination.workspace) throw Error('切换模型不能变更工作区')
+      if (session.scope === destination.scope) throw Error('请选择其他模型配置')
+      const binding =
+        this.modelBinding(source) ??
+        (verifiedSource?.scope === session.scope ? verifiedSource.binding : undefined)
+      if (!binding || binding.safetyScope !== destination.binding.safetyScope)
+        throw Error('无法确认原会话权限与目标一致，禁止切换')
+      const history = this.history(source)
+      assertPortableHistory(history, {
+        sameService: binding.serviceScope === destination.binding.serviceScope,
+        supportsImages: destination.supportsImages,
+      })
+      const now = Date.now()
+      this.db
+        .prepare(
+          'INSERT INTO sessions(id,scope,profile,workspace,title,parent_session,messages,created,updated) VALUES (?,?,?,?,?,?,?,?,?)'
+        )
+        .run(
+          sessionIdSchema.parse(target),
+          destination.scope,
+          destination.profile,
+          destination.workspace,
+          session.title.slice(0, 100) + ' · 模型分支',
+          source,
+          JSON.stringify(history),
+          now,
+          now
+        )
+      this.saveModelBinding(target, destination.binding)
+    })
+    return this.session(target)
   }
   session(id: string) {
     const row = this.db
@@ -207,7 +300,7 @@ export class AppStore {
     })
   }
   /** 分支仅复制已完成的模型消息，不复制 Run、审批或副作用账本。 */
-  forkSession(source: string, target: string, before?: number) {
+  forkSession(source: string, target: string, before?: number, verifiedBinding?: ModelBinding) {
     this.transaction(() => {
       const session = this.session(source),
         history = this.history(source)
@@ -243,6 +336,8 @@ export class AppStore {
           now,
           now
         )
+      const binding = this.modelBinding(source) ?? verifiedBinding
+      if (binding) this.saveModelBinding(target, binding)
     })
     return this.session(target)
   }
@@ -260,7 +355,8 @@ export class AppStore {
     profile: string | undefined,
     workspace: string | undefined,
     title: string,
-    messages: ModelMessage[]
+    messages: ModelMessage[],
+    binding?: ModelBinding
   ) {
     this.transaction(() => {
       sessionIdSchema.parse(id)
@@ -285,6 +381,7 @@ export class AppStore {
           now,
           now
         )
+      if (binding) this.saveModelBinding(id, binding)
     })
   }
   history(id: string) {

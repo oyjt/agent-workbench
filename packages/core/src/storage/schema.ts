@@ -18,6 +18,10 @@ export function initializeSchema(db: DatabaseSync) {
         parent_session TEXT,parent_message INTEGER,messages TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL,updated INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_list ON sessions(archived,pinned DESC,updated DESC);
+      CREATE TABLE IF NOT EXISTS session_model_bindings(
+        session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        safety_scope TEXT NOT NULL, service_scope TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS chat_runs(
         id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,status TEXT NOT NULL,
         messages TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,owner TEXT,pid INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL

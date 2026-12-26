@@ -83,6 +83,7 @@ export type PublicProfile = {
   supportsImages?: boolean
   reasoning?: ReasoningCapability
   nativeSearch?: boolean
+  switchKey?: string
 }
 export type SessionMeta = {
   id: string
@@ -138,6 +139,7 @@ export type Session = SessionMeta & {
   workspaceInfo?: PublicWorkspace
   model?: PublicProfile
   readOnly?: boolean
+  canSwitchModel?: boolean
   history: Entry[]
   resumeTools?: Approval[]
   state: { status: string; id?: string; approvals?: Approval[]; truncated?: boolean }

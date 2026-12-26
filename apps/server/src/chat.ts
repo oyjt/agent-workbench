@@ -34,7 +34,7 @@ import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { modelReasoning } from '@agent-workbench/core/providers/index'
 import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
-import { sessionScope } from '@agent-workbench/core/storage/scope'
+import { sessionScope, modelSelectionKey } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
 import { associateSources } from './search-history.ts'
 
@@ -345,6 +345,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       workspaceInfo: entry ? publicWorkspace(entry.workspace) : undefined,
       state,
       readOnly,
+      canSwitchModel: store.canSwitchModel(id) && !starting.has(id) && !running.has(id),
       resumeTools,
       history,
       responseVersions:
@@ -473,7 +474,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     const selected = catalog.select(body.profile, body.workspace)
     if (!selected) throw Error('模型配置不可用')
     const id = randomUUID()
-    store.ensureSession(id, selected.scope, selected.profile.id, selected.workspace.id)
+    store.ensureSession(
+      id,
+      selected.scope,
+      selected.profile.id,
+      selected.workspace.id,
+      selected.binding
+    )
     return c.json(detail(id), 201)
   })
   app.post('/api/sessions/import', async (c) => {
@@ -495,7 +502,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       selected.profile.id,
       selected.workspace.id,
       body.transcript.title,
-      body.transcript.messages.map((m) => ({ role: m.role, content: m.text }))
+      body.transcript.messages.map((m) => ({ role: m.role, content: m.text })),
+      selected.binding
     )
     return c.json(detail(id), 201)
   })
@@ -539,7 +547,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (starting.has(id) || running.has(id)) return c.json({ error: '运行中的会话不能分支' }, 409)
     const target = randomUUID(),
       message = body.before === undefined ? undefined : store.history(id)[body.before]
-    store.forkSession(id, target, body.before)
+    store.forkSession(id, target, body.before, profileFor(id)?.binding)
     const draft = message?.role === 'user' ? inspectUserMessage(message) : undefined
     return c.json(
       {
@@ -550,6 +558,41 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       },
       201
     )
+  })
+  // 请求只包含已配置模型的 ID 与用户确认时读取到的非秘密配置指纹。
+  app.post('/api/sessions/:id/switch-model', async (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const body = z
+      .object({ profile: idSchema, confirmation: z.string().regex(/^[a-f0-9]{64}$/) })
+      .strict()
+      .parse(await c.req.json())
+    if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
+    if (starting.has(id) || running.has(id))
+      return c.json({ error: '运行中的会话不能切换模型' }, 409)
+    const row = store.session(id)
+    if (!row.workspace || !row.profile) return c.json({ error: '没有可核实的执行配置' }, 409)
+    const target = catalog.select(body.profile, row.workspace)
+    if (!target || modelSelectionKey(target.profile) !== body.confirmation)
+      return c.json({ error: '目标模型不可用或配置已变化，请重新选择' }, 409)
+    // 此处至事务提交之间无异步等待：配置和会话执行状态不能在请求内被替换。
+    const freshId = randomUUID()
+    try {
+      store.switchModel(
+        id,
+        freshId,
+        {
+          profile: target.profile.id,
+          workspace: target.workspace.id,
+          scope: target.scope,
+          binding: target.binding,
+          supportsImages: target.profile.supportsImages === true,
+        },
+        catalog.fingerprint(row.profile, row.workspace)
+      )
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : '无法安全切换模型' }, 409)
+    }
+    return c.json(detail(freshId), 201)
   })
   app.get('/api/sessions/:id/export', (c) => {
     const id = idSchema.parse(c.req.param('id')),

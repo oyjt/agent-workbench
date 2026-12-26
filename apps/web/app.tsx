@@ -12,7 +12,6 @@ import {
   Square,
   Play,
   X,
-  FolderOpen,
   Globe,
   MessageSquarePlus,
   LoaderCircle,
@@ -32,13 +31,14 @@ import type { AttachmentPayload, AttachmentView } from '@agent-workbench/protoco
 import { SessionSidebar, SessionMenu } from './components/chat/session-sidebar.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
+import { ModelSwitch } from './components/chat/model-switch.tsx'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
-import type { ChatMode, ReasoningEffort } from '@agent-workbench/protocol/api'
+import type { ChatMode, PublicProfile, ReasoningEffort } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
@@ -525,6 +525,31 @@ function App() {
       fail(error)
     }
   }
+  async function switchSessionModel(id: string, profile: PublicProfile) {
+    if (
+      currentRef.current?.id !== id ||
+      busyRef.current ||
+      createLock.current ||
+      attachmentLock.current
+    )
+      throw Error('当前会话或状态已变化，请重新选择')
+    if (!profile.switchKey || !confirmArtifact()) throw Error('已取消模型切换')
+    createLock.current = true
+    setCreating(true)
+    try {
+      const result = await api<Session>(path(id) + '/switch-model', {
+        profile: profile.id,
+        confirmation: profile.switchKey,
+      })
+      artifactDirty.current = false
+      resetFilter()
+      await select(result.id)
+      setNotice('已创建独立模型分支；未发送消息或重放历史工具')
+    } finally {
+      createLock.current = false
+      setCreating(false)
+    }
+  }
   async function importSession(file: File) {
     if (file.size > 110 * 1024) throw Error('导入文件超过 110 KiB')
     let transcript: unknown
@@ -963,14 +988,24 @@ function App() {
               >
                 {current?.title ?? 'Agent Workbench'}
               </h1>
-              <p id="model" className="truncate text-xs text-muted-foreground">
-                {current?.model
-                  ? current.model.provider + ' / ' + current.model.model
-                  : listing
-                    ? listing.model.provider + ' / ' + listing.model.id
-                    : '连接本地模型…'}
-                {current?.readOnly ? ' · 只读' : ''}
-              </p>
+              {current && !empty ? (
+                <ModelSwitch
+                  key={current.id}
+                  session={current}
+                  profiles={listing?.profiles ?? []}
+                  disabled={busy || creating || attachmentBusy || approvalBusy || controlBusy}
+                  onSwitch={(profile) => switchSessionModel(current.id, profile)}
+                />
+              ) : (
+                <p id="model" className="truncate text-xs text-muted-foreground">
+                  {current?.model
+                    ? current.model.provider + ' / ' + current.model.model
+                    : listing
+                      ? listing.model.provider + ' / ' + listing.model.id
+                      : '连接本地模型…'}
+                  {current?.readOnly ? ' · 只读' : ''}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 md:gap-1">

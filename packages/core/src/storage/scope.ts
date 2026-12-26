@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { fingerprintTools, type ToolSet } from 'ai'
-import type { Config } from '../config/index.ts'
+import type { Config, ModelProfile } from '../config/index.ts'
+import { loadSearchSettings } from '../config/search.ts'
+import { resolvePreset, presetPolicy } from '../presets/index.ts'
+import { readPolicy, registeredPermission } from '../policy/index.ts'
+import { supportsNativeSearch } from '../providers/index.ts'
 
 export async function sessionScope(
   config: Config,
@@ -46,4 +50,51 @@ export async function sessionScope(
       ])
     )
     .digest('hex')
+}
+
+/** Model-independent safety fingerprint plus provider transport identity; never persist credentials. */
+export type ModelBinding = { safetyScope: string; serviceScope: string }
+export function modelSelectionKey(profile: ModelProfile) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        profile.id,
+        profile.config.provider,
+        profile.config.model,
+        profile.config.baseURL ?? '',
+        profile.config.reasoning ?? null,
+        profile.supportsImages === true,
+      ])
+    )
+    .digest('hex')
+}
+export async function modelBinding(
+  config: Config,
+  tools: ToolSet,
+  env: NodeJS.ProcessEnv,
+  harnessScope?: string
+): Promise<ModelBinding> {
+  const preset = resolvePreset(env.AGENT_PRESET)
+  const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
+  const nativeAllowed =
+    loadSearchSettings(env).provider === 'native' &&
+    preset.tools !== 'no-external' &&
+    registeredPermission('web_search', policy, undefined, true) === 'allow' &&
+    supportsNativeSearch(config)
+  // Native provider-executed search is not part of the base local tool fingerprint.
+  // Treat a change of that capability as a change of permissions, not just of model.
+  const base = await sessionScope(
+    { provider: 'openai', model: 'workbench-safety' },
+    tools,
+    { ...env, AGENT_PROFILE_SCOPE: undefined },
+    harnessScope
+  )
+  return {
+    safetyScope: createHash('sha256')
+      .update(JSON.stringify([base, nativeAllowed]))
+      .digest('hex'),
+    serviceScope: createHash('sha256')
+      .update(JSON.stringify([config.provider, config.baseURL ?? '']))
+      .digest('hex'),
+  }
 }
