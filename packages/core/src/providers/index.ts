@@ -30,6 +30,10 @@ export function createModel(value: Config): LanguageModel {
 
 /** 仅支持明确兼容的官方 provider API；普通 Chat Completions/兼容接口不猜测能力。 */
 export function nativeSearchTool(config: Config): ToolSet[string] | undefined {
+  // DeepSeek 的官方 Web Tools 是扩展协议，不等同于 OpenAI/Anthropic 的原生工具。
+  // 即使用户通过两种兼容协议接入其官方地址，也不能错发其它供应商的工具类型。
+  if (config.baseURL && new URL(config.baseURL).hostname.toLowerCase() === 'api.deepseek.com')
+    return undefined
   switch (config.provider) {
     case 'openai-responses':
       return createOpenAI({ apiKey: config.apiKey, baseURL: config.baseURL }).tools.webSearch({

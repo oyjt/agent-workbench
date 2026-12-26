@@ -22,6 +22,7 @@ import { webSourceSchema } from '@agent-workbench/protocol/search'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { CodeOutput } from '../code-output.tsx'
+import { withLiveSources } from '../../lib/search-sources.ts'
 const MarkdownMessage = lazy(() =>
   import('./markdown-message.tsx').then((module) => ({ default: module.MarkdownMessage }))
 )
@@ -36,8 +37,25 @@ const toolStatus: Record<string, string> = {
   'output-denied': '已拒绝',
 }
 export function liveEntries(message: UIMessage): Entry[] {
-  return message.parts.flatMap((part) => {
-    if (part.type === 'text') return [{ role: 'assistant', text: part.text }]
+  const entries = message.parts.flatMap((part): Entry[] => {
+    if (part.type === 'text') {
+      const citations = (part.citations ?? []).flatMap(({ source }) => {
+        if (source.sourceType !== 'url') return []
+        const parsed = webSourceSchema.safeParse({
+          url: source.url,
+          title: (source.title || source.url).slice(0, 500),
+        })
+        return parsed.success ? [parsed.data] : []
+      })
+      return [
+        {
+          role: 'assistant',
+          text: part.text,
+          sources: citations,
+          citationUrls: citations.map((source) => source.url),
+        },
+      ]
+    }
     if (part.type === 'reasoning')
       return part.text
         ? [{ role: 'reasoning', text: part.text, reasoningState: part.state ?? 'streaming' }]
@@ -60,7 +78,11 @@ export function liveEntries(message: UIMessage): Entry[] {
     if (part.state === 'output-available') {
       entry.output = part.output
       if (['web_search', 'web_fetch'].includes(getToolName(part))) {
-        const value = part.output as { sources?: unknown[]; url?: unknown; title?: unknown } | null
+        const value = part.output as {
+          sources?: unknown[]
+          url?: unknown
+          title?: unknown
+        } | null
         entry.sources = (
           Array.isArray(value?.sources)
             ? value.sources
@@ -77,6 +99,7 @@ export function liveEntries(message: UIMessage): Entry[] {
     if (part.state === 'output-denied') entry.output = '拒绝了该工具的执行'
     return [entry]
   })
+  return withLiveSources(entries)
 }
 
 function ReasoningCard({ entry }: { entry: Entry }) {
@@ -286,7 +309,13 @@ export const Message = memo(function Message({
             <Suspense
               fallback={<p className="aw-message-text whitespace-pre-wrap">{entry.text}</p>}
             >
-              <MarkdownMessage text={entry.text} streaming={streaming} />
+              <MarkdownMessage
+                text={entry.text}
+                streaming={streaming}
+                sources={entry.sources}
+                citationUrls={entry.citationUrls}
+                showSources={entry.showSources}
+              />
             </Suspense>
           )}
         </div>

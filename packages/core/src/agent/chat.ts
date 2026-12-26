@@ -1,6 +1,7 @@
 import { cacheHistory } from './cache.ts'
 import { discoveryTools } from './deferred.ts'
-import { contextDelta } from './prompt.ts'
+import { contextDelta, stableHash } from './prompt.ts'
+import type { WebSource } from '@agent-workbench/protocol/search'
 import { tool, type LanguageModel, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
@@ -301,7 +302,61 @@ export async function streamChat(
       0
     )
     const thinking = new Map<string, { start: number; text: string }>()
+    const textParts = new Map<string, string>()
+    const emitSource = (item: WebSource) =>
+      emit({
+        type: 'source',
+        sourceType: 'url',
+        id: stableHash(item.url),
+        url: item.url,
+        title: item.title,
+      })
+    const recordSource = (item: WebSource) => {
+      if (store.recordWebSource(run.id, item)) emitSource(item)
+    }
     for await (const part of result.stream) {
+      if (part.type === 'start') {
+        emit(part)
+        // 恢复时重放当前 Run 已持久化的来源事件，而不是重新搜索。
+        for (const item of store.webRunSources(run.id)) emitSource(item)
+        continue
+      }
+      if (part.type === 'text-start') textParts.set(part.id, '')
+      if (part.type === 'text-delta')
+        textParts.set(part.id, (textParts.get(part.id) ?? '') + part.text)
+      if (part.type === 'text-end') {
+        const text = textParts.get(part.id) ?? ''
+        textParts.delete(part.id)
+        const citations = (part.citations ?? []).slice(0, 60).flatMap((citation) => {
+          const candidate = citation.source
+          if (candidate.sourceType !== 'url') return []
+          const item = source({
+            url: candidate.url,
+            title: (candidate.title || candidate.url).slice(0, 500),
+          })
+          if (!item) return []
+          recordSource(item)
+          // SDK 官方引用关联，与仅检索的候选来源区别；不下发原始 metadata。
+          return [
+            {
+              source: {
+                type: 'source' as const,
+                sourceType: 'url' as const,
+                id: candidate.id,
+                url: item.url,
+                title: item.title,
+              },
+            },
+          ]
+        })
+        store.recordWebCitation(
+          run.id,
+          text,
+          citations.map((citation) => citation.source.url)
+        )
+        emit({ type: 'text-end', id: part.id, ...(citations.length ? { citations } : {}) })
+        continue
+      }
       if (part.type === 'reasoning-start')
         thinking.set(part.id, { start: performance.now(), text: '' })
       if (part.type === 'reasoning-delta' && part.text && thinking.has(part.id))
@@ -331,17 +386,7 @@ export async function streamChat(
       if (part.type === 'source') {
         if (part.sourceType === 'url') {
           const item = source({ url: part.url, title: (part.title || part.url).slice(0, 500) })
-          if (item) {
-            store.recordWebSource(run.id, item)
-            // 不向 Web/SSE 下发原始供应商 metadata。
-            emit({
-              type: 'source',
-              sourceType: 'url',
-              id: part.id,
-              url: item.url,
-              title: item.title,
-            })
-          }
+          if (item) recordSource(item)
         }
         continue
       }
@@ -352,11 +397,11 @@ export async function streamChat(
         if (Array.isArray(output?.sources))
           for (const raw of output.sources) {
             const item = source(raw)
-            if (item) store.recordWebSource(run.id, item)
+            if (item) recordSource(item)
           }
         if (output?.url && output?.title) {
           const item = source({ url: output.url, title: output.title })
-          if (item) store.recordWebSource(run.id, item)
+          if (item) recordSource(item)
         }
       }
       emit(part)

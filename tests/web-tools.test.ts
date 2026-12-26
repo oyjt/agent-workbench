@@ -69,6 +69,9 @@ async function mockSearch() {
       JSON.stringify({
         results: [
           { url: reportedSource.url, title: reportedSource.title, content: reportedSource.snippet },
+          ...(query === 'second'
+            ? [{ url: 'https://example.com/another', title: '另一来源', content: '新增摘要' }]
+            : []),
           { url: 'javascript:alert(1)', title: 'unsafe' },
           { url: reportedSource.url, title: 'duplicate' },
         ],
@@ -418,5 +421,332 @@ it('真实 OpenAI Responses HTTP 序列化原生搜索与 provider sources', asy
   } finally {
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+it('DeepSeek Chat Web Tools 扩展不是现有官方 OpenAI Compatible SDK transport 能力', async () => {
+  let request: { tools?: unknown[] } = {}
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    request = JSON.parse(Buffer.concat(chunks).toString())
+    res.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        id: 'deepseek-fixture',
+        object: 'chat.completion',
+        created: 1,
+        model: 'deepseek-flash',
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: '本地协议样例',
+              annotations: [
+                {
+                  type: 'url_citation',
+                  url_citation: {
+                    url: reportedSource.url,
+                    title: reportedSource.title,
+                    start_index: 0,
+                    end_index: 6,
+                  },
+                },
+              ],
+              server_tool_calls: [
+                {
+                  index: 0,
+                  calls: [
+                    {
+                      index: 0,
+                      id: 'srvtoolu_rl_fixture',
+                      type: 'deepseek_read_url',
+                      kind: 'read_link',
+                      action: { type: 'read_link', url: reportedSource.url },
+                      status: 'completed',
+                      page: {
+                        url: reportedSource.url,
+                        title: reportedSource.title,
+                        published_at: null,
+                      },
+                      signature: 'fixture-opaque-signature',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+      })
+    )
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const config = {
+      provider: 'compatible' as const,
+      model: 'deepseek-flash',
+      apiKey: 'fixture-only',
+      baseURL: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
+    }
+    expect(nativeSearchTool(config)).toBeUndefined()
+    for (const provider of ['openai-responses', 'anthropic'] as const)
+      expect(
+        nativeSearchTool({
+          provider,
+          model: 'deepseek-flash',
+          baseURL: 'https://api.deepseek.com/v1',
+        })
+      ).toBeUndefined()
+    // 即便尝试传入另一官方 provider 的工具，当前 compatible transport 也不发送 provider 工具；
+    // 服务商自定义 citations 和用于多轮上下文的 server_tool_calls/signature 不会被解析。
+    const result = await generateText({
+      model: createModel(config),
+      prompt: '阅读链接',
+      tools: { web_search: nativeSearchTool({ provider: 'openai-responses', model: 'gpt-5' })! },
+    })
+    expect(request.tools ?? []).toEqual([])
+    expect(result.text).toBe('本地协议样例')
+    expect(result.sources).toEqual([])
+    expect(JSON.stringify((await result.response).messages)).not.toContain(
+      'fixture-opaque-signature'
+    )
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+it('官方 SDK 实际 text-end 引用持久化并按消息关联，不把检索列表或旧轮来源伪装为正文引用', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-citations-'))
+  const path = join(dir, 'db.sqlite')
+  const env = await openEnvironment({ AGENT_DATA_DIR: dir, AGENT_SEARCH_PROVIDER: 'native' })
+  let store = new AppStore(path)
+  const emitted: string[] = []
+  try {
+    store.ensureSession('s', 'scope')
+    const run = store.start('s', '原生搜索', undefined, 'on')
+    const getSource = (id: string, url: string, title: string) => ({
+      type: 'source' as const,
+      sourceType: 'url' as const,
+      id,
+      url,
+      title,
+    })
+    const candidate = getSource('z', 'https://example.com/z', '搜索候选')
+    const cited = getSource('a', 'https://example.com/a', '实际引用')
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            candidate,
+            { type: 'text-start', id: 'txt' },
+            { type: 'text-delta', id: 'txt', delta: '正式回答' },
+            { type: 'text-end', id: 'txt', citations: [{ source: cited }] },
+            cited,
+            finish,
+          ],
+        }),
+      }),
+    })
+    expect(
+      (
+        await streamChat(
+          store,
+          run,
+          model,
+          env,
+          64000,
+          (part) => {
+            if (part.type === 'source' && part.sourceType === 'url') emitted.push(part.url)
+          },
+          undefined,
+          { modelConfig: { provider: 'openai-responses', model: 'gpt-5' } }
+        )
+      ).status
+    ).toBe('completed')
+    expect(emitted).toEqual([candidate.url, cited.url])
+    const next = store.start('s', '关闭搜索', undefined, 'off')
+    expect(
+      (
+        await streamChat(
+          store,
+          next,
+          new MockLanguageModelV4({ doStream: async () => reply() }),
+          env,
+          64000,
+          () => {}
+        )
+      ).status
+    ).toBe('completed')
+    store.close()
+    store = new AppStore(path)
+    const groups = store.webSources('s')
+    expect(groups[0].sources.map((source) => source.url)).toEqual(emitted)
+    const { visibleHistory } = await import('../apps/server/src/chat.ts')
+    const { associateSources } = await import('../apps/server/src/search-history.ts')
+    const history = associateSources(visibleHistory(store.sessionMessages('s')), groups)
+    expect(history.find((entry) => entry.text === '正式回答')?.citationUrls).toEqual([cited.url])
+    expect(history.find((entry) => entry.text === '已完成')?.sources).toBeUndefined()
+  } finally {
+    store.close()
+    await env.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('同一 Run 多轮独立搜索按实际到达顺序编号，持久化重开不新增网络调用', async () => {
+  const mock = await mockSearch()
+  const dir = await mkdtemp(join(tmpdir(), 'aw-multi-search-'))
+  const file = join(dir, 'db.sqlite')
+  const env = await openEnvironment({
+    AGENT_DATA_DIR: dir,
+    AGENT_SEARCH_PROVIDER: 'searxng',
+    AGENT_SEARXNG_URL: mock.settings.endpoint,
+  })
+  let store = new AppStore(file)
+  const calls = ['first', 'second'].map((query, index) => ({
+    stream: simulateReadableStream({
+      chunks: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'search-' + index,
+          toolName: 'web_search',
+          input: JSON.stringify({ query }),
+        },
+        {
+          type: 'finish' as const,
+          finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' },
+          usage,
+        },
+      ],
+    }),
+  }))
+  try {
+    store.ensureSession('s', 'scope')
+    let run = store.start('s', '多轮检索', undefined, 'on')
+    const urls: string[] = []
+    const model = new MockLanguageModelV4({ doStream: [...calls, reply()] })
+    const execute = () =>
+      streamChat(store, run, model, env, 64000, (part) => {
+        if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
+      })
+    expect((await execute()).status).toBe('awaiting')
+    expect(mock.calls()).toBe(0)
+    store.decide('s', store.pending(run.id)[0].id, true)
+    run = store.claim('s')
+    expect((await execute()).status).toBe('awaiting')
+    expect(mock.calls()).toBe(1)
+    expect(urls).toEqual([reportedSource.url])
+    urls.length = 0
+    store.decide('s', store.pending(run.id)[0].id, true)
+    store.close()
+    store = new AppStore(file)
+    run = store.claim('s')
+    expect((await execute()).status).toBe('completed')
+    expect(mock.calls()).toBe(2)
+    // 恢复第一条已持久化来源时不再发送第一轮查询，并为第二来源追加编号。
+    expect(urls).toEqual([reportedSource.url, 'https://example.com/another'])
+    expect(model.doStreamCalls).toHaveLength(3)
+    store.close()
+    store = new AppStore(file)
+    expect(store.webSources('s')[0].sources.map((item) => item.url)).toEqual(urls)
+    expect(mock.calls()).toBe(2)
+    const { numberedSources, withLiveSources } = await import('../apps/web/lib/search-sources.ts')
+    const one = { role: 'sources', text: '来源', sources: [reportedSource] }
+    const two = { role: 'sources', text: '来源', sources: [{ url: urls[1], title: '第二来源' }] }
+    const answer = { role: 'assistant', text: '事实' }
+    expect(withLiveSources([one, answer])[0].sources?.[0].url).toBe(urls[0])
+    expect(withLiveSources([one, answer, two])[0].sources?.map((item) => item.url)).toEqual(urls)
+    expect(numberedSources([reportedSource, reportedSource])).toEqual([reportedSource])
+  } finally {
+    store.close()
+    await env.close()
+    await mock.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('网页读取逐跳重新解析，返回真实 Markdown/截断标记并限制正文及 DNS 取消', async () => {
+  const hosts: string[] = []
+  const visited: string[] = []
+  const result = await fetchWeb('https://example.com/source', undefined, {
+    resolve: async (hostname) => {
+      hosts.push(hostname)
+      return [{ address: '8.8.8.8', family: 4 }]
+    },
+    fetcher: async (input, init) => {
+      visited.push(String(input))
+      expect(init?.redirect).toBe('manual')
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      if (visited.length === 1)
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://other.example.org/article' },
+        })
+      return new Response('真实正文\n' + 'x'.repeat(17000), {
+        headers: { 'content-type': 'text/markdown' },
+      })
+    },
+  })
+  expect(hosts).toEqual(['example.com', 'other.example.org'])
+  expect(visited).toEqual(['https://example.com/source', 'https://other.example.org/article'])
+  expect(result).toMatchObject({
+    url: 'https://other.example.org/article',
+    truncated: true,
+    untrusted: true,
+  })
+  expect(result.content).toHaveLength(16000)
+  expect(result.content).toContain('真实正文')
+  const ctl = new AbortController()
+  setTimeout(() => ctl.abort(), 15)
+  await expect(
+    fetchWeb('https://example.com/source', ctl.signal, {
+      resolve: () => new Promise(() => {}),
+      fetcher: async () => {
+        throw Error('取消后不应连接')
+      },
+    })
+  ).rejects.toThrow('取消')
+  await expect(
+    fetchWeb('https://example.com/source', undefined, {
+      resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+      fetcher: async () =>
+        new Response('x'.repeat(1024 * 1024 + 1), { headers: { 'content-type': 'text/plain' } }),
+    })
+  ).rejects.toThrow('大小限制')
+})
+
+it('同一 Run 内部续写标记不切断原回答与实际来源的历史关联', async () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('s', 'scope')
+    const run = store.start('s', '真实问题', undefined, 'on')
+    store.recordWebSource(run.id, reportedSource)
+    store.recordWebCitation(run.id, '截断前文字', [reportedSource.url])
+    store.complete(run, [
+      ...run.messages,
+      { role: 'assistant', content: '截断前文字' },
+      { role: 'user', content: '[Workbench 续写] 继续回答' },
+      { role: 'assistant', content: '续写后文字' },
+    ])
+    const groups = store.webSources('s')
+    expect(groups[0].afterUser).toBe(run.messages.length - 1)
+    const { visibleHistory } = await import('../apps/server/src/chat.ts')
+    const { associateSources } = await import('../apps/server/src/search-history.ts')
+    const history = associateSources(visibleHistory(store.sessionMessages('s')), groups)
+    expect(history.find((entry) => entry.text === '截断前文字')).toMatchObject({
+      sources: [reportedSource],
+      citationUrls: [reportedSource.url],
+      showSources: false,
+    })
+    expect(history.find((entry) => entry.text === '续写后文字')).toMatchObject({
+      sources: [reportedSource],
+      citationUrls: [],
+      showSources: true,
+    })
+  } finally {
+    store.close()
   }
 })

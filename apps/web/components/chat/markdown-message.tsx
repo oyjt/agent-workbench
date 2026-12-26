@@ -1,5 +1,8 @@
 import { memo, useEffect, useState } from 'react'
-import { Streamdown, type PluginConfig } from 'streamdown'
+import { Streamdown, defaultComponents, type PluginConfig } from 'streamdown'
+import type { WebSource } from '@agent-workbench/protocol/search'
+import { CitationMarker, SourcePanel } from './sources.tsx'
+import { citationIndex, numberedSources } from '../../lib/search-sources.ts'
 import { cjk } from '@streamdown/cjk'
 
 let mathStyles: Promise<void> | undefined
@@ -22,10 +25,23 @@ function loadMathStyles() {
 export const MarkdownMessage = memo(function MarkdownMessage({
   text,
   streaming = false,
+  sources = [],
+  citationUrls = [],
+  showSources = true,
 }: {
   text: string
   streaming?: boolean
+  sources?: WebSource[]
+  citationUrls?: string[]
+  showSources?: boolean
 }) {
+  const [selected, setSelected] = useState<number | undefined>(undefined)
+  const verified = numberedSources(sources)
+  const native = [
+    ...new Set(
+      citationUrls.map((url) => citationIndex(verified, url)).filter((index) => index >= 0)
+    ),
+  ]
   const [plugins, setPlugins] = useState<PluginConfig>({ cjk })
   const [failed, setFailed] = useState(false)
   const needsCode = /(?:^|\n)\s*[`~]{3,}/.test(text)
@@ -73,6 +89,21 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         skipHtml
         urlTransform={(url, key) => (key === 'src' || !/^https?:\/\//i.test(url) ? '' : url)}
         components={{
+          a: (props) => {
+            const index = citationIndex(verified, props.href)
+            return index < 0 ? (
+              <defaultComponents.a {...props} />
+            ) : (
+              <>
+                {props.children}
+                <CitationMarker
+                  index={index}
+                  title={verified[index].title}
+                  onSelect={setSelected}
+                />
+              </>
+            )
+          },
           img: ({ alt }) => (
             <span className="text-muted-foreground">[图片{alt ? ': ' + alt : ''}，未自动加载]</span>
           ),
@@ -90,6 +121,22 @@ export const MarkdownMessage = memo(function MarkdownMessage({
       >
         {text}
       </Streamdown>
+      {!!native.length && (
+        <div className="mt-2 text-xs text-muted-foreground">
+          供应商标注来源{' '}
+          {native.map((index) => (
+            <CitationMarker
+              key={index}
+              index={index}
+              title={verified[index].title}
+              onSelect={setSelected}
+            />
+          ))}
+        </div>
+      )}
+      {!!verified.length && (showSources || selected !== undefined) && (
+        <SourcePanel sources={verified} selected={selected} />
+      )}
       {failed && (
         <p className="mt-1 text-xs text-muted-foreground">部分增强渲染器加载失败，保留原始内容。</p>
       )}

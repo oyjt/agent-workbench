@@ -36,6 +36,7 @@ import { saveSearchSettings } from '@agent-workbench/core/config/search'
 import { searchWeb } from '@agent-workbench/core/tools/web-search'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
+import { associateSources } from './search-history.ts'
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const inputSchema = z.discriminatedUnion('action', [
@@ -273,8 +274,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             .decidedApprovals(String(row.id))
             .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
         : []
-    const sources = store.webSources(id)
-    const history = visibleHistory(messages, store.reasoningTimings(id))
+    const history = associateSources(
+      visibleHistory(messages, store.reasoningTimings(id)),
+      store.webSources(id)
+    )
     for (const entry of history) {
       if (entry.role !== 'tool' || entry.toolState !== 'input-available') continue
       const approval =
@@ -296,17 +299,6 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           ? '执行中'
           : '结果待核实'
       entry.text = '工具 ' + entry.text.slice(3) + ' · ' + label
-    }
-    // 来源仅来自真实工具/provider 事件，不把模型生成的 URL 当作已核验来源。
-    for (const group of sources.toReversed()) {
-      const position = history.findIndex(
-        (entry) => entry.messageIndex !== undefined && entry.messageIndex > group.afterMessage
-      )
-      history.splice(position < 0 ? history.length : position, 0, {
-        role: 'sources',
-        text: '来源',
-        sources: group.sources,
-      })
     }
     const runs = store.listRuns(id),
       entry = profileFor(id),

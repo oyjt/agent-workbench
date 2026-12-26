@@ -490,30 +490,71 @@ export class AppStore {
   }
   recordWebSource(run: string, value: WebSource) {
     const source = webSourceSchema.parse(value)
-    this.transaction(() => {
+    return this.transaction(() => {
       this.own(run)
-      const rows = this.db
-        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source'")
-        .all(run)
-      if (rows.length >= 60 || rows.some((row) => JSON.parse(String(row.data)).url === source.url))
-        return
+      const sources = this.webRunSources(run)
+      if (sources.length >= 60 || sources.some((item) => item.url === source.url)) return false
       this.event(run, 'web.source', source)
+      return true
     })
   }
-  /** 来源是实际 provider stream 事件，单独持久化，不伪造模型消息。 */
-  webSources(session: string): { afterMessage: number; sources: WebSource[] }[] {
+  webRunSources(run: string): WebSource[] {
+    return this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")
+      .all(run)
+      .map((event) => webSourceSchema.parse(JSON.parse(String(event.data))))
+  }
+  /** 只记录 SDK text-end 的关联；不复制原始文本与供应商 metadata。 */
+  recordWebCitation(run: string, text: string, urls: string[]) {
+    if (!text || !urls.length) return
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'web.citation', {
+        textHash: stableHash(text),
+        urls: [...new Set(urls)].slice(0, 60),
+      })
+    })
+  }
+  /** 来源与实际引用是响应事件，与模型上下文分别持久化。 */
+  webSources(session: string): {
+    /** 当前 Run 的最后一条输入消息索引，支持普通对话及内部续写。 */
+    afterUser: number
+    afterMessage: number
+    sources: WebSource[]
+    citations: { textHash: string; urls: string[] }[]
+  }[] {
     const rows = this.db
       .prepare(
         "SELECT r.id,r.messages FROM chat_runs r WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
       )
       .all(session)
     return rows.flatMap((row) => {
-      const sources = this.db
-        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")
+      const sources = this.webRunSources(String(row.id))
+      const citations = this.db
+        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.citation' ORDER BY id")
         .all(String(row.id))
-        .map((event) => webSourceSchema.parse(JSON.parse(String(event.data))))
+        .map((event) =>
+          z
+            .object({ textHash: z.string(), urls: z.array(z.string()) })
+            .parse(JSON.parse(String(event.data)))
+        )
+      const messages = decodeMessages(row.messages)
       return sources.length
-        ? [{ afterMessage: decodeMessages(row.messages).length - 1, sources }]
+        ? [
+            {
+              afterUser: messages.findLastIndex(
+                (message) =>
+                  message.role === 'user' &&
+                  !(
+                    typeof message.content === 'string' &&
+                    message.content.startsWith('[Workbench 续写]')
+                  )
+              ),
+              afterMessage: messages.length - 1,
+              sources,
+              citations,
+            },
+          ]
         : []
     })
   }

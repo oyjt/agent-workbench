@@ -18,6 +18,7 @@ export async function startWebModel() {
               title: 'E2E 来源',
               content: '真实本地搜索 fixture',
             },
+            { url: 'https://example.com/another', title: '第二来源', content: '另一个独立来源' },
           ],
         })
       )
@@ -137,9 +138,12 @@ export async function startWebModel() {
                 '![远程图片](https://evil.example/pixel.png)',
                 '<img src="https://evil.example/raw.png" onerror="alert(1)">',
               ].join('\n')
-            : last?.role === 'tool' && String(last.content).includes('方案 B')
-              ? '已选择：方案 B'
-              : '任务完成：已处理'
+            : last?.role === 'tool' &&
+                JSON.stringify(last.content).includes('https://example.com/source')
+              ? '第一项事实 [来源](https://example.com/source)。第二项事实 [来源](https://example.com/another)。[未知链接](https://example.com/not-a-source)'
+              : last?.role === 'tool' && String(last.content).includes('方案 B')
+                ? '已选择：方案 B'
+                : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =

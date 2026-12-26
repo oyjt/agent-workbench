@@ -26,7 +26,23 @@ test('联网模式、工具目录、搜索审批及来源刷新恢复', async ({
     'https://example.com/source'
   )
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  const first = page.getByRole('button', { name: '查看来源 1：E2E 来源' })
+  const second = page.getByRole('button', { name: '查看来源 2：第二来源' })
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
+  await expect(page.getByRole('button', { name: /查看来源 3/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '未知链接', exact: true })).toHaveAttribute(
+    'data-href',
+    'https://example.com/not-a-source'
+  )
+  await first.click()
+  await expect(page.getByRole('link', { name: /E2E 来源/ })).toBeFocused()
+  await expect(page.getByLabel('来源面板').getByText('真实本地搜索 fixture')).toBeVisible()
+  await second.click()
+  await expect(page.getByRole('link', { name: /第二来源/ })).toBeFocused()
   await page.reload()
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
   await expect(page.getByRole('link', { name: /E2E 来源/ })).toHaveAttribute(
     'href',
     'https://example.com/source'
