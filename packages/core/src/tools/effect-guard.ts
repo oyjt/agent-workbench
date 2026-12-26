@@ -1,6 +1,7 @@
 import type { ToolSet } from 'ai'
 import type { AppStore } from '../storage/index.ts'
 import { permission, type Policy } from '../policy/index.ts'
+import { isPublicWebRead } from './public-web-read.ts'
 
 export function guardedTools(
   tools: ToolSet,
@@ -30,14 +31,13 @@ export function guardedTools(
         'read_file',
         'search_files',
         'glob_files',
-        'web_search',
-        'web_fetch',
         'git_status',
         'git_diff',
         'read_project_rules',
         'job_status',
         'ask_user',
-      ].includes(name)
+      ].includes(name) ||
+      isPublicWebRead(name, definition)
     ) {
       guarded[name] = {
         ...definition,

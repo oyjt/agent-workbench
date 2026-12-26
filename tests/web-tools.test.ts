@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest'
+import { it, expect, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
@@ -6,7 +6,8 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MockLanguageModelV4 } from 'ai/test'
-import { simulateReadableStream, generateText } from 'ai'
+import { simulateReadableStream, generateText, tool } from 'ai'
+import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat } from '@agent-workbench/core/agent/chat'
@@ -189,6 +190,7 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
     AGENT_DATA_DIR: dir,
     AGENT_SEARCH_PROVIDER: 'searxng',
     AGENT_SEARXNG_URL: mock.settings.endpoint,
+    AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: 'ask' } }),
   })
   let store = new AppStore(path)
   const call = () =>
@@ -625,28 +627,18 @@ it('同一 Run 多轮独立搜索按实际到达顺序编号，持久化重开�
   }))
   try {
     store.ensureSession('s', 'scope')
-    let run = store.start('s', '多轮检索', undefined, 'on')
+    const run = store.start('s', '多轮检索', undefined, 'auto')
     const urls: string[] = []
     const model = new MockLanguageModelV4({ doStream: [...calls, reply()] })
-    const execute = () =>
-      streamChat(store, run, model, env, 64000, (part) => {
-        if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
-      })
-    expect((await execute()).status).toBe('awaiting')
-    expect(mock.calls()).toBe(0)
-    store.decide('s', store.pending(run.id)[0].id, true)
-    run = store.claim('s')
-    expect((await execute()).status).toBe('awaiting')
-    expect(mock.calls()).toBe(1)
-    expect(urls).toEqual([reportedSource.url])
-    urls.length = 0
-    store.decide('s', store.pending(run.id)[0].id, true)
-    store.close()
-    store = new AppStore(file)
-    run = store.claim('s')
-    expect((await execute()).status).toBe('completed')
+    expect(
+      (
+        await streamChat(store, run, model, env, 64000, (part) => {
+          if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
+        })
+      ).status
+    ).toBe('completed')
+    expect(store.pending(run.id)).toHaveLength(0)
     expect(mock.calls()).toBe(2)
-    // 恢复第一条已持久化来源时不再发送第一轮查询，并为第二来源追加编号。
     expect(urls).toEqual([reportedSource.url, 'https://example.com/another'])
     expect(model.doStreamCalls).toHaveLength(3)
     store.close()
@@ -748,5 +740,117 @@ it('同一 Run 内部续写标记不切断原回答与实际来源的历史关�
     })
   } finally {
     store.close()
+  }
+})
+
+it('内置公网读取按真实定义默认允许，显式 ask/deny 与路径限制仍优先；未注册及仿冒工具不获得默认权限', async () => {
+  const mock = await mockSearch()
+  const env = await openEnvironment({
+    AGENT_SEARCH_PROVIDER: 'searxng',
+    AGENT_SEARXNG_URL: mock.settings.endpoint,
+  })
+  try {
+    for (const name of ['web_fetch', 'web_search']) {
+      expect(permission(name, env.tools, {})).toBe('allow')
+      expect(permission(name, env.tools, { tools: { '*': 'ask' } })).toBe('ask')
+      expect(permission(name, env.tools, { tools: { [name]: 'deny' } })).toBe('deny')
+      expect(
+        permission(name, env.tools, { paths: [{ pattern: 'private/**', decision: 'deny' }] })
+      ).toBe('deny')
+      expect(permission(name, {}, {})).toBe('deny')
+      expect(permission(name, { [name]: tool({ inputSchema: z.object({}) }) }, {})).toBe('ask')
+    }
+    const deny = await openEnvironment({
+      AGENT_SEARCH_PROVIDER: 'searxng',
+      AGENT_SEARXNG_URL: mock.settings.endpoint,
+      AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: 'deny' } }),
+    })
+    const store = new AppStore()
+    try {
+      store.ensureSession('denied', 'scope')
+      const run = store.start('denied', '检查工具', undefined, 'on')
+      const model = new MockLanguageModelV4({ doStream: async () => reply() })
+      expect((await streamChat(store, run, model, deny, 64000, () => {})).status).toBe('completed')
+      expect(JSON.stringify(model.doStreamCalls[0].tools)).not.toContain('web_search')
+      expect(mock.calls()).toBe(0)
+    } finally {
+      store.close()
+      await deny.close()
+    }
+  } finally {
+    await env.close()
+    await mock.close()
+  }
+})
+it('Auto 精确 URL 失败不产生审批，不抓猜测的路径或重复 URL，SSRF 私网同样拒绝', async () => {
+  const env = await openEnvironment({})
+  const store = new AppStore()
+  const url = 'https://8.8.8.8/1/047/749.htm'
+  const attempted: string[] = []
+  const originalFetch = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const uri = String(input)
+    if (uri.startsWith('https://8.8.8.8/')) {
+      attempted.push(uri)
+      expect(init?.redirect).toBe('manual')
+      return new Response('untrusted server response', { status: 404 })
+    }
+    return originalFetch(input, init)
+  })
+  const calls = [url, 'https://8.8.8.8/0/749/749.htm', url, 'http://127.0.0.1/']
+  const model = new MockLanguageModelV4({
+    doStream: [
+      ...calls.map((value, index) => ({
+        stream: simulateReadableStream({
+          chunks: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: 'fetch-' + index,
+              toolName: 'web_fetch',
+              input: JSON.stringify({ url: value }),
+            },
+            {
+              type: 'finish' as const,
+              finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' },
+              usage,
+            },
+          ],
+        }),
+      })),
+      reply(),
+    ],
+  })
+  try {
+    store.ensureSession('s', 'scope')
+    const run = store.start(
+      's',
+      [
+        { type: 'text', text: '请阅读 [' + '文章](' + url + ')，' },
+        { type: 'text', text: url + '. 并总结' },
+      ],
+      undefined,
+      'auto',
+      {
+        chatMode: 'chat',
+      }
+    )
+    expect((await streamChat(store, run, model, env, 64000, () => {})).status).toBe('completed')
+    expect(store.pending(run.id)).toHaveLength(0)
+    expect(attempted).toEqual([url])
+    const history = JSON.stringify(store.history('s'))
+    expect(history).toContain('HTTP 404')
+    expect(history).toContain('不读取猜测的网址')
+    expect(history).toContain('本轮已尝试读取该网址')
+    expect(history).toContain('拒绝非公网地址')
+    expect(history).not.toContain('untrusted server response')
+    expect(store.webRunSources(run.id)).toHaveLength(0)
+    const events = store.events('s', run.id).filter((event) => event.type === 'web.fetch.attempt')
+    expect(events).toHaveLength(1)
+    expect(JSON.stringify(events)).not.toContain(url)
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('失败明确说明真实状态')
+  } finally {
+    vi.unstubAllGlobals()
+    store.close()
+    await env.close()
   }
 })

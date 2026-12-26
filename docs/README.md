@@ -25,6 +25,7 @@
 - [确定性缓存实验](performance/cache-benchmark.md)
 - [参考项目与设计选择](research/reference-designs.md)
 - [Web Agent 产品对标与界面收敛](research/web-product-comparison.md)
+- [对话 UI 与联网权限对齐审计](research/ui-refinement-audit.md)
 - [内置工具与联网能力审计](research/builtin-capability-audit.md)
 - [v0.8.0 联网搜索与 DeepSeek 原生协议核查](research/v08-web-search-review.md)
 - [早期 SDK 审计证据（历史调研，非当前架构规范）](research/sdk-capability-audit.md)

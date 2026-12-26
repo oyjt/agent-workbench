@@ -59,6 +59,7 @@ export type Entry = {
   durationMs?: number
   reasoningState?: 'streaming' | 'done'
   toolState?: string
+  toolName?: string
   /** 官方 SDK 为当前文字实际标注的来源 URL，不由模型自由输出生成。 */
   citationUrls?: string[]
   showSources?: boolean

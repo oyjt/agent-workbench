@@ -8,7 +8,8 @@ import {
   Activity,
   ListChecks,
   Square,
-  ShieldAlert,
+  Play,
+  X,
   FolderOpen,
   Globe,
   MessageSquarePlus,
@@ -17,6 +18,7 @@ import {
 import { useStickToBottom } from 'use-stick-to-bottom'
 import { Welcome, WelcomeSuggestions } from './components/chat/welcome.tsx'
 import { QuestionCard } from './components/chat/question-card.tsx'
+import { ApprovalCard } from './components/chat/approval-card.tsx'
 import {
   AttachmentPicker,
   prepareAttachments,
@@ -36,7 +38,6 @@ import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { UsagePanel } from './components/usage-panel.tsx'
 import { Task, TaskTrigger, TaskContent, TaskItem } from './components/ai-elements/task.tsx'
-import { CodeOutput } from './components/code-output.tsx'
 import type { RunSummary, JobSummary } from '@agent-workbench/protocol/run'
 import { api, path, statusName, type Session, type Listing, type Usage } from './lib/api.ts'
 
@@ -76,6 +77,7 @@ function App() {
     [runPanel, setRunPanel] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
+    [controlBusy, setControlBusy] = useState(false),
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
     [query, setQuery] = useState(''),
@@ -87,6 +89,7 @@ function App() {
     [historyWindow, setHistoryWindow] = useState({ id: '', start: 0, expanded: false })
   const searchRef = useRef<HTMLInputElement>(null)
   const attachmentLock = useRef(false)
+  const controlLock = useRef(false)
   useEffect(() => {
     localStorage.setItem('aw-sidebar-collapsed', desktopCollapsed ? '1' : '0')
   }, [desktopCollapsed])
@@ -421,14 +424,23 @@ function App() {
   }
   async function control(action: 'stop' | 'abandon') {
     const s = currentRef.current
-    if (!s) return
+    if (!s || controlLock.current) return
+    controlLock.current = true
+    setControlBusy(true)
     try {
       if (action === 'abandon' && !confirm('放弃未完成请求？已完成的外部工具操作不会撤销。')) return
       const next = await api<Session>(path(s.id) + '/' + action, {})
       if (!busyRef.current) update(next)
       if (action === 'stop') setNotice('已请求停止，正在同步运行状态')
+      else {
+        setNotice('已放弃本次运行；已发生的操作不会撤销')
+        await list()
+      }
     } catch (error) {
       fail(error)
+    } finally {
+      controlLock.current = false
+      setControlBusy(false)
     }
   }
   async function cancelJob(id: string) {
@@ -474,20 +486,21 @@ function App() {
     }
   }
   async function importSession(file: File) {
+    if (file.size > 110 * 1024) throw Error('导入文件超过 110 KiB')
+    let transcript: unknown
     try {
-      if (file.size > 110 * 1024) throw Error('导入文件超过 110 KiB')
-      const transcript: unknown = JSON.parse(await file.text())
-      const imported = await api<Session>('/api/sessions/import', {
-        profile: profileChoice.current || undefined,
-        workspace: workspaceChoice.current || undefined,
-        transcript,
-      })
-      resetFilter()
-      await select(imported.id)
-      setNotice('已导入纯文本会话，不恢复历史工具或审批')
-    } catch (error) {
-      fail(error)
+      transcript = JSON.parse(await file.text())
+    } catch {
+      throw Error('请选择有效的会话 JSON 备份')
     }
+    const imported = await api<Session>('/api/sessions/import', {
+      profile: profileChoice.current || undefined,
+      workspace: workspaceChoice.current || undefined,
+      transcript,
+    })
+    resetFilter()
+    await select(imported.id)
+    setNotice('已导入纯文本会话，不恢复历史工具或审批')
   }
   async function sessionAction(
     session: Listing['sessions'][number],
@@ -577,6 +590,58 @@ function App() {
   )
   const versions = current?.responseVersions
   const versionIndex = versions && current ? versions.sessions.indexOf(current.id) : -1
+  const actionable = !!current && !current.archived && !current.readOnly
+  const displayedApprovals =
+    !busy && actionable && current?.state.status === 'awaiting'
+      ? (current.state.approvals ?? [])
+      : []
+  const pendingApprovals = displayedApprovals.some((approval) => approval.decision === undefined)
+  const primaryAction =
+    busy || (actionable && current?.state.status === 'running')
+      ? 'stop'
+      : actionable &&
+          (current?.state.status === 'paused' ||
+            (current?.state.status === 'awaiting' && !pendingApprovals))
+        ? 'resume'
+        : actionable &&
+            (current?.state.status === 'awaiting' || current?.state.status === 'reconcile')
+          ? 'abandon'
+          : 'send'
+  const primaryLabel =
+    primaryAction === 'stop'
+      ? '停止'
+      : primaryAction === 'resume'
+        ? current?.state.truncated
+          ? '继续生成'
+          : '恢复'
+        : primaryAction === 'abandon'
+          ? '放弃'
+          : '发送消息'
+  const composerHint =
+    primaryAction === 'stop'
+      ? '正在生成，可点击停止'
+      : primaryAction === 'abandon'
+        ? current?.state.status === 'reconcile'
+          ? '结果待核实，请确认后放弃'
+          : '请先处理工具审批'
+        : primaryAction === 'resume'
+          ? '运行已暂停，可恢复或放弃'
+          : current?.archived
+            ? '会话已归档，请取消归档'
+            : current?.readOnly
+              ? '历史会话仅查看'
+              : !current
+                ? '请先配置可用模型'
+                : chatMode === 'agent'
+                  ? '给 Agent Workbench 发送任务'
+                  : '给 Agent Workbench 发送消息'
+  const streamingEntries = live ? liveEntries(live) : []
+  const currentTurnStart = current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1
+  const hiddenCalls = new Set([
+    ...displayedApprovals.map((approval) => approval.toolCallId),
+    ...(!userText ? streamingEntries.flatMap((entry) => (entry.callId ? [entry.callId] : [])) : []),
+  ])
+
   const submit = () => {
     const text = prompt.trim()
     if ((!text && !attachments.length) || disabled || attachmentBusy) return
@@ -615,7 +680,6 @@ function App() {
         onArchived={setArchived}
         onCreate={() => void newChat().catch(fail)}
         onSelect={(id) => void select(id).catch(fail)}
-        onImport={importSession}
         onAction={sessionAction}
       />
       <main className="flex min-w-0 flex-1 flex-col">
@@ -662,7 +726,12 @@ function App() {
                     ? listing.model.provider + ' / ' + listing.model.id
                     : '连接本地模型…'}
                 {current?.workspaceInfo
-                  ? ' · ' + current.workspaceInfo.label + ' / ' + current.workspaceInfo.mode
+                  ? ' · ' +
+                    current.workspaceInfo.label +
+                    ' · ' +
+                    { off: '不访问文件', 'read-only': '只读', edit: '可编辑' }[
+                      current.workspaceInfo.mode
+                    ]
                   : ''}
                 {current?.readOnly ? ' · 只读' : ''}
               </p>
@@ -705,7 +774,8 @@ function App() {
             <ThemeManager extensionThemes={listing?.harness?.themes} />
             <ToolManager session={current?.id} />
             <SettingsDialog
-              disabled={busy}
+              disabled={busy || approvalBusy}
+              onImport={importSession}
               onSaved={async () => {
                 const updated = await list()
                 if (currentRef.current) await reload(currentRef.current.id)
@@ -812,7 +882,7 @@ function App() {
                     </Task>
                   </div>
                 ) : null}
-                <div id="messages" className="aw-content space-y-5">
+                <div id="messages" className="aw-content aw-message-list">
                   {historyStart > 0 && (
                     <Button
                       variant="ghost"
@@ -830,67 +900,96 @@ function App() {
                       加载更早消息
                     </Button>
                   )}
-                  {current?.history.slice(historyStart).map((e, index) => (
-                    <Message
-                      entry={e}
-                      key={historyStart + index}
-                      onBranch={
-                        !busy &&
-                        !current.readOnly &&
-                        current.state.status === 'idle' &&
-                        e.role === 'user' &&
-                        e.messageIndex !== undefined
-                          ? () => void forkSession(current.id, e.messageIndex)
-                          : undefined
-                      }
-                      versions={
-                        !busy &&
-                        versionIndex >= 0 &&
-                        versions &&
-                        e.role === 'assistant' &&
-                        lastAnswerIndex === historyStart + index
-                          ? {
-                              index: versionIndex,
-                              count: versions.sessions.length,
-                              onSelect: (next) => void select(versions.sessions[next]).catch(fail),
-                            }
-                          : undefined
-                      }
-                      onRetry={
-                        !busy &&
-                        !current.readOnly &&
-                        current.state.status === 'idle' &&
-                        e.role === 'assistant' &&
-                        !current.history
-                          .slice(historyStart + index + 1)
-                          .some((x) => x.role === 'assistant' || x.role === 'user')
-                          ? () => {
-                              const previous = current.history
-                                .slice(0, historyStart + index)
-                                .findLast((x) => x.role === 'user')
-                              if (versions && versionIndex >= 0)
-                                void forkSession(
-                                  versions.origin.session,
-                                  versions.origin.messageIndex,
-                                  true
-                                )
-                              else if (previous?.messageIndex !== undefined)
-                                void forkSession(current.id, previous.messageIndex, true)
-                            }
-                          : undefined
-                      }
-                    />
-                  ))}
+                  {current?.history.slice(historyStart).map((e, index) =>
+                    e.callId &&
+                    hiddenCalls.has(e.callId) &&
+                    historyStart + index >= currentTurnStart ? null : (
+                      <Message
+                        entry={e}
+                        key={historyStart + index}
+                        onBranch={
+                          !busy &&
+                          !current.readOnly &&
+                          current.state.status === 'idle' &&
+                          e.role === 'user' &&
+                          e.messageIndex !== undefined
+                            ? () => void forkSession(current.id, e.messageIndex)
+                            : undefined
+                        }
+                        versions={
+                          !busy &&
+                          versionIndex >= 0 &&
+                          versions &&
+                          e.role === 'assistant' &&
+                          lastAnswerIndex === historyStart + index
+                            ? {
+                                index: versionIndex,
+                                count: versions.sessions.length,
+                                onSelect: (next) =>
+                                  void select(versions.sessions[next]).catch(fail),
+                              }
+                            : undefined
+                        }
+                        onRetry={
+                          !busy &&
+                          !current.readOnly &&
+                          current.state.status === 'idle' &&
+                          e.role === 'assistant' &&
+                          !current.history
+                            .slice(historyStart + index + 1)
+                            .some((x) => x.role === 'assistant' || x.role === 'user')
+                            ? () => {
+                                const previous = current.history
+                                  .slice(0, historyStart + index)
+                                  .findLast((x) => x.role === 'user')
+                                if (versions && versionIndex >= 0)
+                                  void forkSession(
+                                    versions.origin.session,
+                                    versions.origin.messageIndex,
+                                    true
+                                  )
+                                else if (previous?.messageIndex !== undefined)
+                                  void forkSession(current.id, previous.messageIndex, true)
+                              }
+                            : undefined
+                        }
+                      />
+                    )
+                  )}
                   {userText && (
                     <Message
                       entry={{ role: 'user', text: userText, attachments: sentAttachments }}
                       streaming
                     />
                   )}
-                  {live &&
-                    liveEntries(live).map((e, i) => (
-                      <Message entry={e} key={'live-' + i} streaming />
-                    ))}
+                  {streamingEntries.map((e, i) => (
+                    <Message entry={e} key={'live-' + i} streaming />
+                  ))}
+                  {displayedApprovals.length > 0 && (
+                    <div
+                      id="approval"
+                      aria-label="待处理的工具审批"
+                      className="aw-trace space-y-1.5"
+                    >
+                      {displayedApprovals.map((approval) =>
+                        approval.tool === 'ask_user' ? (
+                          <QuestionCard
+                            key={approval.id}
+                            approval={approval}
+                            busy={approvalBusy || controlBusy}
+                            onReply={(allow, answer) => void approve(approval.id, allow, answer)}
+                          />
+                        ) : (
+                          <ApprovalCard
+                            key={approval.id}
+                            approval={approval}
+                            busy={approvalBusy || controlBusy}
+                            onReply={(allow) => void approve(approval.id, allow)}
+                          />
+                        )
+                      )}
+                    </div>
+                  )}
                   {busy && !live && (
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="size-2 animate-pulse rounded-full bg-primary" />
@@ -914,84 +1013,6 @@ function App() {
               </div>
             )}
             <div className="shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              <div id="approval" className="aw-content mb-2 space-y-2">
-                {!busy &&
-                  current?.state.approvals?.map((a) =>
-                    a.tool === 'ask_user' ? (
-                      <QuestionCard
-                        key={a.id}
-                        approval={a}
-                        busy={approvalBusy}
-                        onReply={(allow, answer) => void approve(a.id, allow, answer)}
-                      />
-                    ) : (
-                      <div className="rounded-xl border border-warning/60 bg-card p-3" key={a.id}>
-                        <p className="mb-2 flex items-center gap-2 text-sm font-medium text-warning">
-                          <ShieldAlert size={16} />
-                          工具审批：{a.tool}
-                        </p>
-                        <CodeOutput value={a.input} />
-                        {a.decision === undefined ? (
-                          <div className="mt-2 flex gap-2">
-                            <Button
-                              size="sm"
-                              disabled={approvalBusy}
-                              onClick={() => void approve(a.id, true)}
-                            >
-                              批准
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={approvalBusy}
-                              onClick={() => void approve(a.id, false)}
-                            >
-                              拒绝
-                            </Button>
-                          </div>
-                        ) : (
-                          <p className="mt-2 text-xs">决定已记录，等待继续</p>
-                        )}
-                      </div>
-                    )
-                  )}
-                {current?.archived && (
-                  <div className="rounded-xl border bg-card p-2 text-xs text-muted-foreground">
-                    会话已归档，请在历史会话中取消归档后继续。
-                  </div>
-                )}
-                {current?.readOnly && (
-                  <div className="rounded-xl border bg-card p-2 text-xs text-muted-foreground">
-                    历史会话的运行配置已变化，仅查看；请新建会话继续。
-                  </div>
-                )}
-                {(busy || (current && !current.readOnly && current.state.status !== 'idle')) && (
-                  <div className="flex items-center gap-2 rounded-xl border bg-card p-2 text-xs">
-                    <span className="mr-auto text-muted-foreground">
-                      {busy ? '执行中' : statusName(current!.state.status)}
-                    </span>
-                    {busy || current?.state.status === 'running' ? (
-                      <Button size="sm" variant="outline" onClick={() => void control('stop')}>
-                        <Square size={13} />
-                        停止
-                      </Button>
-                    ) : (
-                      <>
-                        {(current?.state.status === 'paused' ||
-                          (current?.state.status === 'awaiting' &&
-                            !current.state.approvals?.some((a) => a.decision === undefined))) && (
-                          <Button size="sm" onClick={() => void drive('resume')}>
-                            {current?.state.truncated ? '继续生成' : '恢复'}
-                          </Button>
-                        )}
-                        <Button size="sm" variant="outline" onClick={() => void control('abandon')}>
-                          放弃
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
               <form
                 id="composer"
                 className={
@@ -1048,11 +1069,7 @@ function App() {
                   rows={1}
                   maxLength={32000}
                   disabled={disabled}
-                  placeholder={
-                    chatMode === 'agent'
-                      ? '给 Agent Workbench 发送任务'
-                      : '给 Agent Workbench 发送消息'
-                  }
+                  placeholder={composerHint}
                   className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
@@ -1081,7 +1098,7 @@ function App() {
                     )}
                     <label
                       className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted"
-                      title="联网搜索模式"
+                      title="自动/开启：允许安全的公开网页读取与配置的检索；显式权限审批仍有效"
                     >
                       <Globe className="size-4 shrink-0" />
                       <select
@@ -1125,7 +1142,17 @@ function App() {
                           <option value="">默认</option>
                           {current.model.reasoning.levels.map((level) => (
                             <option key={level} value={level}>
-                              {level === 'none' ? '关闭' : level}
+                              {(
+                                {
+                                  none: '关闭',
+                                  minimal: '最低',
+                                  low: '低',
+                                  medium: '中',
+                                  high: '高',
+                                  xhigh: '极高',
+                                  max: '最大',
+                                } as Record<string, string>
+                              )[level] ?? level}
                             </option>
                           ))}
                         </select>
@@ -1142,20 +1169,55 @@ function App() {
                       </span>
                     </span>
                   </div>
-                  <Button
-                    id="send"
-                    size="icon"
-                    type="submit"
-                    className="rounded-lg"
-                    aria-label="发送消息"
-                    disabled={disabled || attachmentBusy || (!prompt.trim() && !attachments.length)}
-                  >
-                    {busy ? (
-                      <LoaderCircle className="animate-spin" size={18} />
-                    ) : (
-                      <ArrowUp size={18} />
+                  <div className="flex shrink-0 items-center gap-1">
+                    {primaryAction === 'resume' && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="aw-action"
+                        aria-label="放弃"
+                        title="放弃本次运行"
+                        disabled={controlBusy || approvalBusy}
+                        onClick={() => void control('abandon')}
+                      >
+                        <X size={16} />
+                      </Button>
                     )}
-                  </Button>
+                    <Button
+                      id="send"
+                      size="icon"
+                      type={primaryAction === 'send' ? 'submit' : 'button'}
+                      className="rounded-full"
+                      variant={primaryAction === 'abandon' ? 'outline' : 'default'}
+                      aria-label={primaryLabel}
+                      title={primaryLabel}
+                      disabled={
+                        primaryAction === 'send'
+                          ? disabled || attachmentBusy || (!prompt.trim() && !attachments.length)
+                          : controlBusy || (primaryAction !== 'stop' && approvalBusy)
+                      }
+                      onClick={
+                        primaryAction === 'stop'
+                          ? () => void control('stop')
+                          : primaryAction === 'abandon'
+                            ? () => void control('abandon')
+                            : primaryAction === 'resume'
+                              ? () => void drive('resume')
+                              : undefined
+                      }
+                    >
+                      {primaryAction === 'stop' ? (
+                        <Square size={16} fill="currentColor" />
+                      ) : primaryAction === 'abandon' ? (
+                        <X size={18} />
+                      ) : primaryAction === 'resume' ? (
+                        <Play size={16} />
+                      ) : (
+                        <ArrowUp size={18} />
+                      )}
+                    </Button>
+                  </div>
                 </div>
               </form>
               {empty && current && (
@@ -1170,7 +1232,11 @@ function App() {
                 <p id="notice" role="status">
                   {notice}
                 </p>
-                <span className="hidden sm:inline">Enter 发送 · Shift+Enter 换行</span>
+                <span className="hidden sm:inline">
+                  {primaryAction === 'send'
+                    ? 'Enter 发送 · Shift+Enter 换行'
+                    : statusName(current?.state.status ?? 'running')}
+                </span>
               </div>
             </div>
           </section>

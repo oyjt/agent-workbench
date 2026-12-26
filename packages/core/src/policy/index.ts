@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { minimatch } from 'minimatch'
 import type { ToolSet } from 'ai'
+import { isPublicWebRead } from '../tools/public-web-read.ts'
 
 const decisionSchema = z.enum(['allow', 'ask', 'deny'])
 const toolNames = z.string().regex(/^(?:\*|[A-Za-z0-9_-]{1,64})$/)
@@ -105,7 +106,8 @@ export function permission(
     name,
     policy,
     input,
-    definition.type === 'provider' && definition.isProviderExecuted === true
+    definition.type === 'provider' && definition.isProviderExecuted === true,
+    isPublicWebRead(name, definition)
   )
 }
 /** 注册目录中的工具策略说明；执行入口仍须先检查工具实际存在。 */
@@ -113,10 +115,15 @@ export function registeredPermission(
   name: string,
   policy: Policy,
   input?: unknown,
-  providerExecuted = false
+  providerExecuted = false,
+  trustedWebRead = false
 ): Permission {
   const values = [
-    safeTools.has(name) || (name === 'web_search' && providerExecuted) ? 'allow' : 'ask',
+    safeTools.has(name) ||
+    (name === 'web_search' && providerExecuted) ||
+    (['web_fetch', 'web_search'].includes(name) && trustedWebRead)
+      ? 'allow'
+      : 'ask',
     policy.tools?.['*'],
     policy.tools?.[name],
   ] as (Permission | undefined)[]

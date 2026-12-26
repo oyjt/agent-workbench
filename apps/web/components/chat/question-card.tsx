@@ -20,7 +20,13 @@ export function QuestionCard({
     return (
       <div role="alert" className="rounded-xl border border-error p-3 text-sm">
         提问数据无效{' '}
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => onReply(false)}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => onReply(false)}
+        >
           拒绝
         </Button>
       </div>
@@ -78,13 +84,20 @@ export function QuestionCard({
           </div>
           <div className="mt-3 flex gap-2">
             <Button
+              type="button"
               size="sm"
               disabled={busy || !answer.trim()}
               onClick={() => onReply(true, answer)}
             >
               提交回答
             </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => onReply(false)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => onReply(false)}
+            >
               拒绝回答
             </Button>
           </div>

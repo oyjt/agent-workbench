@@ -23,22 +23,15 @@ import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { CodeOutput } from '../code-output.tsx'
 import { withLiveSources } from '../../lib/search-sources.ts'
+import { toolInput, toolLabel, toolOutput, toolStatus } from '../../lib/tool-presentation.ts'
 const MarkdownMessage = lazy(() =>
   import('./markdown-message.tsx').then((module) => ({ default: module.MarkdownMessage }))
 )
 
-const toolStatus: Record<string, string> = {
-  'input-streaming': '准备中',
-  'input-available': '执行中',
-  'approval-requested': '等待审批',
-  'approval-responded': '审批已记录',
-  'output-available': '已完成',
-  'output-error': '失败',
-  'output-denied': '已拒绝',
-}
 export function liveEntries(message: UIMessage): Entry[] {
   const entries = message.parts.flatMap((part): Entry[] => {
     if (part.type === 'text') {
+      if (!part.text.trim()) return []
       const citations = (part.citations ?? []).flatMap(({ source }) => {
         if (source.sourceType !== 'url') return []
         const parsed = webSourceSchema.safeParse({
@@ -70,7 +63,8 @@ export function liveEntries(message: UIMessage): Entry[] {
     if (!isToolUIPart(part)) return []
     const entry: Entry = {
       role: 'tool',
-      text: '工具 ' + getToolName(part) + ' · ' + (toolStatus[part.state] ?? part.state),
+      text: '工具 ' + getToolName(part) + ' · ' + toolStatus(part.state),
+      toolName: getToolName(part),
       input: part.input,
       toolState: part.state,
       callId: part.toolCallId,
@@ -125,7 +119,7 @@ function ReasoningCard({ entry }: { entry: Entry }) {
     <details
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground"
+      className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
       data-role="reasoning"
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
@@ -145,17 +139,6 @@ function ReasoningCard({ entry }: { entry: Entry }) {
       </p>
     </details>
   )
-}
-function toolOutput(value: unknown) {
-  if (
-    value &&
-    typeof value === 'object' &&
-    'type' in value &&
-    ['text', 'json', 'error-text', 'error-json'].includes(String(value.type)) &&
-    'value' in value
-  )
-    return value.value
-  return value
 }
 function ToolState({ state }: { state?: string }) {
   switch (state) {
@@ -211,30 +194,61 @@ export const Message = memo(function Message({
   if (entry.role === 'reasoning') return <ReasoningCard entry={entry} />
   if (entry.role === 'sources')
     return (
-      <div className="ml-10 my-1 text-xs text-muted-foreground">
+      <div className="aw-trace text-xs text-muted-foreground">
         <span>来源</span>
         {links}
       </div>
     )
-  if (entry.role === 'tool' || entry.role === 'context')
+  if (entry.role === 'tool' || entry.role === 'context') {
+    const name = entry.toolName
+    const target = name ? toolInput(name, entry.input) : undefined
+    const reason = entry.toolState === 'output-error' ? toolOutput(entry.output) : undefined
     return (
-      <details className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground">
-        <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
+      <details
+        className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
+        data-tool-call={entry.callId}
+        data-tool-state={entry.toolState}
+      >
+        <summary className="flex cursor-pointer list-none items-start gap-2 text-foreground">
           <ToolState state={entry.toolState} />
-          <ChevronRight className="ml-auto order-last size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
-          <span className="min-w-0 break-words">
-            {entry.role === 'context'
-              ? entry.text.startsWith('[Workbench 续写]')
-                ? '已请求继续生成'
-                : '运行上下文增量'
-              : entry.text}
-          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 leading-5">
+              <span className="font-medium">
+                {entry.role === 'context'
+                  ? entry.text.startsWith('[Workbench 续写]')
+                    ? '已请求继续生成'
+                    : '运行上下文增量'
+                  : name
+                    ? toolLabel(name)
+                    : entry.text}
+              </span>
+              {entry.toolState && (
+                <span
+                  className={
+                    entry.toolState === 'output-error' ? 'text-error' : 'text-muted-foreground'
+                  }
+                >
+                  {toolStatus(entry.toolState)}
+                </span>
+              )}
+            </div>
+            {target && (
+              <p className="truncate text-muted-foreground" title={target}>
+                {target}
+              </p>
+            )}
+            {typeof reason === 'string' && (
+              <p className="mt-0.5 line-clamp-2 break-words text-error">{reason}</p>
+            )}
+          </div>
+          <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
         </summary>
         <div className="mt-2 space-y-2">
           {entry.role === 'context' ? (
             <CodeOutput value={entry.text} />
           ) : (
             <>
+              {name && <p className="text-[11px] text-muted-foreground">{name}</p>}
               {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
               {entry.output !== undefined && (
                 <CodeOutput title="输出" value={toolOutput(entry.output)} />
@@ -245,17 +259,18 @@ export const Message = memo(function Message({
         </div>
       </details>
     )
+  }
   const user = entry.role === 'user'
   return (
     <article
-      className="group flex min-w-0 items-start gap-2.5 rounded-xl py-1"
+      className="aw-message group flex min-w-0 items-start gap-2.5 rounded-xl py-1"
       data-role={entry.role}
     >
       <span
         aria-hidden="true"
         className={
           'mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg ' +
-          (user ? 'bg-muted text-muted-foreground' : 'bg-primary text-primary-foreground')
+          (user ? 'bg-muted text-muted-foreground' : 'bg-accent text-foreground')
         }
       >
         {user ? <UserRound size={17} /> : <BrainCircuit size={17} />}

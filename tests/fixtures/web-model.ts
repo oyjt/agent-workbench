@@ -37,6 +37,12 @@ export async function startWebModel() {
     const last = body.messages.at(-1)
     if (last?.role === 'user' && String(last.content).includes('并发请求'))
       await new Promise((r) => setTimeout(r, 600))
+    if (last?.role === 'user' && String(last.content).includes('停止测试'))
+      await new Promise((r) => setTimeout(r, 6000))
+    const wantsFetch =
+      last?.role === 'user' &&
+      String(last.content).includes('网页读取失败测试') &&
+      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'web_fetch')
     const wantsSearch =
       last?.role === 'user' &&
       String(last.content).includes('联网检索') &&
@@ -54,43 +60,47 @@ export async function startWebModel() {
       id: 'tool_' + requests,
       type: 'function',
       function: {
-        name: wantsSearch
-          ? 'web_search'
-          : wantsQuestion
-            ? 'ask_user'
-            : wantsJob
-              ? 'start_job'
-              : wantsPlan
-                ? 'update_plan'
-                : wantsArtifact
-                  ? 'artifact_create'
-                  : 'replace_text',
-        arguments: JSON.stringify(
-          wantsSearch
-            ? { query: 'E2E 搜索' }
+        name: wantsFetch
+          ? 'web_fetch'
+          : wantsSearch
+            ? 'web_search'
             : wantsQuestion
-              ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+              ? 'ask_user'
               : wantsJob
-                ? { name: 'check' }
+                ? 'start_job'
                 : wantsPlan
-                  ? {
-                      items: [
-                        { id: 'read', title: '阅读需求', status: 'succeeded' },
-                        { id: 'verify', title: '检查结果', status: 'pending' },
-                      ],
-                    }
+                  ? 'update_plan'
                   : wantsArtifact
+                    ? 'artifact_create'
+                    : 'replace_text',
+        arguments: JSON.stringify(
+          wantsFetch
+            ? { url: 'http://127.0.0.1/fetch-test' }
+            : wantsSearch
+              ? { query: 'E2E 搜索' }
+              : wantsQuestion
+                ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+                : wantsJob
+                  ? { name: 'check' }
+                  : wantsPlan
                     ? {
-                        name: '交付.md',
-                        content:
-                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
+                        items: [
+                          { id: 'read', title: '阅读需求', status: 'succeeded' },
+                          { id: 'verify', title: '检查结果', status: 'pending' },
+                        ],
                       }
-                    : {
-                        path: 'sample.txt',
-                        expectedSha: fixtureHash,
-                        oldText: 'version=1',
-                        newText: 'version=2',
-                      }
+                    : wantsArtifact
+                      ? {
+                          name: '交付.md',
+                          content:
+                            '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
+                        }
+                      : {
+                          path: 'sample.txt',
+                          expectedSha: fixtureHash,
+                          oldText: 'version=1',
+                          newText: 'version=2',
+                        }
         ),
       },
     }
@@ -107,47 +117,61 @@ export async function startWebModel() {
       last?.role === 'user' && String(last.content).includes('[Workbench 续写]')
     const wantsVersion = last?.role === 'user' && String(last.content).includes('回答版本测试')
 
-    const text = wantsContinuation
-      ? '后半部分已继续'
-      : wantsTruncated
-        ? '前半部分'
-        : wantsVersion
-          ? '回答版本 ' + requests
-          : wantsMarkdown
-            ? [
-                '## Markdown 验证',
-                '**重点文字** 与中文。',
-                '',
-                '| 项目 | 状态 |',
-                '| --- | --- |',
-                '| 渲染 | 完成 |',
-                '',
-                '`inline`',
-                '',
-                '```typescript',
-                'const result = 42',
-                '```',
-                '',
-                '$x^2+y^2$',
-                '',
-                '```mermaid',
-                'graph TD',
-                'A[开始] --> B[完成]',
-                '```',
-                '',
-                '![远程图片](https://evil.example/pixel.png)',
-                '<img src="https://evil.example/raw.png" onerror="alert(1)">',
-              ].join('\n')
-            : last?.role === 'tool' &&
-                JSON.stringify(last.content).includes('https://example.com/source')
-              ? '第一项事实 [来源](https://example.com/source)。第二项事实 [来源](https://example.com/another)。[未知链接](https://example.com/not-a-source)'
-              : last?.role === 'tool' && String(last.content).includes('方案 B')
-                ? '已选择：方案 B'
-                : '任务完成：已处理'
+    const failedFetch =
+      last?.role === 'tool' &&
+      body.messages.some(
+        (m: { role: string; content: unknown }) =>
+          m.role === 'user' && String(m.content).includes('网页读取失败测试')
+      )
+    const text = failedFetch
+      ? '网页读取失败，未获得正文。'
+      : wantsContinuation
+        ? '后半部分已继续'
+        : wantsTruncated
+          ? '前半部分'
+          : wantsVersion
+            ? '回答版本 ' + requests
+            : wantsMarkdown
+              ? [
+                  '## Markdown 验证',
+                  '**重点文字** 与中文。',
+                  '',
+                  '| 项目 | 状态 |',
+                  '| --- | --- |',
+                  '| 渲染 | 完成 |',
+                  '',
+                  '`inline`',
+                  '',
+                  '```typescript',
+                  'const result = 42',
+                  '```',
+                  '',
+                  '$x^2+y^2$',
+                  '',
+                  '```mermaid',
+                  'graph TD',
+                  'A[开始] --> B[完成]',
+                  '```',
+                  '',
+                  '![远程图片](https://evil.example/pixel.png)',
+                  '<img src="https://evil.example/raw.png" onerror="alert(1)">',
+                ].join('\n')
+              : last?.role === 'tool' &&
+                  JSON.stringify(last.content).includes('https://example.com/source')
+                ? '第一项事实 [来源](https://example.com/source)。第二项事实 [来源](https://example.com/another)。[未知链接](https://example.com/not-a-source)'
+                : last?.role === 'tool' && String(last.content).includes('方案 B')
+                  ? '已选择：方案 B'
+                  : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsSearch || wantsArtifact
+        wantsFetch ||
+        wantsTool ||
+        wantsPlan ||
+        wantsJob ||
+        wantsQuestion ||
+        wantsSearch ||
+        wantsArtifact
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],

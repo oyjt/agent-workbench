@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { Plus, Settings2, Trash2 } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
+import { FileUp, Plus, Settings2, Trash2 } from 'lucide-react'
 import {
   type ModelSetting,
   reasoningEffortSchema,
@@ -28,16 +28,19 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 export function SettingsDialog({
   onSaved,
+  onImport,
   disabled,
 }: {
   onSaved: () => Promise<void>
+  onImport: (file: File) => Promise<void>
   disabled: boolean
 }) {
   const [open, setOpen] = useState(false),
     [settings, setSettings] = useState<Settings>()
-  const [tab, setTab] = useState<'models' | 'workspaces' | 'search'>('models'),
+  const [tab, setTab] = useState<'models' | 'workspaces' | 'search' | 'data'>('models'),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const upload = useRef<HTMLInputElement>(null)
   async function show() {
     setOpen(true)
     setError('')
@@ -91,8 +94,20 @@ export function SettingsDialog({
       setBusy(false)
     }
   }
+  async function restore(file: File) {
+    setBusy(true)
+    setError('')
+    try {
+      await onImport(file)
+      setOpen(false)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '导入会话失败')
+    } finally {
+      setBusy(false)
+    }
+  }
   async function save() {
-    if (!settings) return
+    if (!settings || tab === 'data') return
     setBusy(true)
     setError('')
     try {
@@ -124,7 +139,7 @@ export function SettingsDialog({
           <DialogDescription>
             模型与工作区仅保存在本地服务。修改配置不会让既有会话继承新权限，正在运行或等待审批的任务须先结束。
           </DialogDescription>
-          <div className="flex gap-1 rounded-xl bg-muted p-1">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1 sm:grid-cols-4">
             <Button
               className="flex-1"
               variant={tab === 'models' ? 'secondary' : 'ghost'}
@@ -148,6 +163,13 @@ export function SettingsDialog({
               }}
             >
               联网搜索
+            </Button>
+            <Button
+              className="flex-1"
+              variant={tab === 'data' ? 'secondary' : 'ghost'}
+              onClick={() => setTab('data')}
+            >
+              会话备份
             </Button>
           </div>
           {error && (
@@ -541,7 +563,9 @@ export function SettingsDialog({
           {settings && tab === 'search' && (
             <section className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                每轮只选择一个搜索服务。原生搜索在模型服务商执行，选择即授权允许在启用的消息中搜索；若策略要求单次审批则禁止原生工具。独立服务通过现有工具审批调用。密钥只在服务端环境变量中配置。
+                每轮只选择一个搜索服务。原生搜索在模型服务商执行，选择即授权允许在启用的消息中搜索；若策略要求单次审批则禁止原生工具。已启用的消息默认允许受保护的内置网页读取和已配置的独立搜索；明确
+                ask/deny
+                和受限路径策略仍优先。关闭联网时不注册内置联网工具。密钥只在服务端环境变量中配置。
               </p>
               <Field label="搜索服务">
                 <select
@@ -612,13 +636,44 @@ export function SettingsDialog({
               )}
             </section>
           )}
+          {tab === 'data' && (
+            <section className="aw-surface space-y-3 p-4">
+              <h3 className="text-sm font-medium">导入 JSON 会话备份</h3>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                历史会话菜单可以导出 JSON 或 Markdown。这里只恢复本应用导出的纯文本 JSON
+                到独立的新会话，不恢复审批、附件、工具账本或外部副作用。
+              </p>
+              <input
+                ref={upload}
+                type="file"
+                accept=".json,application/json"
+                aria-label="导入会话文件"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) void restore(file)
+                }}
+              />
+              <Button
+                variant="outline"
+                disabled={busy || disabled}
+                onClick={() => upload.current?.click()}
+              >
+                <FileUp size={16} />
+                导入会话备份
+              </Button>
+            </section>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>
-              取消
+              {tab === 'data' ? '关闭' : '取消'}
             </Button>
-            <Button disabled={!settings || busy} onClick={() => void save()}>
-              {busy ? '处理中…' : '保存设置'}
-            </Button>
+            {tab !== 'data' && (
+              <Button disabled={!settings || busy} onClick={() => void save()}>
+                {busy ? '处理中…' : '保存设置'}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,11 +1,10 @@
-import { useRef, useState, type RefObject } from 'react'
+import { useState, type RefObject } from 'react'
 import { ModelPicker } from './model-picker.tsx'
 import {
   Archive,
   BrainCircuit,
   Download,
   Ellipsis,
-  FileUp,
   GitBranch,
   MessageSquarePlus,
   PanelLeftClose,
@@ -47,7 +46,6 @@ interface Props {
   onArchived: (archived: boolean) => void
   onCreate: () => void
   onSelect: (id: string) => void
-  onImport: (file: File) => Promise<void>
   onAction: (session: SessionRow, action: Action, title?: string) => Promise<void>
 }
 const itemClass =
@@ -55,7 +53,6 @@ const itemClass =
 
 export function SessionSidebar(props: Props) {
   const { listing, current, busy, open, collapsed, profile, workspace, query, archived } = props
-  const upload = useRef<HTMLInputElement>(null)
   const [dialog, setDialog] = useState<{ session: SessionRow; action: 'rename' | 'delete' } | null>(
     null
   )
@@ -98,7 +95,7 @@ export function SessionSidebar(props: Props) {
       >
         <div className="mb-4 flex h-10 items-center justify-between px-1.5">
           <div className="flex items-center gap-2.5 font-semibold">
-            <span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground">
+            <span className="grid size-8 place-items-center rounded-lg bg-muted text-foreground">
               <BrainCircuit size={19} />
             </span>
             Workbench
@@ -142,35 +139,14 @@ export function SessionSidebar(props: Props) {
         <div className="mb-3 flex gap-2">
           <Button
             id="new-chat"
-            className="h-9 flex-1 justify-start"
+            variant="secondary"
+            className="h-9 flex-1 justify-start border bg-muted text-foreground hover:bg-accent"
             disabled={busy}
             onClick={props.onCreate}
           >
             <MessageSquarePlus size={17} />
             新对话
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="导入会话"
-            title="导入会话"
-            disabled={busy}
-            onClick={() => upload.current?.click()}
-          >
-            <FileUp size={18} />
-          </Button>
-          <input
-            type="file"
-            accept=".json,application/json"
-            aria-label="导入会话文件"
-            ref={upload}
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) void props.onImport(file)
-              e.target.value = ''
-            }}
-          />
         </div>
         <WorkbenchCenter current={current} busy={busy} onSelect={props.onSelect} />
         <label className="relative mb-3 block">

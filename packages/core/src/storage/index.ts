@@ -498,6 +498,22 @@ export class AppStore {
       return true
     })
   }
+  /** 同一 Run 单个规范化 URL 只允许实际尝试一次；事件不保存 URL 参数或密钥。 */
+  claimWebFetch(run: string, url: string) {
+    this.transaction(() => {
+      this.own(run)
+      const hash = stableHash(url)
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM run_events WHERE run=? AND type='web.fetch.attempt' AND json_extract(data,'$.hash')=? LIMIT 1"
+          )
+          .get(run, hash)
+      )
+        throw Error('本轮已尝试读取该网址；请根据实际结果答复，不要重复请求')
+      this.event(run, 'web.fetch.attempt', { hash })
+    })
+  }
   webRunSources(run: string): WebSource[] {
     return this.db
       .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")

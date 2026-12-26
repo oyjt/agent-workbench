@@ -22,6 +22,7 @@ import { source } from '../tools/web-search.ts'
 import { artifactTools } from '../tools/artifacts.ts'
 import { memorySearchTool } from '../storage/memory.ts'
 import { timedTools } from './tool-timing.ts'
+import { protectWebTurn } from '../tools/web-turn.ts'
 
 type Opened = Awaited<ReturnType<typeof openEnvironment>>
 export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
@@ -160,7 +161,7 @@ export async function streamChat(
     const guarded = guardedTools(
       timedTools(
         {
-          ...selectedTools,
+          ...protectWebTurn(selectedTools, store, run),
           ...extra,
           ...(!plain && !continuing
             ? {
