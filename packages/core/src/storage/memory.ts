@@ -125,6 +125,41 @@ const durableIntent =
   /^(?:以后请记住|今后请记住|请记住|以后请|今后请|以后都|今后都|请始终|我偏好|我的长期偏好(?:是)?|remember(?: that)?\b|in future\b|i prefer\b)\s*[:：,，]?\s*(.+)$/iu
 const sensitiveSuggestion =
   /(?:\b(?:bearer|credential|password|secret|api[ _-]?key|access[ _-]?token|private[ _-]?key)\b|密钥|密码|令牌|凭证|身份证|银行卡)/i
+// 来源只能是本会话实际发送并已完成的 Run；旧事件无标记时保守拒绝，不推断导入/复制历史。
+function localSources(store: AppStore, session: string, history: ModelMessage[]) {
+  const verified = new Set<number>()
+  const rows = store.db
+    .prepare(
+      `SELECT r.id,e.data FROM
+        (SELECT id FROM chat_runs WHERE session=? AND status='completed' ORDER BY rowid DESC LIMIT 80) r
+        JOIN run_events e ON e.run=r.id AND e.type='run.started'`
+    )
+    .all(session)
+  for (const row of rows) {
+    const data = JSON.parse(String(row.data)) as {
+      userMessageIndex?: number
+      userMessageHash?: string
+    }
+    const index = data.userMessageIndex
+    if (
+      typeof index !== 'number' ||
+      !Number.isSafeInteger(index) ||
+      index < Math.max(0, history.length - 80)
+    )
+      continue
+    const message = history[index]
+    if (message?.role !== 'user') continue
+    const raw =
+      typeof message.content === 'string'
+        ? message.content
+        : message.content[0]?.type === 'text'
+          ? message.content[0].text
+          : ''
+    if (data.userMessageHash === stableHash([session, String(row.id), index, raw]))
+      verified.add(index)
+  }
+  return verified
+}
 function candidate(
   message: ModelMessage,
   session: string,
@@ -167,7 +202,7 @@ function eligibleSource(store: AppStore, session: string, index: number) {
   const row = store.session(session)
   if (row.archived) throw Error('归档会话不可生成记忆建议')
   const history = store.history(session)
-  if (index < Math.max(0, history.length - 80) || !history[index]) throw Error('建议来源已失效')
+  if (!localSources(store, session, history).has(index)) throw Error('建议来源已失效')
   const item = candidate(history[index], session, row.scope, index)
   if (!item) throw Error('建议来源已失效')
   return { scope: row.scope, item }
@@ -179,12 +214,14 @@ export function suggestMemory(store: AppStore, session: string): MemorySuggestio
   if (row.archived) throw Error('归档会话不可生成记忆建议')
   const history = store.history(session),
     result: MemorySuggestion[] = [],
-    seen = new Set<string>()
+    seen = new Set<string>(),
+    verified = localSources(store, session, history)
   for (
     let index = history.length - 1;
     index >= Math.max(0, history.length - 80) && result.length < 5;
     index--
   ) {
+    if (!verified.has(index)) continue
     const item = candidate(history[index], session, row.scope, index)
     if (!item || seen.has(item.text)) continue
     seen.add(item.text)

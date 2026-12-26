@@ -560,7 +560,16 @@ export class AppStore {
           "INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)"
         )
         .run(id, session, JSON.stringify(messages), this.owner, process.pid, Date.now(), Date.now())
-      this.event(id, 'run.started', { searchMode, ...turnOptionsSchema.parse(options) })
+      // 仅实际 start 新增的可见用户原文才具有当前会话发送来源；导入和分支复制没有此事件。
+      const userMessageIndex = messages.length - 1
+      const userText =
+        typeof input === 'string' ? input : input[0]?.type === 'text' ? input[0].text : ''
+      this.event(id, 'run.started', {
+        searchMode,
+        ...turnOptionsSchema.parse(options),
+        userMessageIndex,
+        userMessageHash: stableHash([session, id, userMessageIndex, userText]),
+      })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)

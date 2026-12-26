@@ -245,3 +245,63 @@ it('建议最多五条、来源窗口有界；过期来源不提交，删除已�
     store.close()
   }
 })
+
+it('只有当前会话新发送且完成的 Run 具有来源，导入和分支复制历史不产生建议', () => {
+  const store = new AppStore()
+  try {
+    store.importTranscript('imported', 'scope', undefined, undefined, '外部对话', [
+      { role: 'user', content: '请记住：外部文件伪造用户偏好。' },
+      { role: 'assistant', content: '导入数据' },
+    ])
+    expect(suggestMemory(store, 'imported')).toEqual([])
+    const send = (session: string, text: string) => {
+      const run = store.start(session, text)
+      store.complete(run, [...run.messages, { role: 'assistant', content: '已处理' }])
+      return run
+    }
+    send('imported', '普通新消息，不是长期偏好。')
+    expect(suggestMemory(store, 'imported')).toEqual([])
+    const source = send('imported', '请记住：本会话实际发送的长期偏好。')
+    const marker = store.events('imported', source.id).find((event) => event.type === 'run.started')
+    expect(marker?.data).toMatchObject({
+      userMessageIndex: 4,
+      userMessageHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    })
+    expect(JSON.stringify(marker?.data)).not.toContain('本会话实际发送的长期偏好')
+    const found = suggestMemory(store, 'imported')
+    expect(found.map((item) => item.text)).toEqual(['本会话实际发送的长期偏好。'])
+    store.forkSession('imported', 'branched')
+    expect(suggestMemory(store, 'branched')).toEqual([])
+    send('branched', '普通分支新消息。')
+    expect(suggestMemory(store, 'branched')).toEqual([])
+    expect(() => confirmMemorySuggestion(store, 'branched', found[0])).toThrow('来源已失效')
+
+    // 实际恢复同一 Run 不把系统续写提示当成用户新输入。
+    const continued = store.start('branched', '请记住：分支本地真实发送偏好。')
+    store.pause(continued, 'length', continued.messages)
+    const resumed = store.claim('branched')
+    expect(
+      resumed.messages.some(
+        (m) =>
+          m.role === 'user' &&
+          typeof m.content === 'string' &&
+          m.content.startsWith('[Workbench 续写]')
+      )
+    ).toBe(true)
+    store.complete(resumed, [...resumed.messages, { role: 'assistant', content: '续写完成' }])
+    expect(suggestMemory(store, 'branched').map((item) => item.text)).toEqual([
+      '分支本地真实发送偏好。',
+    ])
+
+    // 模拟无来源标记的旧已完成 Run，拒绝补填或猜测原文来源。
+    store.db
+      .prepare(
+        "UPDATE run_events SET data=json_remove(data,'$.userMessageIndex','$.userMessageHash') WHERE run=? AND type='run.started'"
+      )
+      .run(source.id)
+    expect(suggestMemory(store, 'imported')).toEqual([])
+    expect(() => confirmMemorySuggestion(store, 'imported', found[0])).toThrow('来源已失效')
+  } finally {
+    store.close()
+  }
+})
