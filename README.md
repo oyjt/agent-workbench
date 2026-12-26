@@ -2,7 +2,7 @@
 
 本地优先的多模型通用 Agent 工作台。基于 Vercel AI SDK 7、TypeScript、Node.js、SQLite，统一 CLI 与 Web 的模型调用、工具执行、持久化和人工审批。
 
-> 当前开发版本 v1.0.0（P0 验收；未发布 Release）。面向受信任的本地工作环境，不默认开放公网。
+> 当前开发版本 v1.0.0（P0 + P1；未发布 Release）。面向受信任的本地工作环境，不默认开放公网。
 
 ## 快速开始
 
@@ -158,7 +158,11 @@ HTML/SVG 在「文件与产物」面板仅展示白名单静态结构，内嵌�
 
 ## v1.0.0 P0 验收
 
-查看 [完整验收报告](docs/research/v10-p0-acceptance.md)：A–G 逐阶段实施、真实浏览器与文件证据、评测及性能对比、安全边界与剩余风险。保留 Final v1.0 UI、原 Agent Runtime、SQLite、官方 AI SDK 与权限账本，不新增工作流引擎、数据库迁移/备份、账户系统或在线 IDE。当前只交付 P0 开发分支，P1 待确认。
+查看 [完整验收报告](docs/research/v10-p0-acceptance.md)：A–G 逐阶段实施、真实浏览器与文件证据、评测及性能对比、安全边界与剩余风险。保留 Final v1.0 UI、原 Agent Runtime、SQLite、官方 AI SDK 与权限账本，不新增工作流引擎、数据库迁移/备份、账户系统或在线 IDE。P0 已验收；P1 在不改变原执行协议与权限边界的前提下增量实现。详见 [v1.0.0 P1 验收报告](docs/research/v10-p1-acceptance.md)。
+
+### 工作区文件与 Composer（v1.0 P1）
+
+文件面板只浏览已配置且具备直接读取权限的工作区；输入 @ 选择文件，发送前核对真实版本。输入 / 可打开新会话、文件、任务、压缩确认、设置、记忆与工具等七个本地动作，不执行命令或自动发送。详见 [文件浏览与快捷指令](docs/guides/workspace-browser.md)。
 
 ### 记忆建议（v1.0 P1）
 

@@ -5,6 +5,10 @@
 - [CLI 与 Web 使用指南](guides/usage.md)
 - [Web 对话、推理、版本和续写](guides/chat-experience.md)
 - [会话产物](guides/artifacts.md)
+- [工作区文件浏览、@ 引用与 / 快捷指令](guides/workspace-browser.md)
+- [记忆建议与明确确认](guides/memory-suggestions.md)
+- [受管 MCP 与 Skills 安装](guides/managed-tools.md)
+- [产物版本历史与精确引用](guides/artifact-versions.md)
 - [浏览器操作（Playwright MCP）](guides/browser.md)
 - [联网搜索与网页正文读取](guides/web-tools.md)
 - [文档读取](guides/document-reader.md)
@@ -22,6 +26,7 @@
 
 ## 性能与研究
 - [v1.0.0 P0 完整验收](research/v10-p0-acceptance.md)
+- [v1.0.0 P1 完整验收](research/v10-p1-acceptance.md)
 - [Agent Eval 基线与真实评测](research/agent-evaluation-v10.md)
 - [缓存策略](performance/cache-optimization.md)
 - [确定性缓存实验](performance/cache-benchmark.md)
