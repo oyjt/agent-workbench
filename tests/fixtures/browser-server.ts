@@ -29,6 +29,14 @@ await writeFile(
         baseURL: provider.url,
         apiKeyEnv: 'DUMMY_BROWSER_KEY',
       },
+      {
+        id: 'native-fixture',
+        label: '原生搜索测试模型',
+        provider: 'openai-responses',
+        model: 'gpt-5',
+        baseURL: provider.url,
+        apiKeyEnv: 'DUMMY_BROWSER_KEY',
+      },
     ],
   })
 )

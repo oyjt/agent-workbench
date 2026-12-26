@@ -20,21 +20,21 @@ export async function startWebModel() {
     if (req.url?.endsWith('/responses')) {
       const searched = body.tools?.some((t: { type?: string }) => t.type === 'web_search')
       const text = searched
-        ? '第一项事实 [来源](https://example.com/source)。第二项事实 [来源](https://example.com/another)。[未知链接](https://example.com/not-a-source)'
+        ? '第一项事实。第二项事实。[未知链接](https://example.com/not-a-source)'
         : '原生搜索未启用'
       const citations = searched
         ? [
             {
               type: 'url_citation',
-              start_index: 6,
-              end_index: 39,
+              start_index: 0,
+              end_index: 5,
               url: 'https://example.com/source',
               title: 'E2E 来源',
             },
             {
               type: 'url_citation',
-              start_index: 46,
-              end_index: 80,
+              start_index: 6,
+              end_index: 11,
               url: 'https://example.com/another',
               title: '第二来源',
             },

@@ -271,9 +271,10 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   const originalRoot = original.workspaces.workspaces[0].root
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '添加模型' }).click()
-  await page.getByRole('textbox', { name: '模型名称 3' }).fill('E2E 模型')
-  await page.getByRole('textbox', { name: '模型标识 3' }).fill('browser-third')
-  await page.getByRole('combobox', { name: 'Provider 3' }).selectOption('compatible')
+  const newIndex = original.models.profiles.length + 1
+  await page.getByRole('textbox', { name: '模型名称 ' + newIndex }).fill('E2E 模型')
+  await page.getByRole('textbox', { name: '模型标识 ' + newIndex }).fill('browser-third')
+  await page.getByRole('combobox', { name: 'Provider ' + newIndex }).selectOption('compatible')
   const card = page.getByRole('heading', { name: 'E2E 模型' }).locator('..').locator('..')
   await card.getByLabel('Base URL（可选）').fill(original.models.profiles[0].baseURL)
   await card.getByLabel('API Key 环境变量（可选）').fill(original.models.profiles[0].apiKeyEnv)
