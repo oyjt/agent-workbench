@@ -6,6 +6,8 @@ import { basename, join, relative, isAbsolute, sep, resolve as resolvePath } fro
 import { z } from 'zod'
 import { tool, type ToolSet } from 'ai'
 import { minimatch } from 'minimatch'
+import { trackWorkspaceWrite, unifiedFileDiff } from './file-changes.ts'
+import type { FileChangeProposal } from '@agent-workbench/protocol/api'
 import { readBoundedText } from '../tools/safe-files.ts'
 import { pathPermission, commandPermission, type Policy } from '../policy/index.ts'
 import type { CommandIsolation } from './isolation.ts'
@@ -18,6 +20,15 @@ const secretContent =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|password|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?[^\s"']{8,}/i
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const pathSchema = z.string().min(1).max(512)
+const replaceSchema = z
+  .object({
+    path: pathSchema,
+    expectedSha: z.string().regex(/^[a-f0-9]{64}$/),
+    oldText: z.string().min(1).max(64000),
+    newText: z.string().max(64000),
+  })
+  .strict()
+const createSchema = z.object({ path: pathSchema, text: z.string().max(64000) }).strict()
 const commandSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   z.array(z.string().min(1).max(512)).min(1).max(32)
@@ -277,7 +288,7 @@ export class Workspace {
     await walk(undefined, 0)
     return { hits, scanned, truncated }
   }
-  async replace(path: string, expectedSha: string, oldText: string, newText: string) {
+  private async replacement(path: string, expectedSha: string, oldText: string, newText: string) {
     if (this.mode !== 'edit') throw Error('工作区仅允许读取')
     const before = await this.read(path)
     if (before.sha256 !== expectedSha) throw Error('文件已更改，请重新读取')
@@ -288,6 +299,48 @@ export class Workspace {
     )
       throw Error('原文必须精确且唯一匹配')
     const after = validateText(before.text.replace(oldText, () => newText))
+    return { before, after }
+  }
+  async proposeChange(
+    operation: 'replace' | 'create',
+    input: unknown
+  ): Promise<FileChangeProposal> {
+    if (this.mode !== 'edit') throw Error('工作区仅允许读取')
+    let path: string, before: string | null, after: string
+    if (operation === 'replace') {
+      const value = replaceSchema.parse(input)
+      path = value.path
+      const edit = await this.replacement(path, value.expectedSha, value.oldText, value.newText)
+      before = edit.before.text
+      after = edit.after
+    } else {
+      const value = createSchema.parse(input)
+      path = value.path
+      after = validateText(value.text)
+      before = null
+      const target = await this.resolve(path, true)
+      try {
+        await lstat(target)
+        throw Error('文件已存在，禁止覆盖')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    // 任何可能含有 URL 凭据等秘密的差异只拒绝，不写入审计或允许本机写入。
+    if (cleanOutput(before ?? '') !== (before ?? '') || cleanOutput(after) !== after)
+      throw Error('拒绝可能包含凭据的数据')
+    return {
+      path,
+      operation,
+      beforeSha: before === null ? null : hash(before),
+      afterSha: hash(after),
+      changed: before !== after,
+      ...unifiedFileDiff(path, before, after),
+    }
+  }
+  async replace(path: string, expectedSha: string, oldText: string, newText: string) {
+    const { before, after } = await this.replacement(path, expectedSha, oldText, newText)
+    if (after === before.text) return { path, sha256: before.sha256, changed: false }
     const target = await this.resolve(path),
       stat = await lstat(target)
     const temp = join(target.substring(0, target.lastIndexOf(sep)), '.aw-tmp-' + randomUUID())
@@ -420,24 +473,23 @@ export class Workspace {
       }),
     }
     if (this.mode === 'edit') {
-      tools.replace_text = tool({
-        description: '在真实工作区文件进行唯一精确文本替换，必须提供刚读取的 SHA-256，需人工批准',
-        inputSchema: z
-          .object({
-            path: pathSchema,
-            expectedSha: z.string().regex(/^[a-f0-9]{64}$/),
-            oldText: z.string().min(1).max(64000),
-            newText: z.string().max(64000),
-          })
-          .strict(),
-        execute: ({ path, expectedSha, oldText, newText }) =>
-          this.replace(path, expectedSha, oldText, newText),
-      })
-      tools.create_file = tool({
-        description: '在真实工作区创建新文本文件，不覆盖已存在文件，需人工批准',
-        inputSchema: z.object({ path: pathSchema, text: z.string().max(64000) }).strict(),
-        execute: ({ path, text }) => this.create(path, text),
-      })
+      tools.replace_text = trackWorkspaceWrite(
+        tool({
+          description: '在真实工作区文件进行唯一精确文本替换，必须提供刚读取的 SHA-256，需人工批准',
+          inputSchema: replaceSchema,
+          execute: ({ path, expectedSha, oldText, newText }) =>
+            this.replace(path, expectedSha, oldText, newText),
+        }),
+        (input) => this.proposeChange('replace', input)
+      )
+      tools.create_file = trackWorkspaceWrite(
+        tool({
+          description: '在真实工作区创建新文本文件，不覆盖已存在文件，需人工批准',
+          inputSchema: createSchema,
+          execute: ({ path, text }) => this.create(path, text),
+        }),
+        (input) => this.proposeChange('create', input)
+      )
       const names = Object.keys(this.commands).sort()
       if (names.length)
         tools.project_command = tool({

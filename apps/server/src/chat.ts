@@ -34,9 +34,10 @@ import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { modelReasoning } from '@agent-workbench/core/providers/index'
 import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
-import { sessionScope } from '@agent-workbench/core/storage/scope'
+import { sessionScope, modelSelectionKey } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
 import { associateSources } from './search-history.ts'
+import { historyPage, historyOutput } from './history-page.ts'
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const inputSchema = z.discriminatedUnion('action', [
@@ -295,21 +296,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (!profileFor(id)) throw Error('会话配置已变化，仅允许读取')
     return id
   }
-  function detail(id: string, readOnly = false) {
-    const state = readOnly ? { status: 'readonly' as const } : store.state(id),
-      row = store.activeRow(id)
+  function projectedHistory(id: string, readOnly: boolean) {
+    store.session(id)
+    const state = readOnly ? { status: 'readonly' as const } : store.state(id)
     const messages = store.sessionMessages(id)
-    const resumeTools =
-      row && !readOnly
-        ? store
-            .decidedApprovals(String(row.id))
-            .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
-        : []
     const history = associateSources(
       visibleHistory(messages, store.reasoningTimings(id)),
       store.webSources(id)
     )
     for (const entry of history) {
+      // 历史分支不复制审批账本，不能用原始写入参数替代已核实的文件变更。
+      // 真实路径与差异仅由绑定审批的 FileChange 展示。
+      if (entry.toolName === 'replace_text' || entry.toolName === 'create_file')
+        entry.input = undefined
       if (entry.role !== 'tool' || entry.toolState !== 'input-available') continue
       const approval =
         'approvals' in state
@@ -331,6 +330,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           : '结果待核实'
       entry.text = '工具 ' + entry.text.slice(3) + ' · ' + label
     }
+    return { history, state }
+  }
+  function detail(id: string, readOnly = false, paged = false) {
+    const { history, state } = projectedHistory(id, readOnly)
+    const row = store.activeRow(id)
+    const resumeTools =
+      row && !readOnly
+        ? store
+            .decidedApprovals(String(row.id))
+            .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
+        : []
+    const page = paged ? historyPage(id, history) : undefined
+    const { entries: pageEntries, ...pageInfo } = page ?? { entries: undefined }
     const runs = store.listRuns(id),
       entry = profileFor(id),
       { scope: _, ...metadata } = store.session(id)
@@ -345,14 +357,17 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       workspaceInfo: entry ? publicWorkspace(entry.workspace) : undefined,
       state,
       readOnly,
+      canSwitchModel: store.canSwitchModel(id) && !starting.has(id) && !running.has(id),
       resumeTools,
-      history,
+      history: pageEntries ?? history,
+      historyPage: page ? pageInfo : undefined,
       responseVersions:
         state.status === 'idle' || readOnly ? responseVersions(store, id) : undefined,
       usage: store.usage(id),
       runs,
       plan: runs[0]?.plan ?? [],
       jobs: store.jobs(id),
+      fileChangeCount: store.fileChangeCount(id),
     }
   }
   mountArtifacts(
@@ -473,8 +488,14 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     const selected = catalog.select(body.profile, body.workspace)
     if (!selected) throw Error('模型配置不可用')
     const id = randomUUID()
-    store.ensureSession(id, selected.scope, selected.profile.id, selected.workspace.id)
-    return c.json(detail(id), 201)
+    store.ensureSession(
+      id,
+      selected.scope,
+      selected.profile.id,
+      selected.workspace.id,
+      selected.binding
+    )
+    return c.json(detail(id, false, c.req.query('view') === 'page'), 201)
   })
   app.post('/api/sessions/import', async (c) => {
     if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
@@ -495,13 +516,39 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       selected.profile.id,
       selected.workspace.id,
       body.transcript.title,
-      body.transcript.messages.map((m) => ({ role: m.role, content: m.text }))
+      body.transcript.messages.map((m) => ({ role: m.role, content: m.text })),
+      selected.binding
     )
-    return c.json(detail(id), 201)
+    return c.json(detail(id, false, c.req.query('view') === 'page'), 201)
   })
   app.get('/api/sessions/:id', (c) => {
     const id = idSchema.parse(c.req.param('id'))
-    return c.json(detail(id, !profileFor(id)))
+    return c.json(detail(id, !profileFor(id), c.req.query('view') === 'page'))
+  })
+  app.get('/api/sessions/:id/history', (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const query = z
+      .object({
+        before: z.string().max(80).optional(),
+        after: z.string().max(80).optional(),
+        q: z.string().max(100).optional(),
+      })
+      .strict()
+      .refine((v) => [v.before, v.after, v.q].filter((x) => x !== undefined).length <= 1)
+      .parse(c.req.query())
+    const { history } = projectedHistory(id, !profileFor(id))
+    return c.json(historyPage(id, history, query))
+  })
+  app.get('/api/sessions/:id/history-output', (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const ref = z.string().max(80).parse(c.req.query('ref'))
+    return c.json(historyOutput(id, projectedHistory(id, !profileFor(id)).history, ref))
+  })
+  app.get('/api/sessions/:id/history-attachments', (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    return c.json(
+      projectedHistory(id, !profileFor(id)).history.flatMap((entry) => entry.attachments ?? [])
+    )
   })
   app.post('/api/sessions/:id/metadata', async (c) => {
     const id = idSchema.parse(c.req.param('id'))
@@ -516,7 +563,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (body.archived && (starting.has(id) || running.has(id)))
       return c.json({ error: '运行中的会话不能归档' }, 409)
     store.updateSession(id, body)
-    return c.json(detail(id, !profileFor(id)))
+    return c.json(detail(id, !profileFor(id), c.req.query('view') === 'page'))
   })
   app.post('/api/sessions/:id/delete', async (c) => {
     const id = idSchema.parse(c.req.param('id'))
@@ -539,17 +586,52 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (starting.has(id) || running.has(id)) return c.json({ error: '运行中的会话不能分支' }, 409)
     const target = randomUUID(),
       message = body.before === undefined ? undefined : store.history(id)[body.before]
-    store.forkSession(id, target, body.before)
+    store.forkSession(id, target, body.before, profileFor(id)?.binding)
     const draft = message?.role === 'user' ? inspectUserMessage(message) : undefined
     return c.json(
       {
-        session: detail(target),
+        session: detail(target, false, c.req.query('view') === 'page'),
         draft: draft?.text,
         draftAttachments: draft?.payloads,
         draftPreviews: draft?.attachments,
       },
       201
     )
+  })
+  // 请求只包含已配置模型的 ID 与用户确认时读取到的非秘密配置指纹。
+  app.post('/api/sessions/:id/switch-model', async (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const body = z
+      .object({ profile: idSchema, confirmation: z.string().regex(/^[a-f0-9]{64}$/) })
+      .strict()
+      .parse(await c.req.json())
+    if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
+    if (starting.has(id) || running.has(id))
+      return c.json({ error: '运行中的会话不能切换模型' }, 409)
+    const row = store.session(id)
+    if (!row.workspace || !row.profile) return c.json({ error: '没有可核实的执行配置' }, 409)
+    const target = catalog.select(body.profile, row.workspace)
+    if (!target || modelSelectionKey(target.profile) !== body.confirmation)
+      return c.json({ error: '目标模型不可用或配置已变化，请重新选择' }, 409)
+    // 此处至事务提交之间无异步等待：配置和会话执行状态不能在请求内被替换。
+    const freshId = randomUUID()
+    try {
+      store.switchModel(
+        id,
+        freshId,
+        {
+          profile: target.profile.id,
+          workspace: target.workspace.id,
+          scope: target.scope,
+          binding: target.binding,
+          supportsImages: target.profile.supportsImages === true,
+        },
+        catalog.fingerprint(row.profile, row.workspace)
+      )
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : '无法安全切换模型' }, 409)
+    }
+    return c.json(detail(freshId, false, c.req.query('view') === 'page'), 201)
   })
   app.get('/api/sessions/:id/export', (c) => {
     const id = idSchema.parse(c.req.param('id')),
@@ -588,7 +670,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     const env = await environments.get(id)
     if (!env?.jobs) throw Error('当前进程没有后台任务')
     await env.jobs.cancel(store, id, job)
-    return c.json(detail(id))
+    return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
   app.get('/api/sessions/:id/runs', (c) => c.json(store.listRuns(check(c.req.param('id')))))
   app.get('/api/sessions/:id/runs/:run/events', (c) =>
@@ -604,6 +686,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       )
     )
   )
+  app.get('/api/sessions/:id/file-changes', (c) =>
+    c.json(store.fileChanges(idSchema.parse(c.req.param('id'))))
+  )
   app.get('/api/sessions/:id/usage', (c) => c.json(store.usage(check(c.req.param('id')))))
   app.post('/api/sessions/:id/compact', async (c) => {
     const id = check(c.req.param('id'))
@@ -612,7 +697,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       .parse(await c.req.json())
     return c.json({
       change: compactSession(store, id, profileFor(id)!.budget, 'manual'),
-      ...detail(id),
+      ...detail(id, false, c.req.query('view') === 'page'),
     })
   })
   app.post('/api/sessions/:id/approval', async (c) => {
@@ -626,18 +711,18 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         .strict()
         .parse(await c.req.json())
     store.decide(id, body.id, body.allow, body.answer)
-    return c.json(detail(id))
+    return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
   app.post('/api/sessions/:id/abandon', (c) => {
     const id = check(c.req.param('id'))
     store.abandon(id)
-    return c.json(detail(id))
+    return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
   app.post('/api/sessions/:id/stop', (c) => {
     const id = check(c.req.param('id'))
     if (starting.has(id)) stopRequested.add(id)
     running.get(id)?.abort()
-    return c.json(detail(id))
+    return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
   app.post('/api/sessions/:id/chat', async (c) => {
     const id = check(c.req.param('id')),

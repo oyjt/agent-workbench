@@ -24,13 +24,19 @@ import {
 import { permission, registeredPermission } from '@agent-workbench/core/policy/index'
 import { discoveryTools } from '@agent-workbench/core/agent/deferred'
 import type { ToolInfo } from '@agent-workbench/protocol/search'
-import { sessionScope } from '@agent-workbench/core/storage/scope'
+import {
+  sessionScope,
+  modelBinding,
+  modelSelectionKey,
+  type ModelBinding,
+} from '@agent-workbench/core/storage/scope'
 
 export type ExecutionConfig = {
   profile: ModelProfile
   workspace: WorkspaceProfile
   env: NodeJS.ProcessEnv
   scope: string
+  binding: ModelBinding
   budget: number
   toolTypes: Record<string, string | undefined>
   tools: ToolInfo[]
@@ -42,6 +48,7 @@ const key = (profile: string, workspace: string) => profile + ':' + workspace
 /** 在服务端建立可信执行配置组合；会话只引用已验证的 ID，不接受客户端路径/命令。 */
 export class ExecutionCatalog {
   private readonly entries = new Map<string, ExecutionConfig>()
+  private readonly fingerprints = new Map<string, { scope: string; binding: ModelBinding }>()
   private readonly prototypes = new Map<string, Environment>()
   readonly search: ReturnType<typeof loadSearchSettings>
   readonly defaultProfile: string
@@ -78,8 +85,22 @@ export class ExecutionCatalog {
         const toolTypes = Object.fromEntries(
           Object.entries(initial.tools).map(([name, definition]) => [name, definition.type])
         )
-        for (const profile of models.profiles.filter((p) => p.available)) {
+        for (const profile of models.profiles) {
           const runtime = profileEnvironment(base, profile)
+          const scope = await sessionScope(
+            profile.config,
+            initial.tools,
+            runtime,
+            initial.harness?.scope
+          )
+          const binding = await modelBinding(
+            profile.config,
+            initial.tools,
+            runtime,
+            initial.harness?.scope
+          )
+          catalog.fingerprints.set(key(profile.id, workspace.id), { scope, binding })
+          if (!profile.available) continue
           const availableTools = { ...initial.tools }
           if (
             catalog.search.provider === 'native' &&
@@ -153,17 +174,12 @@ export class ExecutionCatalog {
               deferred: false,
             })
           tools.sort((a, b) => a.name.localeCompare(b.name))
-          const scope = await sessionScope(
-            profile.config,
-            initial.tools,
-            runtime,
-            initial.harness?.scope
-          )
           catalog.entries.set(key(profile.id, workspace.id), {
             profile,
             workspace,
             env: runtime,
             scope,
+            binding,
             budget: contextBudget(runtime.AGENT_CONTEXT_CHARS),
             toolTypes,
             tools,
@@ -179,6 +195,9 @@ export class ExecutionCatalog {
   select(profile = this.defaultProfile, workspace = this.defaultWorkspace) {
     return this.entries.get(key(profile, workspace))
   }
+  fingerprint(profile: string, workspace: string) {
+    return this.fingerprints.get(key(profile, workspace))
+  }
   take(config: ExecutionConfig) {
     const id = key(config.profile.id, config.workspace.id),
       environment = this.prototypes.get(id)
@@ -192,6 +211,7 @@ export class ExecutionCatalog {
       defaultWorkspace: this.defaultWorkspace,
       profiles: this.models.profiles.map((profile) => ({
         ...publicProfile(profile),
+        switchKey: modelSelectionKey(profile),
         nativeSearch: supportsNativeSearch(profile.config),
       })),
       workspaces: this.workspaces.workspaces.map(publicWorkspace),

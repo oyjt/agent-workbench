@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
+import type { HistoryPage } from '@agent-workbench/protocol/api'
 import { Search } from 'lucide-react'
-import { api, path, type Session, type Listing } from '../../lib/api.ts'
+import { api, path, type Listing } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/dialog.tsx'
 export function SessionSearch({
@@ -14,7 +15,7 @@ export function SessionSearch({
   initialArchived?: boolean
   open: boolean
   onOpen: (v: boolean) => void
-  onSelect: (id: string) => void
+  onSelect: (id: string, query?: string) => void
   busy: boolean
   onRestore: (s: Listing['sessions'][number]) => Promise<void>
 }) {
@@ -48,10 +49,14 @@ export function SessionSearch({
             setResults(v.sessions)
             if (query.trim())
               for (const row of v.sessions.slice(0, 12))
-                void api<Session>(path(row.id), undefined, abort.signal)
+                void api<HistoryPage>(
+                  path(row.id) + '/history?q=' + encodeURIComponent(query),
+                  undefined,
+                  abort.signal
+                )
                   .then((detail) => {
                     if (abort.signal.aborted) return
-                    const text = detail.history.find(
+                    const text = detail.entries.find(
                       (entry) =>
                         (entry.role === 'user' || entry.role === 'assistant') &&
                         entry.text.toLowerCase().includes(query.toLowerCase())
@@ -81,7 +86,7 @@ export function SessionSearch({
   }, [open, query, archived])
   const select = (id: string) => {
     onOpen(false)
-    onSelect(id)
+    onSelect(id, query)
   }
   return (
     <Dialog open={open} onOpenChange={onOpen}>

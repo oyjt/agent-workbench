@@ -18,7 +18,7 @@ import { streamChat, contextForTurn } from '@agent-workbench/core/agent/chat'
 import { runLimits } from '@agent-workbench/core/agent/limits'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
-import { sessionScope } from '@agent-workbench/core/storage/scope'
+import { sessionScope, modelBinding } from '@agent-workbench/core/storage/scope'
 
 const help =
   'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
@@ -82,7 +82,13 @@ async function main() {
   const store = openStore()
   let session = values.session || process.env.AGENT_SESSION || 'default'
   let scope = await sessionScope(config, environment.tools, runtimeEnv, environment.harness?.scope)
-  store.ensureSession(session, scope, profile.id, workspace.id)
+  store.ensureSession(
+    session,
+    scope,
+    profile.id,
+    workspace.id,
+    await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope)
+  )
   let active: AbortController | undefined
   async function drive(input: string | undefined, ask?: Decision) {
     if (input !== undefined && (!input.trim() || input.length > 32_000)) {
@@ -286,7 +292,13 @@ async function main() {
             environment.harness?.scope
           )
           session = randomUUID()
-          store.ensureSession(session, scope, profile.id, workspace.id)
+          store.ensureSession(
+            session,
+            scope,
+            profile.id,
+            workspace.id,
+            await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope)
+          )
           console.log('新会话：' + session)
         } else if (input === '/resume') await drive(undefined, ask)
         else if (

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
-import type { ContextChange } from './context.ts'
+import type { ContextChange, RequestContextEstimate } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
@@ -38,6 +38,32 @@ export const turnOptionsSchema = z
   })
   .strict()
 export type TurnOptions = z.infer<typeof turnOptionsSchema>
+export type FileChangeProposal = {
+  path: string
+  operation: 'create' | 'replace'
+  beforeSha: string | null
+  afterSha: string
+  changed: boolean
+  added: number | null
+  removed: number | null
+  diff: string | null
+}
+export type FileChange = {
+  run: string
+  approvalId: string
+  callId: string
+  proposal: FileChangeProposal | null
+  status:
+    | 'proposed'
+    | 'approved'
+    | 'applied'
+    | 'no-change'
+    | 'rejected'
+    | 'stale'
+    | 'unavailable'
+    | 'uncertain'
+    | 'abandoned'
+}
 export type Approval = {
   id: string
   toolCallId: string
@@ -46,12 +72,16 @@ export type Approval = {
   decision?: boolean
   key?: string
   dynamic?: boolean
+  fileChange?: FileChange
 }
 export type Entry = {
   role: string
   text: string
   input?: unknown
   output?: unknown
+  /** 较大的历史结果按会话与内容绑定游标延迟读取。 */
+  outputRef?: string
+  outputBytes?: number
   callId?: string
   messageIndex?: number
   attachments?: AttachmentView[]
@@ -64,8 +94,21 @@ export type Entry = {
   citationUrls?: string[]
   showSources?: boolean
 }
+export type HistoryPageInfo = {
+  start: number
+  end: number
+  total: number
+  previous?: string
+  next?: string
+  matchIndex?: number
+  lastAnswerIndex: number
+  lastUserMessageIndex?: number
+  hasAttachments: boolean
+}
+export type HistoryPage = HistoryPageInfo & { entries: Entry[] }
 export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
+  context?: RequestContextEstimate
   session: ReturnType<typeof summarizeUsage>
   turn: ReturnType<typeof summarizeUsage>
   calls: CallMetric[]
@@ -82,6 +125,7 @@ export type PublicProfile = {
   supportsImages?: boolean
   reasoning?: ReasoningCapability
   nativeSearch?: boolean
+  switchKey?: string
 }
 export type SessionMeta = {
   id: string
@@ -137,7 +181,9 @@ export type Session = SessionMeta & {
   workspaceInfo?: PublicWorkspace
   model?: PublicProfile
   readOnly?: boolean
+  canSwitchModel?: boolean
   history: Entry[]
+  historyPage?: HistoryPageInfo
   resumeTools?: Approval[]
   state: { status: string; id?: string; approvals?: Approval[]; truncated?: boolean }
   responseVersions?: { sessions: string[]; origin: { session: string; messageIndex: number } }
@@ -145,6 +191,7 @@ export type Session = SessionMeta & {
   plan?: PlanItem[]
   runs?: RunSummary[]
   jobs?: JobSummary[]
+  fileChangeCount?: number
 }
 export type Listing = {
   search?: SearchSettings

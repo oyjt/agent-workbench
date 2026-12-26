@@ -5,6 +5,10 @@ import { spawn } from 'node:child_process'
 import { startWebModel, fixtureText } from './web-model.ts'
 const dir = await mkdtemp(join(tmpdir(), 'aw-browser-'))
 await writeFile(join(dir, 'sample.txt'), fixtureText)
+await writeFile(
+  join(dir, 'history-large.txt'),
+  '真实工具输出标记\n' + 'history payload line\n'.repeat(700)
+)
 const provider = await startWebModel()
 const profiles = join(dir, 'models.json')
 await writeFile(
@@ -16,6 +20,7 @@ await writeFile(
         id: 'browser',
         provider: 'compatible',
         model: 'browser-mock',
+        contextWindow: 128000,
         supportsImages: true,
         reasoning: { style: 'deepseek', levels: ['none', 'high', 'max'] },
         baseURL: provider.url,
@@ -25,7 +30,23 @@ await writeFile(
         id: 'secondary',
         provider: 'compatible',
         model: 'browser-secondary',
+        contextWindow: 128000,
         supportsImages: true,
+        baseURL: provider.url,
+        apiKeyEnv: 'DUMMY_BROWSER_KEY',
+      },
+      {
+        id: 'tiny-window',
+        provider: 'compatible',
+        model: 'small-window-fixture',
+        contextWindow: 1024,
+        baseURL: provider.url,
+        apiKeyEnv: 'DUMMY_BROWSER_KEY',
+      },
+      {
+        id: 'unknown-window',
+        provider: 'compatible',
+        model: 'unknown-window-fixture',
         baseURL: provider.url,
         apiKeyEnv: 'DUMMY_BROWSER_KEY',
       },
@@ -34,6 +55,7 @@ await writeFile(
         label: '原生搜索测试模型',
         provider: 'openai-responses',
         model: 'gpt-5',
+        contextWindow: 128000,
         baseURL: provider.url,
         apiKeyEnv: 'DUMMY_BROWSER_KEY',
       },
@@ -66,7 +88,7 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     AGENT_EXTENSIONS: '',
     AGENT_TRUST_LOCAL_EXTENSIONS: '',
     AGENT_PRESET: 'general',
-    AGENT_CONTEXT_WINDOW: '128000',
+    AGENT_CONTEXT_WINDOW: '',
   },
   stdio: 'inherit',
 })

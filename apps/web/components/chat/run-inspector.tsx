@@ -1,21 +1,64 @@
 import { useEffect, useState } from 'react'
-import { Activity, GitBranch, ListChecks, Terminal } from 'lucide-react'
+import {
+  Activity,
+  GitBranch,
+  ListChecks,
+  Terminal,
+  Circle,
+  CheckCircle2,
+  AlertCircle,
+  CircleX,
+} from 'lucide-react'
 import type { RunEvent, RunSummary } from '@agent-workbench/protocol/run'
 import type { Session } from '../../lib/api.ts'
 import { api, path, statusName } from '../../lib/api.ts'
 import { CodeOutput } from '../code-output.tsx'
 import { Button } from '../ui/button.tsx'
 
-const eventLabels: Record<string, string> = {
-  'run.started': '运行开始',
-  'run.attempt': '执行尝试',
-  'model.response': '模型响应',
-  'model.checkpoint': '模型状态保存',
-  'plan.updated': '计划更新',
-  'run.completed': '运行完成',
-  'run.failed': '运行失败',
-  'run.paused': '运行暂停',
-  'run.cancelled': '运行取消',
+import { mergeRunEvents, timelineItem } from '../../lib/run-timeline.ts'
+function TimelineRow({ event }: { event: RunEvent }) {
+  const item = timelineItem(event)
+  const [expanded, setExpanded] = useState(false)
+  const Icon = { neutral: Circle, success: CheckCircle2, warning: AlertCircle, error: CircleX }[
+    item.tone
+  ]
+  const color = {
+    neutral: 'text-muted-foreground',
+    success: 'text-success',
+    warning: 'text-warning',
+    error: 'text-error',
+  }[item.tone]
+  return (
+    <li className="relative border-l ml-2 pl-4 pb-3">
+      <Icon size={15} className={'absolute -left-2 top-1 bg-background ' + color} />
+      <details open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
+        <summary className="cursor-pointer list-none space-y-1 rounded-md px-2 py-1 hover:bg-muted">
+          <div className="flex items-center gap-2 text-sm">
+            <span className="font-medium">{item.title}</span>
+            <time className="ml-auto shrink-0 text-xs text-muted-foreground">
+              {new Date(event.createdAt).toLocaleTimeString('zh-CN')}
+            </time>
+          </div>
+          {(item.detail || item.duration !== undefined) && (
+            <div className="text-xs text-muted-foreground break-words">
+              {item.detail && (
+                <span>
+                  {item.detail}
+                  {item.duration !== undefined ? ' · ' : ''}
+                </span>
+              )}
+              {item.duration !== undefined && (
+                <span>
+                  {item.duration === null ? '耗时未知' : Math.round(item.duration) + ' ms'}
+                </span>
+              )}
+            </div>
+          )}
+        </summary>
+        {expanded && <CodeOutput value={event.data} title={event.type} />}
+      </details>
+    </li>
+  )
 }
 /** 读取服务端持久事件，按 ID 增量拉取；不在 UI 推测或模拟运行进度。 */
 export function RunInspector({
@@ -32,6 +75,7 @@ export function RunInspector({
     session.runs?.find((r) => r.id === selected) ?? session.runs?.[0]
   const id = run?.id
   useEffect(() => {
+    const abort = new AbortController()
     let closed = false,
       cursor = 0,
       timer: ReturnType<typeof setTimeout> | undefined
@@ -41,14 +85,15 @@ export function RunInspector({
     async function read() {
       try {
         const batch = await api<RunEvent[]>(
-          path(session.id) + '/runs/' + id + '/events?after=' + cursor
+          path(session.id) + '/runs/' + id + '/events?after=' + cursor,
+          undefined,
+          abort.signal
         )
         if (closed) return
         if (batch.length) {
-          cursor = batch[batch.length - 1].id
-          setEvents((old) =>
-            [...old, ...batch.filter((event) => event.id > (old.at(-1)?.id ?? 0))].slice(-500)
-          )
+          cursor = Math.max(cursor, ...batch.map((e) => e.id))
+          setEvents((old) => mergeRunEvents(old, batch, id!))
+          setError('')
         }
         if (batch.length === 200) timer = setTimeout(read, 0)
         else if (['running', 'awaiting', 'paused', 'reconcile'].includes(run?.status ?? ''))
@@ -63,6 +108,7 @@ export function RunInspector({
     void read()
     return () => {
       closed = true
+      abort.abort()
       clearTimeout(timer)
     }
   }, [session.id, id, run?.status])
@@ -145,6 +191,12 @@ export function RunInspector({
                 ))}
             </section>
           )}
+          {session.state.id === run.id &&
+            session.state.approvals?.some((a) => a.decision === undefined) && (
+              <div className="mb-3 rounded-md border p-2 text-xs text-warning">
+                有待处理审批或提问，请在会话消息中作答。详情不创建新审批。
+              </div>
+            )}
           <h3 className="mb-2 font-medium">执行事件</h3>
           {error && (
             <p role="status" className="text-xs text-warning">
@@ -154,20 +206,11 @@ export function RunInspector({
           {events.length === 0 ? (
             <p className="text-xs text-muted-foreground">暂无事件</p>
           ) : (
-            events.map((event) => (
-              <details key={event.id} className="mb-1.5 rounded-lg border p-2 text-xs">
-                <summary className="cursor-pointer break-words">
-                  <span className="mr-2 text-muted-foreground">
-                    {new Date(event.createdAt).toLocaleTimeString('zh-CN')}
-                  </span>
-                  <span>{eventLabels[event.type] ?? event.type}</span>
-                  {eventLabels[event.type] && (
-                    <span className="ml-1 text-[10px] text-muted-foreground">{event.type}</span>
-                  )}
-                </summary>
-                <CodeOutput value={event.data} />
-              </details>
-            ))
+            <ol aria-label="真实执行时间线">
+              {events.map((event) => (
+                <TimelineRow key={event.id} event={event} />
+              ))}
+            </ol>
           )}
         </>
       )}

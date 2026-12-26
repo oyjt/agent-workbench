@@ -101,6 +101,11 @@ export async function startWebModel() {
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
+    const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
+    const wantsHistoryRead =
+      last?.role === 'user' &&
+      String(last.content).includes('历史延迟读取测试') &&
+      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'read_file')
     const wantsTool =
       last?.role === 'user' &&
       String(last.content).includes('工具') &&
@@ -110,43 +115,54 @@ export async function startWebModel() {
       id: 'tool_' + requests,
       type: 'function',
       function: {
-        name: wantsFetch
-          ? 'web_fetch'
-          : wantsQuestion
-            ? 'ask_user'
-            : wantsJob
-              ? 'start_job'
-              : wantsPlan
-                ? 'update_plan'
-                : wantsArtifact
-                  ? 'artifact_create'
-                  : 'replace_text',
-        arguments: JSON.stringify(
-          wantsFetch
-            ? { url: 'http://127.0.0.1/fetch-test' }
+        name: wantsHistoryRead
+          ? 'read_file'
+          : wantsFetch
+            ? 'web_fetch'
             : wantsQuestion
-              ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+              ? 'ask_user'
               : wantsJob
-                ? { name: 'check' }
+                ? 'start_job'
                 : wantsPlan
-                  ? {
-                      items: [
-                        { id: 'read', title: '阅读需求', status: 'succeeded' },
-                        { id: 'verify', title: '检查结果', status: 'pending' },
-                      ],
-                    }
+                  ? 'update_plan'
                   : wantsArtifact
+                    ? 'artifact_create'
+                    : wantsCreateFile
+                      ? 'create_file'
+                      : 'replace_text',
+        arguments: JSON.stringify(
+          wantsHistoryRead
+            ? { path: 'history-large.txt' }
+            : wantsFetch
+              ? { url: 'http://127.0.0.1/fetch-test' }
+              : wantsQuestion
+                ? { question: '请选择实施方案', options: ['方案 A', '方案 B'], allowCustom: false }
+                : wantsJob
+                  ? { name: 'check' }
+                  : wantsPlan
                     ? {
-                        name: '交付.md',
-                        content:
-                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
+                        items: [
+                          { id: 'read', title: '阅读需求', status: 'succeeded' },
+                          { id: 'verify', title: '检查结果', status: 'pending' },
+                        ],
                       }
-                    : {
-                        path: 'sample.txt',
-                        expectedSha: fixtureHash,
-                        oldText: 'version=1',
-                        newText: 'version=2',
-                      }
+                    : wantsArtifact
+                      ? {
+                          name: '交付.md',
+                          content:
+                            '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
+                        }
+                      : wantsCreateFile
+                        ? {
+                            path: 'file-diff-fixture-' + requests + '.txt',
+                            text: 'first line\nsecond line\n',
+                          }
+                        : {
+                            path: 'sample.txt',
+                            expectedSha: fixtureHash,
+                            oldText: 'version=1',
+                            newText: 'version=2',
+                          }
         ),
       },
     }
@@ -208,7 +224,14 @@ export async function startWebModel() {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsFetch || wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsArtifact
+        wantsHistoryRead ||
+        wantsFetch ||
+        wantsTool ||
+        wantsPlan ||
+        wantsJob ||
+        wantsQuestion ||
+        wantsArtifact ||
+        wantsCreateFile
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],

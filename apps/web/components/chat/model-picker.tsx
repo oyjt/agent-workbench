@@ -13,11 +13,15 @@ export function ModelPicker({
   value,
   disabled,
   onChange,
+  label = '新会话模型',
+  inputId = 'new-model',
 }: {
   profiles: PublicProfile[]
   value: string
   disabled: boolean
   onChange: (id: string) => void
+  label?: string
+  inputId?: string
 }) {
   const [query, setQuery] = useState('')
   const matches = profiles.filter((profile) =>
@@ -36,7 +40,7 @@ export function ModelPicker({
   const selected = profiles.find((profile) => profile.id === value)
   return (
     <div className="mb-2 text-xs text-muted-foreground">
-      <label htmlFor="new-model">新会话模型</label>
+      <label htmlFor={inputId}>{label}</label>
       {profiles.length > 1 && (
         <input
           aria-label="搜索模型"
@@ -48,13 +52,18 @@ export function ModelPicker({
         />
       )}
       <select
-        id="new-model"
-        aria-label="新会话模型"
+        id={inputId}
+        aria-label={label}
         className="aw-field mt-1 h-8 py-1 text-xs text-foreground"
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       >
+        {!value && (
+          <option value="" disabled>
+            请选择模型
+          </option>
+        )}
         {[...groups.entries()].map(([provider, items]) => (
           <optgroup key={provider} label={providerNames[provider] ?? provider}>
             {items.map((profile) => (

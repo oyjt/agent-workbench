@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
-import type { Entry } from '../../lib/api.ts'
+import { api, path, type Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { CodeOutput } from '../code-output.tsx'
 import { withLiveSources } from '../../lib/search-sources.ts'
@@ -65,7 +65,7 @@ export function liveEntries(message: UIMessage): Entry[] {
       role: 'tool',
       text: '工具 ' + getToolName(part) + ' · ' + toolStatus(part.state),
       toolName: getToolName(part),
-      input: part.input,
+      input: ['replace_text', 'create_file'].includes(getToolName(part)) ? undefined : part.input,
       toolState: part.state,
       callId: part.toolCallId,
     }
@@ -96,7 +96,7 @@ export function liveEntries(message: UIMessage): Entry[] {
   return withLiveSources(entries)
 }
 
-function ReasoningCard({ entry }: { entry: Entry }) {
+function ReasoningCard({ entry, historyId }: { entry: Entry; historyId?: string }) {
   const thinking = entry.reasoningState === 'streaming'
   const started = useRef(Date.now())
   const [duration, setDuration] = useState<number | undefined>(entry.durationMs)
@@ -120,6 +120,7 @@ function ReasoningCard({ entry }: { entry: Entry }) {
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
+      id={historyId}
       data-role="reasoning"
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
@@ -161,17 +162,44 @@ function ToolState({ state }: { state?: string }) {
 export const Message = memo(function Message({
   entry,
   streaming = false,
+  historyId,
+  sessionId,
   onBranch,
   onRetry,
   versions,
 }: {
   entry: Entry
   streaming?: boolean
+  historyId?: string
+  sessionId?: string
   onBranch?: () => void
   onRetry?: () => void
   versions?: { index: number; count: number; onSelect: (index: number) => void }
 }) {
   const [copied, setCopied] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [loaded, setLoaded] = useState<{ ref: string; output: unknown }>()
+  const [outputError, setOutputError] = useState('')
+  const [retryOutput, setRetryOutput] = useState(0)
+  const outputRef = entry.outputRef
+  useEffect(() => {
+    if (!expanded || !outputRef || !sessionId || loaded?.ref === outputRef) return
+    const abort = new AbortController()
+    setOutputError('')
+    void api<{ output: unknown }>(
+      path(sessionId) + '/history-output?ref=' + encodeURIComponent(outputRef),
+      undefined,
+      abort.signal
+    )
+      .then((result) => {
+        if (!abort.signal.aborted) setLoaded({ ref: outputRef, output: result.output })
+      })
+      .catch((error) => {
+        if (!abort.signal.aborted) setOutputError(error.message)
+      })
+    return () => abort.abort()
+  }, [expanded, outputRef, sessionId, loaded?.ref, retryOutput])
+  const output = outputRef ? (loaded?.ref === outputRef ? loaded.output : undefined) : entry.output
   const links = !!entry.sources?.length && (
     <div className="mt-2 flex flex-wrap gap-2">
       {entry.sources.map((source, index) => (
@@ -191,10 +219,10 @@ export const Message = memo(function Message({
       ))}
     </div>
   )
-  if (entry.role === 'reasoning') return <ReasoningCard entry={entry} />
+  if (entry.role === 'reasoning') return <ReasoningCard entry={entry} historyId={historyId} />
   if (entry.role === 'sources')
     return (
-      <div className="aw-trace text-xs text-muted-foreground">
+      <div id={historyId} className="aw-trace text-xs text-muted-foreground">
         <span>来源</span>
         {links}
       </div>
@@ -202,10 +230,12 @@ export const Message = memo(function Message({
   if (entry.role === 'tool' || entry.role === 'context') {
     const name = entry.toolName
     const target = name ? toolInput(name, entry.input) : undefined
-    const reason = entry.toolState === 'output-error' ? toolOutput(entry.output) : undefined
+    const reason = entry.toolState === 'output-error' ? toolOutput(output) : undefined
     return (
       <details
         className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
+        id={historyId}
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
         data-tool-call={entry.callId}
         data-tool-state={entry.toolState}
       >
@@ -243,26 +273,47 @@ export const Message = memo(function Message({
           </div>
           <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
         </summary>
-        <div className="mt-2 space-y-2">
-          {entry.role === 'context' ? (
-            <CodeOutput value={entry.text} />
-          ) : (
-            <>
-              {name && <p className="text-[11px] text-muted-foreground">{name}</p>}
-              {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
-              {entry.output !== undefined && (
-                <CodeOutput title="输出" value={toolOutput(entry.output)} />
-              )}
-              {links}
-            </>
-          )}
-        </div>
+        {expanded && (
+          <div className="mt-2 space-y-2">
+            {entry.role === 'context' ? (
+              <CodeOutput value={entry.text} />
+            ) : (
+              <>
+                {name && <p className="text-[11px] text-muted-foreground">{name}</p>}
+                {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
+                {output !== undefined ? (
+                  <CodeOutput title="输出" value={toolOutput(output)} />
+                ) : (
+                  outputRef &&
+                  (outputError ? (
+                    <div role="alert">
+                      {outputError}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setRetryOutput((n) => n + 1)}
+                      >
+                        重试
+                      </Button>
+                    </div>
+                  ) : (
+                    <p role="status">
+                      正在读取工具结果（{Math.ceil((entry.outputBytes ?? 0) / 1024)} KiB）…
+                    </p>
+                  ))
+                )}
+                {links}
+              </>
+            )}
+          </div>
+        )}
       </details>
     )
   }
   const user = entry.role === 'user'
   return (
     <article
+      id={historyId}
       className={
         'aw-message group flex min-w-0 items-start gap-2.5 rounded-xl py-1 ' +
         (user ? 'justify-end' : '')
