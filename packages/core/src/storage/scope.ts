@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { fingerprintTools, type ToolSet } from 'ai'
 import type { Config, ModelProfile } from '../config/index.ts'
 import { loadSearchSettings } from '../config/search.ts'
-import { resolvePreset, presetPolicy } from '../presets/index.ts'
+import { resolvePreset, presetPolicy, allowsTool } from '../presets/index.ts'
 import { readPolicy, registeredPermission } from '../policy/index.ts'
 import { supportsNativeSearch } from '../providers/index.ts'
 
@@ -79,6 +79,7 @@ export async function modelBinding(
   const nativeAllowed =
     loadSearchSettings(env).provider === 'native' &&
     preset.tools !== 'no-external' &&
+    allowsTool(env, 'web_search') &&
     registeredPermission('web_search', policy, undefined, true) === 'allow' &&
     supportsNativeSearch(config)
   // Native provider-executed search is not part of the base local tool fingerprint.

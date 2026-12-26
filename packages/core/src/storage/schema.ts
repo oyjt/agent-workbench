@@ -18,6 +18,9 @@ export function initializeSchema(db: DatabaseSync) {
         parent_session TEXT,parent_message INTEGER,messages TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL,updated INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_list ON sessions(archived,pinned DESC,updated DESC);
+      CREATE TABLE IF NOT EXISTS session_presets(
+        session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, preset TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS session_model_bindings(
         session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
         safety_scope TEXT NOT NULL, service_scope TEXT NOT NULL
@@ -59,6 +62,9 @@ export function initializeSchema(db: DatabaseSync) {
         UNIQUE(session,name)
       );
       CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5(id UNINDEXED,scope UNINDEXED,text,created UNINDEXED,tokenize='trigram');
+      CREATE TABLE IF NOT EXISTS memory_metadata(
+        id TEXT PRIMARY KEY,source_session TEXT,edited_session TEXT,updated INTEGER NOT NULL,version INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS tool_timings(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,
         tool TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,duration INTEGER,

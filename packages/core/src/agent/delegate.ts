@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { tool, type LanguageModel, type ToolSet } from 'ai'
 import { z } from 'zod'
+import { configuredPreset } from '../presets/index.ts'
 import { runLimits } from './limits.ts'
 import { permission } from '../policy/index.ts'
 import type { AppStore, ChatRun } from '../storage/index.ts'
@@ -40,7 +41,13 @@ export function delegateTool(
           ([name]) => readonlyTools.has(name) && permission(name, env.tools, env.policy) === 'allow'
         )
       )
-      const childEnv: Environment = { tools, policy: env.policy, close: async () => {} }
+      const childEnv: Environment = {
+        tools,
+        policy: env.policy,
+        allowedTools:
+          env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined),
+        close: async () => {},
+      }
       const children = tasks.map((task) => {
         const session = randomUUID()
         store.ensureSession(session, 'child:' + run.id)

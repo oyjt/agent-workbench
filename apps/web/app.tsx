@@ -1,3 +1,4 @@
+import type { PresetId } from '@agent-workbench/protocol/api'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { DefaultChatTransport, readUIMessageStream, type UIMessage } from 'ai/ui'
@@ -96,9 +97,11 @@ function App() {
     [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
+    [approvalTarget, setApprovalTarget] = useState<{ session: string; run: string }>(),
     [controlBusy, setControlBusy] = useState(false),
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
+    [chosenPreset, setChosenPreset] = useState<PresetId>('general'),
     [searchOpen, setSearchOpen] = useState(false),
     [searchArchived, setSearchArchived] = useState(false),
     [query, setQuery] = useState(''),
@@ -158,6 +161,7 @@ function App() {
   }, [prompt, attachments])
   const profileChoice = useRef<string>(''),
     workspaceChoice = useRef<string>(''),
+    presetChoice = useRef<PresetId | undefined>(undefined),
     busyRef = useRef(false),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
@@ -306,14 +310,19 @@ function App() {
       workspaceChoice.current = result.defaultWorkspace ?? ''
       setChosenWorkspace(workspaceChoice.current)
     }
+    if (!presetChoice.current || !result.presets?.some((p) => p.id === presetChoice.current)) {
+      presetChoice.current = result.defaultPreset ?? 'general'
+      setChosenPreset(presetChoice.current)
+    }
     return result
   }, [])
   const fail = (error: unknown) =>
     setNotice(error instanceof Error ? error.message : '操作失败，请检查本地服务')
   const select = useCallback(
-    async (id: string, searchQuery?: string) => {
+    async (id: string, searchLocator?: string, approvalRun?: string) => {
       if (busyRef.current || !confirmArtifact()) return
       artifactDirty.current = false
+      setApprovalTarget(undefined)
       const generation = ++selectionGeneration.current
       const old = currentRef.current?.id
       if (old && old !== id) {
@@ -334,8 +343,8 @@ function App() {
         if (drafts.current.size > 32) drafts.current.delete(drafts.current.keys().next().value!)
       }
       const session = await api<Session>(paged(path(id)))
-      const match = searchQuery?.trim()
-        ? await api<HistoryPage>(path(id) + '/history?q=' + encodeURIComponent(searchQuery.trim()))
+      const match = searchLocator
+        ? await api<HistoryPage>(path(id) + '/history?locate=' + encodeURIComponent(searchLocator))
         : undefined
       if (generation !== selectionGeneration.current) return
       const sameModel = session.model?.id === currentRef.current?.model?.id
@@ -346,7 +355,19 @@ function App() {
       historyPosition.current = undefined
       const cached = historyCache.current.get(id)
       const latest = latestWindow(session)
-      if (match?.matchIndex !== undefined) {
+      if (approvalRun) {
+        update(session)
+        setHistoryWindow(latest)
+        if (
+          !session.readOnly &&
+          !session.archived &&
+          session.state.id === approvalRun &&
+          session.state.status === 'awaiting' &&
+          session.state.approvals?.some((a) => a.decision === undefined)
+        )
+          setApprovalTarget({ session: id, run: approvalRun })
+        else setNotice('审批状态已变化或会话为只读，请查看当前会话。')
+      } else if (match?.matchIndex !== undefined) {
         historyPosition.current = { match: match.matchIndex }
         update(session)
         setHistoryWindow({ ...match, id })
@@ -386,6 +407,7 @@ function App() {
       const result = await api<Session>(paged('/api/sessions'), {
         profile: profileChoice.current || undefined,
         workspace: workspaceChoice.current || undefined,
+        preset: presetChoice.current,
       })
       await select(result.id)
       return result
@@ -686,6 +708,7 @@ function App() {
     const imported = await api<Session>(paged('/api/sessions/import'), {
       profile: profileChoice.current || undefined,
       workspace: workspaceChoice.current || undefined,
+      preset: presetChoice.current,
       transcript,
     })
     resetFilter()
@@ -831,6 +854,23 @@ function App() {
       ? (current.state.approvals ?? [])
       : []
   const pendingApprovals = displayedApprovals.some((approval) => approval.decision === undefined)
+  useEffect(() => {
+    if (!approvalTarget || current?.id !== approvalTarget.session) return
+    if (current.state.id !== approvalTarget.run || !pendingApprovals) {
+      setApprovalTarget(undefined)
+      setNotice('审批状态已变化，请查看当前会话。')
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      stopScroll()
+      const region = document.getElementById('approval')
+      region?.focus({ preventScroll: true })
+      region?.scrollIntoView({ block: 'nearest' })
+      setApprovalTarget(undefined)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [approvalTarget, current?.id, current?.state.id, pendingApprovals, stopScroll])
+
   const primaryAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'
@@ -1085,14 +1125,14 @@ function App() {
         initialArchived={searchArchived}
         open={searchOpen}
         onOpen={setSearchOpen}
-        onSelect={(id, query) => void select(id, query).catch(fail)}
+        onSelect={(id, locator) => void select(id, locator).catch(fail)}
         busy={busy}
         onRestore={(session) => sessionAction(session, 'archive')}
       />
       <WorkbenchCenter
         current={current}
         busy={busy}
-        onSelect={(id) => void select(id).catch(fail)}
+        onSelect={(id, approvalRun) => void select(id, undefined, approvalRun).catch(fail)}
         requested={
           extension && extension.kind !== 'tools'
             ? { kind: extension.kind, seq: extension.seq }
@@ -1311,6 +1351,7 @@ function App() {
                         <Message
                           entry={entry}
                           historyId={'history-' + (historyStart + index)}
+                          searchTarget={visibleWindow?.matchIndex === historyStart + index}
                           sessionId={current.id}
                           key={current.id + ':' + (historyStart + index)}
                           onBranch={
@@ -1390,6 +1431,7 @@ function App() {
                   {displayedApprovals.length > 0 && (
                     <div
                       id="approval"
+                      tabIndex={-1}
                       aria-label="待处理的工具审批"
                       className="aw-trace space-y-1.5"
                     >
@@ -1600,8 +1642,12 @@ function App() {
                               aria-label="新会话配置"
                               className="aw-action text-xs font-normal"
                             >
-                              {listing.profiles.find((p) => p.id === chosenProfile)?.label ??
+                              {current?.model?.label ??
+                                listing.profiles.find((p) => p.id === chosenProfile)?.label ??
                                 '默认'}
+                              {current?.preset && current.preset !== 'general'
+                                ? ' · ' + current.preset
+                                : ''}
                               <ChevronDown size={12} />
                             </Button>
                           </Popover.Trigger>
@@ -1612,6 +1658,67 @@ function App() {
                               align="end"
                               className="z-40 w-64 max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-lg"
                             >
+                              {listing.presets && listing.presets.length > 0 && (
+                                <label className="block mb-2 text-xs text-muted-foreground">
+                                  Agent 预设
+                                  <select
+                                    aria-label="新会话 Agent 预设"
+                                    className="aw-field"
+                                    value={chosenPreset}
+                                    disabled={creating || busy}
+                                    onChange={(e) => {
+                                      const option = listing.presets?.find(
+                                        (p) => p.id === e.target.value
+                                      )
+                                      if (!option) return
+                                      if (
+                                        option.profile &&
+                                        !listing.profiles?.some(
+                                          (p) => p.id === option.profile && p.available
+                                        )
+                                      ) {
+                                        fail(
+                                          Error('此预设首选模型不可用，请先在设置中指定有效模型')
+                                        )
+                                        return
+                                      }
+                                      const previousPreset = presetChoice.current,
+                                        previousProfile = profileChoice.current
+                                      const rollback = () => {
+                                        presetChoice.current = previousPreset
+                                        setChosenPreset(previousPreset ?? 'general')
+                                        profileChoice.current = previousProfile
+                                        setChosenProfile(previousProfile)
+                                      }
+                                      presetChoice.current = option.id
+                                      setChosenPreset(option.id)
+                                      if (option.profile) {
+                                        profileChoice.current = option.profile
+                                        setChosenProfile(option.profile)
+                                      }
+                                      void newChat()
+                                        .then((created) => {
+                                          if (!created) {
+                                            rollback()
+                                            return
+                                          }
+                                          setPrompt(prompt)
+                                          setAttachments(attachments)
+                                        })
+                                        .catch((error) => {
+                                          rollback()
+                                          fail(error)
+                                        })
+                                    }}
+                                  >
+                                    {listing.presets.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
                               <ModelPicker
                                 profiles={listing.profiles}
                                 value={chosenProfile}

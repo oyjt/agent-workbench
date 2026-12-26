@@ -7,7 +7,12 @@ import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, tool } from 'ai'
 import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import { listMemory, saveMemory, deleteMemory } from '@agent-workbench/core/storage/memory'
+import {
+  listMemory,
+  saveMemory,
+  editMemory,
+  deleteMemory,
+} from '@agent-workbench/core/storage/memory'
 import { listTasks } from '@agent-workbench/core/storage/task-center'
 import { streamChat } from '@agent-workbench/core/agent/chat'
 import { guardedTools } from '@agent-workbench/core/tools/effect-guard'
@@ -54,7 +59,7 @@ it('用户通过 HTTP 保存删除记忆，Agent 仅搜索本 scope，真实 SDK
     mountWorkbenchCenter(app, store, (id) => store.session(id))
     const response = await app.request('/api/sessions/a/memory', {
       method: 'POST',
-      body: JSON.stringify({ text: '前端项目文档使用中文' }),
+      body: JSON.stringify({ text: '前端项目文档使用中文', confirmed: true }),
       headers: { 'content-type': 'application/json' },
     })
     expect(response.status).toBe(201)
@@ -257,6 +262,127 @@ it('工具耗时仅记录实际执行，不计审批拒绝或缓存复用，失�
       )
       .run(run.id, run.attempts, 'crash', 'read_file', Date.now())
     expect(store.usage('s').toolTimings[0]).toMatchObject({ status: 'started', durationMs: null })
+  } finally {
+    store.close()
+  }
+})
+
+it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久化', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-memory-edit-')),
+    db = join(dir, 'db')
+  let store = new AppStore(db)
+  try {
+    for (const id of ['a', 'b', 'c']) store.ensureSession(id, id === 'c' ? 'other' : 'same')
+    store.updateSession('a', { title: '来源会话' })
+    store.updateSession('b', { title: '编辑会话' })
+    const app = new Hono()
+    app.onError((_, c) => c.json({ error: 'invalid' }, 400))
+    mountWorkbenchCenter(app, store, (id) => store.session(id))
+    const request = (id: string, suffix: string, body: unknown) =>
+      app.request('/api/sessions/' + id + '/memory' + suffix, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json' },
+      })
+    expect((await request('a', '', { text: '未确认' })).status).toBe(400)
+    const created = await request('a', '', { text: '项目偏好原始正文', confirmed: true })
+    expect(created.status).toBe(201)
+    const first = await created.json()
+    expect(first).toMatchObject({
+      version: 1,
+      scope: 'configuration',
+      source: { kind: 'user', session: 'a', title: '来源会话' },
+    })
+    const uri = '/' + first.id + '/edit'
+    expect((await request('b', uri, { text: '未确认修改', expectedVersion: 1 })).status).toBe(400)
+    expect(
+      (await request('c', uri, { text: '跨 scope 修改', expectedVersion: 1, confirmed: true }))
+        .status
+    ).toBe(400)
+    const updated = await request('b', uri, {
+      text: '更新之后的中文正文',
+      expectedVersion: 1,
+      confirmed: true,
+    })
+    expect(updated.status).toBe(200)
+    const second = await updated.json()
+    expect(second).toMatchObject({
+      id: first.id,
+      version: 2,
+      source: { session: 'a', title: '来源会话' },
+      lastEdited: { session: 'b', title: '编辑会话' },
+    })
+    expect(
+      (await request('b', uri, { text: '过期覆盖', expectedVersion: 1, confirmed: true })).status
+    ).toBe(400)
+    expect(() => editMemory(store, 'b', first.id, 'password: secret123', 2)).toThrow()
+    saveMemory(store, 'a', '已存在记忆')
+    expect(() => editMemory(store, 'b', first.id, '已存在记忆', 2)).toThrow()
+    expect(listMemory(store, 'a', '原始正文')).toEqual([])
+    expect(listMemory(store, 'b', '更新之后')).toEqual([second])
+    expect(listMemory(store, 'c', '更新之后')).toEqual([])
+    store.close()
+    store = new AppStore(db)
+    expect(listMemory(store, 'a', '更新之后')).toEqual([second])
+    expect(deleteMemory(store, 'b', first.id)).toBe(true)
+    expect(
+      store.db.prepare('SELECT id FROM memory_metadata WHERE id=?').get(first.id)
+    ).toBeUndefined()
+  } finally {
+    store.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重放', async () => {
+  const store = new AppStore()
+  try {
+    for (const id of ['approval', 'paused', 'failed-job', 'completed'])
+      store.ensureSession(id, 'scope')
+    const pending = store.start('approval', '审批真实任务')
+    store.waiting(pending, pending.messages, [
+      {
+        id: 'approval-id',
+        toolCallId: 'approval-call',
+        tool: 'write',
+        input: { token: 'not-visible' },
+      },
+    ])
+    const paused = store.start('paused', '暂停任务')
+    store.pause(paused)
+    const running = store.start('failed-job', '失败命令任务')
+    const job = store.createJob(running, 'check')
+    store.finishJob(job, 'failed', { message: 'hidden-result' })
+    store.pause(running)
+    for (let i = 0; i < 105; i++) {
+      const completed = store.start('completed', '完成' + i)
+      store.complete(completed, completed.messages)
+    }
+    const app = new Hono()
+    app.onError((_, c) => c.json({ error: 'invalid' }, 400))
+    mountWorkbenchCenter(app, store, (id) => store.session(id))
+    const get = async (q: string) =>
+      (await (await app.request('/api/tasks?' + q)).json()) as ReturnType<typeof listTasks>
+    const approvals = await get('status=approval&kind=run')
+    expect(approvals).toEqual([
+      expect.objectContaining({ id: pending.id, status: 'awaiting', pendingApprovals: 1 }),
+    ])
+    expect(await get('status=approval&kind=job')).toEqual([])
+    expect(await get('status=attention&kind=job')).toEqual([
+      expect.objectContaining({ id: job, status: 'failed' }),
+    ])
+    expect(await get('status=attention&kind=run')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: paused.id, status: 'paused' })])
+    )
+    const finished = await get('status=finished&kind=run')
+    expect(finished).toHaveLength(100)
+    expect(finished.every((item) => item.status === 'completed')).toBe(true)
+    expect(JSON.stringify(await get('status=all&kind=all'))).not.toMatch(
+      /not-visible|hidden-result/
+    )
+    expect(store.state('approval').status).toBe('awaiting')
+    expect(store.state('paused').status).toBe('paused')
+    expect((await app.request('/api/tasks?status=fiction')).status).toBe(400)
   } finally {
     store.close()
   }

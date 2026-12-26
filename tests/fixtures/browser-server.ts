@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { startWebModel, fixtureText } from './web-model.ts'
 const dir = await mkdtemp(join(tmpdir(), 'aw-browser-'))
@@ -62,6 +63,29 @@ await writeFile(
     ],
   })
 )
+const skills = join(dir, 'skills'),
+  mcpConfig = join(dir, 'mcp.json')
+await mkdir(join(skills, 'browser-skill'), { recursive: true })
+await mkdir(join(skills, 'invalid-skill'), { recursive: true })
+await writeFile(
+  join(skills, 'browser-skill', 'SKILL.md'),
+  '---\nname: browser-skill\ndescription: 浏览器技能校验\n---\n技能正文 <script>doNotExecute()</script>'
+)
+await writeFile(join(skills, 'invalid-skill', 'SKILL.md'), '无元数据')
+await writeFile(
+  mcpConfig,
+  JSON.stringify({
+    servers: [
+      {
+        name: 'fixture',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
+        env: {},
+      },
+    ],
+  })
+)
 const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
   env: {
     ...process.env,
@@ -83,8 +107,8 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
       check: [process.execPath, '-e', 'setTimeout(()=>console.log("browser-job-ok"),700)'],
     }),
     AGENT_SEARCH_PROVIDER: 'native',
-    AGENT_MCP_CONFIG: '',
-    AGENT_SKILLS_DIR: '',
+    AGENT_MCP_CONFIG: mcpConfig,
+    AGENT_SKILLS_DIR: skills,
     AGENT_EXTENSIONS: '',
     AGENT_TRUST_LOCAL_EXTENSIONS: '',
     AGENT_PRESET: 'general',

@@ -2,6 +2,8 @@ import { useRef, useState, useEffect, type ReactNode } from 'react'
 import { FileUp, Plus, Settings2, Trash2 } from 'lucide-react'
 import {
   type ModelSetting,
+  type PresetCustomization,
+  type PresetId,
   reasoningEffortSchema,
   type Settings,
   type WorkspaceSetting,
@@ -47,9 +49,9 @@ export function SettingsDialog({
 }) {
   const [open, setOpen] = useState(false),
     [settings, setSettings] = useState<Settings>()
-  const [tab, setTab] = useState<'models' | 'workspaces' | 'search' | 'data' | 'appearance'>(
-      'models'
-    ),
+  const [tab, setTab] = useState<
+      'models' | 'workspaces' | 'search' | 'presets' | 'data' | 'appearance'
+    >('models'),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   useEffect(() => {
@@ -77,7 +79,13 @@ export function SettingsDialog({
     setError('')
     setBusy(true)
     try {
-      setSettings(await api<Settings>('/api/settings'))
+      const next = await api<Settings>('/api/settings')
+      setSettings(next)
+      setPresetId((id) =>
+        next.presetOptions?.some((p) => p.id === id)
+          ? id
+          : (next.presetOptions?.[0]?.id ?? 'general')
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : '无法读取配置')
     } finally {
@@ -107,6 +115,12 @@ export function SettingsDialog({
             ),
           },
         }
+    )
+  const [presetId, setPresetId] = useState<PresetId>('general')
+  const patchPreset = (id: PresetId, patch: Partial<PresetCustomization>) =>
+    setSettings(
+      (old) =>
+        old && { ...old, presets: { ...old.presets, [id]: { ...old.presets?.[id], ...patch } } }
     )
   const [testResult, setTestResult] = useState('')
   function patchSearch(patch: Partial<SearchSettings>) {
@@ -203,6 +217,13 @@ export function SettingsDialog({
               </Button>
               <Button
                 className="justify-start"
+                variant={tab === 'presets' ? 'secondary' : 'ghost'}
+                onClick={() => selectTab('presets')}
+              >
+                Agent 预设
+              </Button>
+              <Button
+                className="justify-start"
                 variant={tab === 'appearance' ? 'secondary' : 'ghost'}
                 onClick={() => selectTab('appearance')}
               >
@@ -222,6 +243,111 @@ export function SettingsDialog({
                 <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">
                   {error}
                 </p>
+              )}
+              {settings && tab === 'presets' && (
+                <section className="space-y-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    预设仅用于新会话；工具与技能可进一步限制，不会绕过启动权限、工作区和审批。已有会话绑定旧配置，变更后可能只读。
+                  </p>
+                  <Field label="预设">
+                    <select
+                      aria-label="编辑 Agent 预设"
+                      className={inputClass}
+                      value={presetId}
+                      onChange={(e) => setPresetId(e.target.value as PresetId)}
+                    >
+                      {settings.presetOptions?.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="提示词">
+                    <textarea
+                      aria-label="预设提示词"
+                      className="aw-field mt-1 min-h-24"
+                      maxLength={8000}
+                      value={settings.presets?.[presetId]?.prompt ?? ''}
+                      onChange={(e) =>
+                        patchPreset(presetId, { prompt: e.target.value || undefined })
+                      }
+                    />
+                  </Field>
+                  <Field label="首选模型">
+                    <select
+                      aria-label="预设首选模型"
+                      className={inputClass}
+                      value={settings.presets?.[presetId]?.profile ?? ''}
+                      onChange={(e) =>
+                        patchPreset(presetId, { profile: e.target.value || undefined })
+                      }
+                    >
+                      <option value="">继承默认模型</option>
+                      {settings.models.profiles.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {(['skills', 'tools'] as const).map((field) => (
+                    <div className="space-y-1" key={field}>
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={settings.presets?.[presetId]?.[field] !== undefined}
+                          onChange={(e) =>
+                            patchPreset(presetId, { [field]: e.target.checked ? [] : undefined })
+                          }
+                        />
+                        限制 {field === 'skills' ? 'Skills' : '工具'}（空名单表示禁用）
+                      </label>
+                      {settings.presets?.[presetId]?.[field] !== undefined && (
+                        <Field label="每行一个已注册名称">
+                          <textarea
+                            className="aw-field mt-1 min-h-16"
+                            aria-label={field === 'skills' ? '预设 Skills 名单' : '预设工具名单'}
+                            key={presetId + field}
+                            defaultValue={settings.presets[presetId]?.[field]?.join('\n')}
+                            onChange={(e) =>
+                              patchPreset(presetId, {
+                                [field]: [...new Set(e.target.value.split(/\s+/).filter(Boolean))],
+                              })
+                            }
+                          />
+                        </Field>
+                      )}
+                    </div>
+                  ))}
+                  <div className="grid grid-cols-2 gap-3">
+                    {(
+                      [
+                        ['steps', '最大步骤', 1, 32],
+                        ['output', '最大输出 Token', 64, 1000000],
+                        ['tokens', '运行 Token 预算', 1, 10000000],
+                        ['timeout', '超时（ms）', 1000, 900000],
+                      ] as const
+                    ).map(([field, label, min, max]) => (
+                      <Field key={field} label={label}>
+                        <input
+                          aria-label={'预设' + label}
+                          type="number"
+                          min={min}
+                          max={max}
+                          className={inputClass}
+                          placeholder="继承上限"
+                          value={settings.presets?.[presetId]?.[field] ?? ''}
+                          onChange={(e) =>
+                            patchPreset(presetId, {
+                              [field]: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                        />
+                      </Field>
+                    ))}
+                  </div>
+                </section>
               )}
               {settings && tab === 'models' && (
                 <>

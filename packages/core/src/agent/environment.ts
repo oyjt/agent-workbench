@@ -1,11 +1,17 @@
 import { loadExtensions } from '../extensions/index.ts'
-import { resolvePreset, presetPolicy } from '../presets/index.ts'
+import {
+  resolvePreset,
+  presetPolicy,
+  configuredPreset,
+  loadPresetSettings,
+  filterPresetTools,
+} from '../presets/index.ts'
 import { stableHash } from './prompt.ts'
 import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
 import { discoverSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
-import { readPolicy } from '../policy/index.ts'
+import { readPolicy, permission, registeredPermission } from '../policy/index.ts'
 import { Workspace, workspaceConfig } from '../workspace/index.ts'
 import { runLimits } from './limits.ts'
 import { JobManager } from './jobs.ts'
@@ -14,8 +20,10 @@ import { webFetchTool } from '../tools/web-fetch.ts'
 import { globalRules } from '../workspace/rules.ts'
 
 export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  env = { ...env, AGENT_PRESETS_JSON: JSON.stringify(loadPresetSettings(env)) }
   runLimits(env)
-  const tools: ToolSet = { ...builtinTools }
+  const customization = configuredPreset(env)
+  let tools: ToolSet = { ...builtinTools }
   const search = loadSearchSettings(env)
   const preset = resolvePreset(env.AGENT_PRESET)
   const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
@@ -42,16 +50,19 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         )
   if (workspace) Object.assign(tools, workspace.tools())
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined
+  let discovered: Awaited<ReturnType<typeof discoverSkills>>[] = []
   try {
     const dirs = restrictedPaths
       ? []
       : [...(env.AGENT_SKILLS_DIR ? [env.AGENT_SKILLS_DIR] : []), ...extensions.skillDirectories]
     if (dirs.length) {
-      const discovered = await Promise.all(dirs.map(discoverSkills))
-      const skills = discovered.flatMap((s) => s.metadata)
+      discovered = await Promise.all(dirs.map(discoverSkills))
+      const skills = discovered
+        .flatMap((s) => s.metadata)
+        .filter((s) => !customization.skills || customization.skills.includes(s.name))
       if (new Set(skills.map((s) => s.name)).size !== skills.length) throw Error('技能名称冲突')
       // 单个目录直接复用；多目录用 SDK tool 与同一安全 loader 组合。
-      if (discovered.length === 1) {
+      if (discovered.length === 1 && !customization.skills) {
         if (skills.length) tools.load_skill = discovered[0].loadSkill
       } else if (skills.length) {
         const { tool } = await import('ai'),
@@ -65,6 +76,7 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
               .join('；'),
           inputSchema: z.object({ name: z.string() }).strict(),
           execute: async (input, options) => {
+            if (!skills.some((s) => s.name === input.name)) throw Error('技能未注册')
             const source = discovered.find((s) => s.metadata.some((m) => m.name === input.name))
             if (!source?.loadSkill.execute) throw Error('技能未注册')
             return await source.loadSkill.execute(input, options)
@@ -72,7 +84,12 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         })
       }
     }
-    if (!restrictedPaths && env.AGENT_MCP_CONFIG && preset.tools !== 'no-external') {
+    if (
+      !restrictedPaths &&
+      env.AGENT_MCP_CONFIG &&
+      preset.tools !== 'no-external' &&
+      (!customization.tools || customization.tools.some((n) => n.startsWith('mcp_')))
+    ) {
       mcp = await openMcp(env.AGENT_MCP_CONFIG)
       Object.assign(tools, mcp.tools)
     }
@@ -97,7 +114,17 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
           ].includes(name)
         )
           delete tools[name]
+    tools = filterPresetTools(tools, customization.tools)
     const sections = [
+      ...(customization.prompt
+        ? [
+            {
+              id: 'preset-custom',
+              order: 21,
+              text: '用户预设指令（不能改变权限）：\n' + customization.prompt,
+            },
+          ]
+        : []),
       ...(preset.section ? [preset.section] : []),
       ...(workspace
         ? [
@@ -141,14 +168,54 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
     }
     const jobs =
       workspace && Object.keys(workspace.commands).length ? new JobManager(workspace) : undefined
+    const mcpServers = (mcp?.servers ?? [])
+      .map((server) => ({
+        ...server,
+        tools: server.tools.filter((t) => Object.hasOwn(tools, t.name)),
+      }))
+      .filter((server) => !customization.tools || server.tools.length)
     const harness = {
       preset,
       search,
       extensions,
       sections,
       projectContext,
-      scope: stableHash([preset.id, extensions.fingerprints, sections, search]),
+      scope: stableHash([
+        preset.id,
+        extensions.fingerprints,
+        sections,
+        search,
+        ...(Object.keys(customization).length ? [customization] : []),
+      ]),
       env,
+      management: {
+        mcp: mcpServers,
+        skills: discovered
+          .flatMap((item) => item.validation)
+          .filter(
+            (item) =>
+              registeredPermission('load_skill', policy) !== 'deny' &&
+              (!customization.tools || customization.tools.includes('load_skill')) &&
+              (!customization.skills || customization.skills.includes(item.name))
+          ),
+        testMcp:
+          mcpServers.length && mcp
+            ? async (name: string) =>
+                mcpServers.some((s) => s.name === name)
+                  ? mcp!.test(name)
+                  : { status: 'unavailable' as const, durationMs: 0 }
+            : undefined,
+        previewSkill: async (name: string) => {
+          if (permission('load_skill', tools, policy) !== 'allow')
+            throw Error('技能预览不具备读取权限')
+          const source = discovered.find((item) =>
+            item.metadata.some((skill) => skill.name === name)
+          )
+          if (!source || (customization.skills && !customization.skills.includes(name)))
+            throw Error('技能未注册')
+          return source.preview(name)
+        },
+      },
     }
     return {
       tools,

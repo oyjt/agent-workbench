@@ -45,3 +45,11 @@ export type TaskCenterItem = {
   updatedAt: number
   pendingApprovals: number
 }
+
+export const taskFilterSchema = z
+  .object({
+    status: z.enum(['all', 'active', 'approval', 'attention', 'finished']).default('all'),
+    kind: z.enum(['all', 'run', 'job']).default('all'),
+  })
+  .strict()
+export type TaskFilter = z.infer<typeof taskFilterSchema>

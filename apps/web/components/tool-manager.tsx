@@ -1,41 +1,128 @@
-import { useState, useEffect } from 'react'
-import type { ToolInfo } from '@agent-workbench/protocol/search'
+import { useState, useEffect, useRef } from 'react'
+import type { ToolInfo, ManagementInfo, McpTestResult } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
+import { Button } from './ui/button.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
+const testLabels = {
+  connected: '握手与工具发现成功',
+  failed: '连接或工具发现失败',
+  changed: '服务端配置已变更，请重启服务重新确认',
+  unavailable: '服务不可用',
+}
 export function ToolManager({ session, request }: { session?: string; request?: number }) {
   const [open, setOpen] = useState(false),
     [items, setItems] = useState<ToolInfo[]>([]),
-    [error, setError] = useState('')
-  async function show() {
-    setOpen(true)
+    [management, setManagement] = useState<ManagementInfo>({ mcp: [], skills: [] }),
+    [tab, setTab] = useState<'tools' | 'mcp' | 'skills'>('tools'),
+    [results, setResults] = useState<Record<string, McpTestResult>>({}),
+    [testing, setTesting] = useState(''),
+    [preview, setPreview] = useState<{ name: string; content: string }>(),
+    [error, setError] = useState(''),
+    [loading, setLoading] = useState(false)
+  const generation = useRef(0)
+  const query = session ? '?session=' + encodeURIComponent(session) : ''
+  useEffect(() => {
+    if (request) setOpen(true)
+  }, [request])
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    generation.current++
+    setError('')
+    setItems([])
+    setManagement({ mcp: [], skills: [] })
+    setResults({})
+    setPreview(undefined)
+    setTesting('')
+    setLoading(true)
+    Promise.all([
+      api<{ tools: ToolInfo[] }>('/api/tools' + query, undefined, controller.signal),
+      api<ManagementInfo>('/api/tools/management' + query, undefined, controller.signal),
+    ])
+      .then(([res, details]) => {
+        setItems(res.tools)
+        setManagement(details)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError('无法读取当前工具列表')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => {
+      controller.abort()
+      generation.current++
+    }
+  }, [open, query, request])
+  async function test(name: string) {
+    const current = generation.current
+    setTesting(name)
     setError('')
     try {
-      const res = await api<{ tools: ToolInfo[] }>(
-        '/api/tools' + (session ? '?session=' + encodeURIComponent(session) : '')
-      )
-      setItems(res.tools)
+      const result = await api<McpTestResult>('/api/tools/mcp/test', { session, name })
+      if (generation.current === current) setResults((old) => ({ ...old, [name]: result }))
     } catch {
-      setError('无法读取当前工具列表')
+      if (generation.current === current)
+        setError('无法执行连接测试，请检查当前配置或等待其他测试完成')
+    } finally {
+      if (generation.current === current) setTesting('')
     }
   }
-  useEffect(() => {
-    if (request) void show()
-  }, [request])
+  async function inspect(name: string) {
+    const current = generation.current
+    setPreview(undefined)
+    setError('')
+    try {
+      const result = await api<{ content: string }>(
+        '/api/tools/skills/' + encodeURIComponent(name) + query
+      )
+      if (generation.current === current) setPreview({ name, content: result.content })
+    } catch {
+      if (generation.current === current) setError('技能无法预览（权限、文件变化或校验失败）')
+    }
+  }
   return (
-    <>
-      {' '}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[82dvh] overflow-auto sm:max-w-xl">
-          <DialogTitle>工具管理</DialogTitle>
-          <DialogDescription>
-            当前执行配置中已注册的工具。权限由服务端策略管理，运行时还会检查搜索模式、工作区和审批。
-          </DialogDescription>
-          {error && <p role="alert">{error}</p>}
-          {!items.length && !error && (
-            <p className="text-sm text-muted-foreground">无可用工具或正在读取。</p>
-          )}
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-h-[82dvh] overflow-auto sm:max-w-xl">
+        <DialogTitle>工具管理</DialogTitle>
+        <DialogDescription>
+          当前执行配置中已注册的工具。权限由服务端策略管理，运行时还会检查搜索模式、工作区和审批。
+        </DialogDescription>
+        <div className="flex gap-1 border-b" role="group" aria-label="工具管理分类">
+          {(
+            [
+              { id: 'tools', name: '工具' },
+              { id: 'mcp', name: 'MCP' },
+              { id: 'skills', name: 'Skills' },
+            ] as const
+          ).map((item) => (
+            <Button
+              key={item.id}
+              variant="ghost"
+              size="sm"
+              aria-pressed={tab === item.id}
+              className={tab === item.id ? 'border-b-2 border-foreground rounded-none' : ''}
+              onClick={() => {
+                setTab(item.id)
+                setError('')
+              }}
+            >
+              {item.name}
+            </Button>
+          ))}
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        {loading && <p className="text-sm text-muted-foreground">正在读取…</p>}
+        {tab === 'tools' && (
           <div className="divide-y">
+            {!items.length && !loading && (
+              <p className="text-sm text-muted-foreground">无可用工具。</p>
+            )}
             {items.map((item) => (
               <div className="py-3" key={item.name}>
                 <div className="flex items-center gap-2 text-sm font-medium">
@@ -49,8 +136,90 @@ export function ToolManager({ session, request }: { session?: string; request?: 
               </div>
             ))}
           </div>
-        </DialogContent>
-      </Dialog>
-    </>
+        )}
+        {tab === 'mcp' && (
+          <div className="space-y-3 text-sm">
+            <p className="text-xs text-muted-foreground">
+              以下为服务启动时发现的工具。测试会新建短连接（stdio
+              会启动已配置的进程），仅握手与发现工具，不执行工具。
+            </p>
+            {!management.mcp.length && !loading && (
+              <p>当前配置未注册 MCP 服务，或会话配置已失效。</p>
+            )}
+            {management.mcp.map((server) => (
+              <section key={server.name} className="rounded-lg border p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <strong>{server.name}</strong>
+                    <p className="text-xs text-muted-foreground">
+                      {server.transport} · 启动时发现 {server.tools.length} 个工具
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!!testing}
+                    onClick={() => void test(server.name)}
+                  >
+                    {testing === server.name ? '测试中…' : '测试连接'}
+                  </Button>
+                </div>
+                {results[server.name] && (
+                  <p role="status" className="text-xs">
+                    {testLabels[results[server.name].status]} · {results[server.name].durationMs}ms
+                    {results[server.name].toolCount !== undefined
+                      ? ' · 本页 ' +
+                        results[server.name].toolCount +
+                        ' 个工具' +
+                        (results[server.name].hasMore ? '（有后续页）' : '')
+                      : ''}
+                  </p>
+                )}
+                {server.tools.map((tool) => (
+                  <details key={tool.name} className="min-w-0 rounded border p-2">
+                    <summary className="cursor-pointer break-all">{tool.name} · Schema</summary>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      结构化字段预览（不包含默认值、示例等扩展属性）
+                    </p>
+                    <pre className="mt-2 whitespace-pre-wrap break-all text-xs">
+                      {tool.schema ?? '结构不可用或超过预览上限'}
+                    </pre>
+                  </details>
+                ))}
+              </section>
+            ))}
+          </div>
+        )}
+        {tab === 'skills' && (
+          <div className="space-y-3 text-sm">
+            <p className="text-xs text-muted-foreground">
+              技能来自受信任的服务端目录。这里仅校验元数据和预览文本，不执行技能。
+            </p>
+            {!management.skills.length && !loading && <p>当前配置没有可管理的技能。</p>}
+            {management.skills.map((skill) => (
+              <section key={skill.name + '-' + skill.valid} className="rounded-lg border p-3">
+                <div className="flex items-center gap-2 justify-between">
+                  <strong>{skill.name}</strong>
+                  <span className="text-xs text-muted-foreground">
+                    {skill.valid ? '校验通过' : '元数据无效或文件不可读'}
+                  </span>
+                  {skill.valid && (
+                    <Button variant="outline" size="sm" onClick={() => void inspect(skill.name)}>
+                      预览
+                    </Button>
+                  )}
+                </div>
+                {skill.description && <p className="text-xs mt-2">{skill.description}</p>}
+                {preview?.name === skill.name && (
+                  <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs rounded border p-2">
+                    {preview.content}
+                  </pre>
+                )}
+              </section>
+            ))}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }

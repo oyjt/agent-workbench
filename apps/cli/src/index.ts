@@ -13,6 +13,11 @@ import {
 } from '@agent-workbench/core/config/index'
 import { resolveWorkspace, workspaceEnvironment } from '@agent-workbench/core/config/workspaces'
 import { createModel } from '@agent-workbench/core/providers/index'
+import {
+  configuredPreset,
+  loadPresetSettings,
+  resolvePreset,
+} from '@agent-workbench/core/presets/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat, contextForTurn } from '@agent-workbench/core/agent/chat'
 import { runLimits } from '@agent-workbench/core/agent/limits'
@@ -72,9 +77,10 @@ async function main() {
     return
   }
   if (values.prompt !== undefined && values.resume) throw Error('参数冲突')
-  const workspace = resolveWorkspace(process.env, values.workspace),
-    profile = resolveProfile(process.env, values.profile),
-    runtimeEnv = profileEnvironment(workspaceEnvironment(process.env, workspace), profile),
+  const presetEnv = { ...process.env, AGENT_PRESETS_JSON: JSON.stringify(loadPresetSettings()) }
+  const workspace = resolveWorkspace(presetEnv, values.workspace),
+    profile = resolveProfile(presetEnv, values.profile ?? configuredPreset(presetEnv).profile),
+    runtimeEnv = profileEnvironment(workspaceEnvironment(presetEnv, workspace), profile),
     config = profile.config,
     model = createModel(config),
     budget = contextBudget(runtimeEnv.AGENT_CONTEXT_CHARS)
@@ -87,7 +93,8 @@ async function main() {
     scope,
     profile.id,
     workspace.id,
-    await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope)
+    await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope),
+    resolvePreset(runtimeEnv.AGENT_PRESET).id
   )
   let active: AbortController | undefined
   async function drive(input: string | undefined, ask?: Decision) {
@@ -297,7 +304,8 @@ async function main() {
             scope,
             profile.id,
             workspace.id,
-            await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope)
+            await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope),
+            resolvePreset(runtimeEnv.AGENT_PRESET).id
           )
           console.log('新会话：' + session)
         } else if (input === '/resume') await drive(undefined, ask)
