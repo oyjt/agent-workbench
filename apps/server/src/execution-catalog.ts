@@ -49,6 +49,8 @@ export type ExecutionConfig = {
   toolTypes: Record<string, string | undefined>
   tools: ToolInfo[]
   management?: NonNullable<Environment['harness']>['management']
+  workspaceBrowser?: NonNullable<Environment['harness']>['workspaceBrowser']
+  verifyScope?: () => Promise<boolean>
 }
 type Models = ReturnType<typeof loadProfiles>
 type Workspaces = ReturnType<typeof loadWorkspaces>
@@ -215,6 +217,14 @@ export class ExecutionCatalog {
               toolTypes,
               tools,
               management: initial.harness?.management,
+              workspaceBrowser: initial.harness?.workspaceBrowser,
+              verifyScope: async () =>
+                (await sessionScope(
+                  profile.config,
+                  initial.tools,
+                  runtime,
+                  initial.harness?.scope
+                )) === scope,
             })
           }
           // 非默认组合仅用于能力及指纹校验；首次运行再创建实际执行环境。

@@ -25,7 +25,12 @@ import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
-import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
+import {
+  attachmentPayloadSchema,
+  maxAttachments,
+  maxTextAttachmentBytes,
+  workspaceReferenceSchema,
+} from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import {
   chatModeSchema,
@@ -52,13 +57,21 @@ const inputSchema = z.discriminatedUnion('action', [
       action: z.literal('send'),
       text: z.string().trim().max(32_000),
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
+      workspaceReferences: z.array(workspaceReferenceSchema).max(maxAttachments).optional(),
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
       expectedCompletedRun: z.uuid().optional(),
     })
     .strict()
-    .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
+    .refine(
+      (v) => !!v.text || !!v.attachments?.length || !!v.workspaceReferences?.length,
+      '至少输入消息、附件或文件引用'
+    )
+    .refine(
+      (v) => (v.attachments?.length ?? 0) + (v.workspaceReferences?.length ?? 0) <= maxAttachments,
+      '附件及文件引用合计最多 3 项'
+    ),
   z.object({ action: z.literal('resume') }).strict(),
 ])
 
@@ -400,6 +413,44 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     store,
     (id) => !closing && !starting.has(id) && !running.has(id) && !!profileFor(id)
   )
+  function browseWorkspace(id: string) {
+    if (closing || configuring || diagnostic) throw Error('服务正在关闭或更新配置')
+    const session = store.session(id)
+    const profile = profileFor(id)
+    if (!profile || session.archived || !profile.workspaceBrowser)
+      throw Error('当前会话没有可用工作区')
+    return profile
+  }
+  async function verifyBrowse(id: string, profile: ReturnType<typeof browseWorkspace>) {
+    if (!(await profile.verifyScope?.()) || browseWorkspace(id) !== profile)
+      throw Error('执行环境配置已变化')
+  }
+  app.get('/api/sessions/:id/workspace/files', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const directory = z.string().min(1).max(512).optional().parse(c.req.query('directory'))
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.list(directory)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '工作区目录不可访问或当前权限不允许读取' }, 403)
+    }
+  })
+  app.get('/api/sessions/:id/workspace/file', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id'))
+      const filePath = z.string().min(1).max(512).parse(c.req.query('path'))
+      const profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const result = await profile.workspaceBrowser!.read(filePath)
+      await verifyBrowse(id, profile)
+      return c.json(result)
+    } catch {
+      return c.json({ error: '文件不可预览（权限、隐藏/敏感路径、链接、文件格式或大小限制）' }, 403)
+    }
+  })
   mountWorkbenchCenter(app, store, check)
   app.get('/api/models', (c) => c.json(catalog.public()))
   let diagnosticRevision = randomUUID()
@@ -898,6 +949,29 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         return c.json({ error: '执行环境配置已变化' }, 409)
       if (closing || configuring || diagnostic)
         return c.json({ error: '服务正在关闭或更新配置' }, 503)
+      // 发送（包括排队后的发送）前重新读取已显式选择的参考文件。
+      const references = []
+      if (body.action === 'send' && body.workspaceReferences?.length) {
+        const browser = env.harness?.workspaceBrowser
+        if (!browser) return c.json({ error: '当前会话没有可用工作区，请移除文件引用' }, 409)
+        const seen = new Set<string>()
+        for (const reference of body.workspaceReferences) {
+          try {
+            if (seen.has(reference.path)) throw Error('重复引用')
+            seen.add(reference.path)
+            const actual = await browser.read(reference.path)
+            if (
+              actual.sha256 !== reference.sha256 ||
+              !actual.size ||
+              actual.size > maxTextAttachmentBytes
+            )
+              throw Error('引用版本或大小不符')
+            references.push(actual)
+          } catch {
+            return c.json({ error: '工作区引用已变化或不可读取，请移除后重新选择文件' }, 409)
+          }
+        }
+      }
       const run =
         body.action === 'send'
           ? store.start(
@@ -905,7 +979,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
               await prepareUserContent(
                 body.text,
                 body.attachments ?? [],
-                profile.profile.supportsImages === true
+                profile.profile.supportsImages === true,
+                references
               ),
               body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
               body.searchMode ?? catalog.search.mode,

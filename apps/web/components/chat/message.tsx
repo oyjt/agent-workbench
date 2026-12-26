@@ -358,7 +358,12 @@ export const Message = memo(function Message({
                     >
                       <summary className="cursor-pointer">
                         <FileText size={14} className="mr-1 inline" />
-                        {file.name} · {Math.ceil(file.size / 1024)} KB
+                        {file.workspaceReference?.path ?? file.name} · {Math.ceil(file.size / 1024)}{' '}
+                        KB
+                        {file.workspaceReference
+                          ? ' · 工作区引用快照 · 版本 ' +
+                            file.workspaceReference.sha256.slice(0, 12)
+                          : ''}
                         {file.extracted ? ' · 已提取文字' : ''}
                       </summary>
                       {file.image && (

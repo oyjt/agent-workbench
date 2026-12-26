@@ -91,6 +91,8 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 
 ### 文档、产物与任务中心
 
+- [工作区文件浏览与引用](docs/guides/workspace-browser.md)：按需浏览已配置工作区，显式引用并在发送时核对文件版本。
+
 - [文档读取](docs/guides/document-reader.md)：PDF、DOCX、XLSX 真实文本提取与 CSV，服务端限额，历史保留提取文字。
 - [会话产物](docs/guides/artifacts.md)：经审批生成、静态隔离预览、安全文本编辑、真实二进制文件下载。
 - [浏览器操作](docs/guides/browser.md)：显式配置官方 Playwright MCP，不额外安装默认浏览器工具或绕过审批。

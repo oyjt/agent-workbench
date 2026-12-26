@@ -28,7 +28,15 @@ import {
   DraftAttachments,
   type DraftAttachment,
 } from './components/chat/attachments.tsx'
-import type { AttachmentPayload, AttachmentView } from '@agent-workbench/protocol/attachments'
+import {
+  maxAttachments,
+  maxTextAttachmentBytes,
+  maxTotalAttachmentBytes,
+  maxTotalTextAttachmentBytes,
+  type AttachmentPayload,
+  type AttachmentView,
+  type WorkspaceFilePreview,
+} from '@agent-workbench/protocol/attachments'
 import { SessionSidebar, SessionMenu } from './components/chat/session-sidebar.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
@@ -47,6 +55,7 @@ import type {
 } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { FileChanges } from './components/chat/file-changes.tsx'
+import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
@@ -85,6 +94,7 @@ type QueuedMessage = {
   reasoning?: ReasoningEffort
   auto: boolean
   uncertain?: boolean
+  referenceRejected?: boolean
 }
 const MAX_QUEUE = 6
 function App() {
@@ -126,6 +136,7 @@ function App() {
     [historyLoading, setHistoryLoading] = useState(false),
     [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
     [attachmentError, setAttachmentError] = useState('')
+  const [filesTab, setFilesTab] = useState<'artifacts' | 'workspace'>('artifacts')
   const [queued, setQueued] = useState<QueuedMessage[]>([])
   const queueRef = useRef<QueuedMessage[]>([])
   const ownedSend = useRef(false)
@@ -572,7 +583,8 @@ function App() {
             ? {
                 action: mode,
                 text,
-                attachments: files.map((f) => f.payload),
+                attachments: files.flatMap((f) => (f.payload ? [f.payload] : [])),
+                workspaceReferences: files.flatMap((f) => (f.reference ? [f.reference] : [])),
                 searchMode: queuedItem?.searchMode ?? searchMode ?? listing?.search?.mode ?? 'auto',
                 chatMode: queuedItem?.chatMode ?? chatMode,
                 expectedCompletedRun,
@@ -612,7 +624,11 @@ function App() {
       if (!streamFailed) setNotice('运行状态已同步')
     } catch {
       transferFailed = true
-      setNotice('传输中断或会话状态已变更，正在同步；请核实后再发送')
+      setNotice(
+        rejectedResponse && files.some((f) => f.reference)
+          ? '文件引用或会话状态已变化，已暂停发送；请重新选择引用后再发送'
+          : '传输中断或会话状态已变更，正在同步；请核实后再发送'
+      )
     } finally {
       let authoritative: Session | undefined
       try {
@@ -635,7 +651,15 @@ function App() {
           reasoning,
           auto: false,
         }
-        changeQueue((items) => [{ ...item, auto: false, uncertain: !rejectedResponse }, ...items])
+        changeQueue((items) => [
+          {
+            ...item,
+            auto: false,
+            uncertain: !rejectedResponse,
+            referenceRejected: rejectedResponse && files.some((f) => !!f.reference),
+          },
+          ...items,
+        ])
       }
       // 仅本页拥有的正常 send 且明确收到该 Run 的服务器完成状态，才自动领取下一条。
       const completed = authoritative?.runs?.[0]
@@ -742,7 +766,11 @@ function App() {
       }))
       setAttachments(files)
       if (result.draft) promptRef.current?.focus()
-      setNotice('已创建独立分支；历史工具不会被自动重放')
+      setNotice(
+        files.some((file) => file.preview.workspaceReference)
+          ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区'
+          : '已创建独立分支；历史工具不会被自动重放'
+      )
       if (regenerate && (result.draft || files.length)) {
         setPrompt('')
         setAttachments([])
@@ -863,6 +891,56 @@ function App() {
     (busy || ['running', 'paused'].includes(current.state.status))
   const inputDisabled = disabled && !queueable
   const sessionQueue = queued.filter((item) => item.session === current?.id)
+  const workspaceAvailable =
+    !!current?.workspaceInfo &&
+    current.workspaceInfo.mode !== 'off' &&
+    !current.readOnly &&
+    !current.archived
+  function addWorkspaceReference(file: WorkspaceFilePreview) {
+    if (inputDisabled || attachmentBusy || !workspaceAvailable) return
+    const files = draftRef.current.files
+    if (files.some((item) => item.reference?.path === file.path)) {
+      setNotice('文件已引用，请先移除旧引用再选择新版本')
+      return
+    }
+    if (
+      files.length >= maxAttachments ||
+      !file.size ||
+      file.size > maxTextAttachmentBytes ||
+      files.reduce((n, item) => n + item.preview.size, 0) + file.size > maxTotalAttachmentBytes ||
+      files
+        .filter((item) => item.reference || item.preview.mediaType === 'text/plain')
+        .reduce((n, item) => n + item.preview.size, 0) +
+        file.size >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('附件及文件引用合计最多 3 项，单个引用不超过 32 KiB，文本总量 40 KiB')
+      return
+    }
+    const reference = { path: file.path, sha256: file.sha256 }
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        reference,
+        preview: {
+          name: file.path.split('/').at(-1)!,
+          mediaType: 'text/plain',
+          size: file.size,
+          workspaceReference: reference,
+        },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    if (mobileDetails) setPanel(null)
+    requestAnimationFrame(() => promptRef.current?.focus())
+  }
+  function openWorkspace() {
+    if (panel === 'files' && !confirmArtifact()) return
+    artifactDirty.current = false
+    setFilesTab('workspace')
+    setPanel('files')
+  }
   async function attachFiles(list: File[]) {
     if (!list.length || inputDisabled || attachmentLock.current) return
     const session = currentRef.current
@@ -897,6 +975,7 @@ function App() {
     artifactDirty.current = false
     setPanelState(null)
     setHasArtifacts(false)
+    setFilesTab('artifacts')
   }, [current?.id])
   useEffect(() => {
     if (!current?.id) return
@@ -1053,6 +1132,27 @@ function App() {
     editingQueueRef.current = item.id
     setEditingQueue({ id: item.id, text: item.text })
   }
+  const reclaimReferenceDraft = (item: QueuedMessage) => {
+    if (
+      item.uncertain ||
+      !item.referenceRejected ||
+      item.session !== currentRef.current?.id ||
+      inputDisabled ||
+      busyRef.current
+    )
+      return
+    if (
+      (draftRef.current.text.trim() || draftRef.current.files.length) &&
+      !confirm('用退回的消息替换当前未发送草稿？')
+    )
+      return
+    changeQueue((items) => items.filter((entry) => entry.id !== item.id))
+    draftRef.current = { text: item.text, files: item.files }
+    setPrompt(item.text)
+    setAttachments(item.files)
+    setNotice('请移除已过期的引用并重新选择文件，再明确发送')
+    requestAnimationFrame(() => promptRef.current?.focus())
+  }
   const sendQueued = (item: QueuedMessage) => {
     const session = currentRef.current
     if (
@@ -1141,39 +1241,88 @@ function App() {
         <div className="min-h-0 flex-1 overflow-auto">
           {panel === 'files' ? (
             <div className="p-4 space-y-3">
-              {!!current.fileChangeCount && (
-                <FileChanges
+              {workspaceAvailable && (
+                <div className="flex gap-1 border-b" aria-label="文件分类">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      'rounded-none border-b-2 ' +
+                      (filesTab === 'artifacts' ? 'border-primary' : 'border-transparent')
+                    }
+                    onClick={() => setFilesTab('artifacts')}
+                  >
+                    产物与附件
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      'rounded-none border-b-2 ' +
+                      (filesTab === 'workspace' ? 'border-primary' : 'border-transparent')
+                    }
+                    onClick={() => {
+                      if (confirmArtifact()) {
+                        artifactDirty.current = false
+                        setFilesTab('workspace')
+                      }
+                    }}
+                  >
+                    工作区
+                  </Button>
+                </div>
+              )}
+              {workspaceAvailable && filesTab === 'workspace' ? (
+                <WorkspaceBrowser
                   key={current.id}
                   session={current.id}
-                  revision={current.fileChangeCount + ':' + current.state.status}
+                  label={current.workspaceInfo!.label}
+                  canReference={!inputDisabled && !attachmentBusy}
+                  onReference={addWorkspaceReference}
                 />
-              )}
-              {attachmentError && <p role="alert">{attachmentError}</p>}
-              {attachmentEntries.map((file, i) => (
-                <details key={i} className="rounded-lg border p-2 text-xs">
-                  <summary>
-                    {file.name} · {Math.ceil(file.size / 1024)} KB
-                  </summary>
-                  {file.image && <img src={file.image} alt={file.name} className="max-w-full" />}
-                  {file.textPreview && (
-                    <pre className="whitespace-pre-wrap break-words">{file.textPreview}</pre>
+              ) : (
+                <>
+                  {!!current.fileChangeCount && (
+                    <FileChanges
+                      key={current.id}
+                      session={current.id}
+                      revision={current.fileChangeCount + ':' + current.state.status}
+                    />
                   )}
-                </details>
-              ))}
-              {hasArtifacts && (
-                <ArtifactDialog
-                  session={current.id}
-                  editable={
-                    !busy &&
-                    !current.readOnly &&
-                    !current.archived &&
-                    current.state.status === 'idle'
-                  }
-                  inline
-                  onDirtyChange={(v) => {
-                    artifactDirty.current = v
-                  }}
-                />
+                  {attachmentError && <p role="alert">{attachmentError}</p>}
+                  {attachmentEntries.map((file, i) => (
+                    <details key={i} className="rounded-lg border p-2 text-xs">
+                      <summary>
+                        {file.workspaceReference?.path ?? file.name} · {Math.ceil(file.size / 1024)}{' '}
+                        KB {file.workspaceReference ? '· 引用快照' : ''}
+                      </summary>
+                      {file.image && (
+                        <img src={file.image} alt={file.name} className="max-w-full" />
+                      )}
+                      {file.textPreview && (
+                        <pre className="whitespace-pre-wrap break-words">{file.textPreview}</pre>
+                      )}
+                    </details>
+                  ))}
+                  {hasArtifacts && (
+                    <ArtifactDialog
+                      session={current.id}
+                      editable={
+                        !busy &&
+                        !current.readOnly &&
+                        !current.archived &&
+                        current.state.status === 'idle'
+                      }
+                      inline
+                      onDirtyChange={(v) => {
+                        artifactDirty.current = v
+                      }}
+                    />
+                  )}
+                  {!hasArtifacts && !hasAttachments && !current.fileChangeCount && (
+                    <p className="text-xs text-muted-foreground">暂无产物或附件。</p>
+                  )}
+                </>
               )}
             </div>
           ) : panel === 'plan' ? (
@@ -1365,7 +1514,8 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount) && (
+            {((!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount)) ||
+              panel === 'files') && (
               <Button
                 aria-label="会话产物"
                 title="文件与产物"
@@ -1658,6 +1808,15 @@ function App() {
                           {item.chatMode === 'agent' ? 'Agent' : '普通对话'} · 附件{' '}
                           {item.files.length}
                           {item.uncertain && ' · 发送结果待核实'}
+                          {item.referenceRejected &&
+                            ' · 文件引用或配置已变化，请取回草稿后重新选择'}
+                          {item.files
+                            .filter((file) => file.reference)
+                            .map((file) => (
+                              <span key={file.reference!.path} className="block break-all">
+                                {file.reference!.path} · 版本 {file.reference!.sha256.slice(0, 12)}
+                              </span>
+                            ))}
                         </p>
                       </div>
                       <Button
@@ -1678,7 +1837,17 @@ function App() {
                       >
                         取消
                       </Button>
-                      {!disabled && !item.auto && (
+                      {!disabled && item.referenceRejected && !item.uncertain && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => reclaimReferenceDraft(item)}
+                        >
+                          取回草稿
+                        </Button>
+                      )}
+                      {!disabled && !item.auto && !item.referenceRejected && (
                         <Button
                           type="button"
                           size="sm"
@@ -1819,6 +1988,7 @@ function App() {
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
                       onExtension={(kind) => setExtension({ kind, seq: Date.now() })}
+                      onWorkspace={workspaceAvailable ? openWorkspace : undefined}
                     />
                     {attachmentBusy && (
                       <span

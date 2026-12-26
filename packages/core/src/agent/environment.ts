@@ -11,7 +11,7 @@ import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
 import { discoverSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
-import { readPolicy, permission, registeredPermission } from '../policy/index.ts'
+import { readPolicy, permission, registeredPermission, pathPermission } from '../policy/index.ts'
 import { Workspace, workspaceConfig } from '../workspace/index.ts'
 import { runLimits } from './limits.ts'
 import { JobManager } from './jobs.ts'
@@ -188,6 +188,27 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         ...(Object.keys(customization).length ? [customization] : []),
       ]),
       env,
+      workspaceBrowser: workspace
+        ? {
+            list: async (directory?: string) => {
+              if (
+                permission('list_files', tools, policy, { directory }) !== 'allow' ||
+                (directory && pathPermission(policy, directory) !== 'allow')
+              )
+                throw Error('工作区目录没有直接读取权限')
+              return workspace.list(directory)
+            },
+            read: async (path: string) => {
+              if (
+                permission('read_file', tools, policy, { path }) !== 'allow' ||
+                pathPermission(policy, path) !== 'allow'
+              )
+                throw Error('工作区文件没有直接读取权限')
+              const result = await workspace.read(path)
+              return { ...result, size: Buffer.byteLength(result.text) }
+            },
+          }
+        : undefined,
       management: {
         mcp: mcpServers,
         skills: discovered

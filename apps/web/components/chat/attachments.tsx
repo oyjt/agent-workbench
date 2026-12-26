@@ -17,13 +17,19 @@ import {
   attachmentPayloadSchema,
   type AttachmentPayload,
   type AttachmentView,
+  type WorkspaceReference,
 } from '@agent-workbench/protocol/attachments'
 import { Button } from '../ui/button.tsx'
 
-export type DraftAttachment = { payload: AttachmentPayload; preview: AttachmentView }
+export type DraftAttachment = { preview: AttachmentView } & (
+  | { payload: AttachmentPayload; reference?: never }
+  | { reference: WorkspaceReference; payload?: never }
+)
 const payloadBytes = (file: DraftAttachment) =>
-  Math.floor((file.payload.data.length * 3) / 4) -
-  (file.payload.data.endsWith('==') ? 2 : file.payload.data.endsWith('=') ? 1 : 0)
+  file.reference
+    ? file.preview.size
+    : Math.floor((file.payload.data.length * 3) / 4) -
+      (file.payload.data.endsWith('==') ? 2 : file.payload.data.endsWith('=') ? 1 : 0)
 async function readFile(file: File): Promise<DraftAttachment> {
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
@@ -61,7 +67,9 @@ export async function prepareAttachments(
   )
     throw Error('最多 3 个附件，每个不超过 2 MiB，总大小不超过 3 MiB')
   let textBytes = files
-    .filter((file) => !file.preview.image && isTextAttachmentName(file.payload.name))
+    .filter(
+      (file) => file.reference || (!file.preview.image && isTextAttachmentName(file.payload!.name))
+    )
     .reduce((sum, file) => sum + payloadBytes(file), 0)
   for (const file of list) {
     if (isSensitiveAttachmentName(file.name)) throw Error('拒绝可能包含凭据的附件')
@@ -84,11 +92,13 @@ export function AttachmentPicker({
   supportsImages,
   onFiles,
   onExtension,
+  onWorkspace,
 }: {
   disabled: boolean
   supportsImages: boolean
   onFiles: (files: File[]) => void
   onExtension?: (kind: 'tasks' | 'memory' | 'tools') => void
+  onWorkspace?: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   return (
@@ -135,6 +145,14 @@ export function AttachmentPicker({
             >
               <Paperclip size={16} /> 添加附件
             </DropdownMenu.Item>
+            {onWorkspace && (
+              <DropdownMenu.Item
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
+                onSelect={onWorkspace}
+              >
+                <FileText size={16} /> 工作区文件
+              </DropdownMenu.Item>
+            )}
             {onExtension &&
               (
                 [
@@ -171,7 +189,7 @@ export function DraftAttachments({
     <div className="flex flex-wrap gap-2 px-1 pb-2">
       {files.map((f, i) => (
         <div
-          key={f.payload.name + '-' + i}
+          key={(f.reference?.path ?? f.preview.name) + '-' + i}
           className="flex max-w-full items-center gap-2 rounded-lg border bg-muted px-2 py-1.5 text-xs"
         >
           {f.preview.image ? (
@@ -179,19 +197,26 @@ export function DraftAttachments({
           ) : (
             <FileText size={16} />
           )}
-          <span className="max-w-40 truncate" title={f.payload.name}>
-            {f.payload.name}
+          <span
+            className="max-w-40 truncate"
+            title={f.reference?.path ?? f.preview.workspaceReference?.path ?? f.preview.name}
+          >
+            {f.reference?.path ?? f.preview.workspaceReference?.path ?? f.preview.name}
             <span className="block text-[11px] text-muted-foreground">
-              {f.preview.extracted
-                ? '已提取文字'
-                : documentMediaTypeForName(f.payload.name)
-                  ? '待发送后解析'
-                  : '已就绪'}
+              {f.reference
+                ? '工作区引用 · 版本 ' + f.reference.sha256.slice(0, 12)
+                : f.preview.workspaceReference
+                  ? '历史引用快照 · 不重新读取'
+                  : f.preview.extracted
+                    ? '已提取文字'
+                    : documentMediaTypeForName(f.preview.name)
+                      ? '待发送后解析'
+                      : '已就绪'}
             </span>
           </span>
           <button
             type="button"
-            aria-label={'移除附件 ' + f.payload.name}
+            aria-label={'移除附件 ' + (f.reference?.path ?? f.preview.name)}
             className="rounded p-1 hover:bg-accent"
             onClick={() => onRemove(i)}
           >

@@ -6,6 +6,13 @@ import { spawn } from 'node:child_process'
 import { startWebModel, fixtureText } from './web-model.ts'
 const dir = await mkdtemp(join(tmpdir(), 'aw-browser-'))
 await writeFile(join(dir, 'sample.txt'), fixtureText)
+await mkdir(join(dir, 'reference-fixture'), { recursive: true })
+await writeFile(
+  join(dir, 'reference-fixture', 'index.ts'),
+  'export const fixture = "reference-browser-v1"\n'
+)
+await writeFile(join(dir, 'reference-fixture', 'queue.txt'), 'reference-queue-v1')
+
 await writeFile(
   join(dir, 'history-large.txt'),
   '真实工具输出标记\n' + 'history payload line\n'.repeat(700)

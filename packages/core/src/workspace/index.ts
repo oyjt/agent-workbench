@@ -168,7 +168,19 @@ export class Workspace {
   }
   async list(directory?: string) {
     const target = directory ? await this.resolve(directory) : this.root
-    const entries = (await readdir(target, { withFileTypes: true }))
+    const before = await lstat(target)
+    if ((await realpath(target)) !== target || !before.isDirectory())
+      throw Error('工作区目录已变化')
+    const directoryEntries = await readdir(target, { withFileTypes: true })
+    const after = await lstat(target)
+    if (
+      (await realpath(target)) !== target ||
+      !after.isDirectory() ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino
+    )
+      throw Error('工作区目录已变化')
+    const entries = directoryEntries
       .filter(
         (e) =>
           visibleName(e.name) &&

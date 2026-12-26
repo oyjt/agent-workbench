@@ -81,4 +81,19 @@ export type AttachmentView = {
   image?: string
   textPreview?: string
   extracted?: boolean
+  workspaceReference?: WorkspaceReference
+}
+
+/** 客户端只提交相对路径及用户已看到的版本；正文必须由服务端重新读取。 */
+export const workspaceReferenceSchema = z
+  .object({
+    path: z.string().min(1).max(512),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict()
+export type WorkspaceReference = z.infer<typeof workspaceReferenceSchema>
+export type WorkspaceFilePreview = WorkspaceReference & { text: string; size: number }
+export type WorkspaceDirectory = {
+  entries: { path: string; type: 'directory' | 'file' }[]
+  truncated: boolean
 }

@@ -136,7 +136,7 @@ export async function startWebModel() {
     if (last?.role === 'user' && String(last.content).includes('停止测试'))
       await new Promise((r) => setTimeout(r, 6000))
     if (last?.role === 'user' && String(last.content).includes('队列慢请求'))
-      await new Promise((r) => setTimeout(r, 2200))
+      await new Promise((r) => setTimeout(r, String(last.content).includes('引用') ? 5000 : 2200))
     const wantsFetch =
       last?.role === 'user' &&
       String(last.content).includes('网页读取失败测试') &&
