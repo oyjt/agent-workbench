@@ -34,3 +34,18 @@ export type ToolInfo = {
   permission: 'allow' | 'ask' | 'deny'
   deferred: boolean
 }
+
+/** 启动时真实发现的 MCP 工具结构快照，不含连接地址、命令或认证参数。 */
+export type McpServerInfo = {
+  name: string
+  transport: 'stdio' | 'http'
+  tools: { name: string; schema?: string }[]
+}
+export type McpTestResult = {
+  status: 'connected' | 'failed' | 'changed' | 'unavailable'
+  durationMs: number
+  toolCount?: number
+  hasMore?: boolean
+}
+export type SkillInfo = { name: string; description?: string; valid: boolean }
+export type ManagementInfo = { mcp: McpServerInfo[]; skills: SkillInfo[] }

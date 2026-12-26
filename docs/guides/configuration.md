@@ -93,3 +93,9 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_PORT | Web 端口 |
 
 完整示例见根目录 `.env.example`、`models.example.json`、`workspaces.example.json` 与 `mcp.example.json`。配置文件不包含实际密钥；工作区命令和 MCP 必须由用户审计后启用。
+
+### MCP 与 Skills 诊断（Web）
+
+在输入框「+ → 工具管理」切换 MCP / Skills。MCP 显示启动时 SDK 真实发现的服务、传输类型和工具 Schema 结构（省略默认值、示例、URL 和扩展字段；最多 12,000 字符）。「测试连接」由用户显式触发，仅使用启动时可信配置新建短连接，执行实际握手与首批工具发现；不执行工具、不更改策略、不重用运行会话连接。stdio 测试会启动已配置命令；配置文件变化时拒绝测试，需重启重新确认。错误只给出有限状态，避免泄露认证头、连接 URL、命令与远端原始异常。启动配置原本有错仍按原有 fail-closed 方式退出；未实现 Web 修改/安装 MCP 或插件市场。
+
+Skills 列表展示实际受信目录扫描时的元数据校验结果；无效项不注册。正文预览复用有界 UTF-8、安全路径读取器，只提供文本、不执行内容。当前配置必须拥有读取权限；过期、越界、链接及过大文件拒绝读取。校验结果为启动快照，不代替每次读取的文件安全检查。

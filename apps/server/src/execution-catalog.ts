@@ -40,6 +40,7 @@ export type ExecutionConfig = {
   budget: number
   toolTypes: Record<string, string | undefined>
   tools: ToolInfo[]
+  management?: NonNullable<Environment['harness']>['management']
 }
 type Models = ReturnType<typeof loadProfiles>
 type Workspaces = ReturnType<typeof loadWorkspaces>
@@ -183,6 +184,7 @@ export class ExecutionCatalog {
             budget: contextBudget(runtime.AGENT_CONTEXT_CHARS),
             toolTypes,
             tools,
+            management: initial.harness?.management,
           })
         }
       }

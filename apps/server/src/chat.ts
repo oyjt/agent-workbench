@@ -383,6 +383,38 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     const entry = session ? profileFor(idSchema.parse(session)) : catalog.select()
     return c.json({ tools: entry?.tools ?? [], search: catalog.search.provider })
   })
+  const managementSelection = (session?: string) =>
+    (session ? profileFor(idSchema.parse(session)) : catalog.select())?.management
+  app.get('/api/tools/management', (c) => {
+    const details = managementSelection(c.req.query('session'))
+    return c.json({ mcp: details?.mcp ?? [], skills: details?.skills ?? [] })
+  })
+  let mcpTesting = false
+  app.post('/api/tools/mcp/test', async (c) => {
+    const body = z
+      .object({ session: idSchema.optional(), name: z.string().regex(/^[a-z][a-z0-9_-]{0,19}$/) })
+      .strict()
+      .parse(await c.req.json())
+    const details = managementSelection(body.session)
+    if (!details?.testMcp || !details.mcp.some((server) => server.name === body.name) || mcpTesting)
+      return c.json({ error: '当前配置无法测试此 MCP 连接，或已有测试正在执行' }, 409)
+    mcpTesting = true
+    try {
+      return c.json(await details.testMcp(body.name))
+    } finally {
+      mcpTesting = false
+    }
+  })
+  app.get('/api/tools/skills/:name', async (c) => {
+    const name = z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
+      .parse(c.req.param('name'))
+    const details = managementSelection(c.req.query('session'))
+    if (!details || !details.skills.some((skill) => skill.valid && skill.name === name))
+      return c.notFound()
+    return c.json({ content: await details.previewSkill(name) })
+  })
   app.post('/api/settings/search/test', async (c) => {
     const settings = searchSettingsSchema.parse(await c.req.json())
     if (settings.provider === 'none')

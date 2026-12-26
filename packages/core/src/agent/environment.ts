@@ -5,7 +5,7 @@ import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
 import { discoverSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
-import { readPolicy } from '../policy/index.ts'
+import { readPolicy, permission, registeredPermission } from '../policy/index.ts'
 import { Workspace, workspaceConfig } from '../workspace/index.ts'
 import { runLimits } from './limits.ts'
 import { JobManager } from './jobs.ts'
@@ -42,12 +42,13 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         )
   if (workspace) Object.assign(tools, workspace.tools())
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined
+  let discovered: Awaited<ReturnType<typeof discoverSkills>>[] = []
   try {
     const dirs = restrictedPaths
       ? []
       : [...(env.AGENT_SKILLS_DIR ? [env.AGENT_SKILLS_DIR] : []), ...extensions.skillDirectories]
     if (dirs.length) {
-      const discovered = await Promise.all(dirs.map(discoverSkills))
+      discovered = await Promise.all(dirs.map(discoverSkills))
       const skills = discovered.flatMap((s) => s.metadata)
       if (new Set(skills.map((s) => s.name)).size !== skills.length) throw Error('技能名称冲突')
       // 单个目录直接复用；多目录用 SDK tool 与同一安全 loader 组合。
@@ -149,6 +150,22 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
       projectContext,
       scope: stableHash([preset.id, extensions.fingerprints, sections, search]),
       env,
+      management: {
+        mcp: mcp?.servers ?? [],
+        skills: discovered
+          .flatMap((item) => item.validation)
+          .filter(() => registeredPermission('load_skill', policy) !== 'deny'),
+        testMcp: mcp?.test,
+        previewSkill: async (name: string) => {
+          if (permission('load_skill', tools, policy) !== 'allow')
+            throw Error('技能预览不具备读取权限')
+          const source = discovered.find((item) =>
+            item.metadata.some((skill) => skill.name === name)
+          )
+          if (!source) throw Error('技能未注册')
+          return source.preview(name)
+        },
+      },
     }
     return {
       tools,
