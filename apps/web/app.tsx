@@ -16,7 +16,7 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import { useStickToBottom } from 'use-stick-to-bottom'
-import { Welcome, WelcomeSuggestions } from './components/chat/welcome.tsx'
+import { Welcome } from './components/chat/welcome.tsx'
 import { QuestionCard } from './components/chat/question-card.tsx'
 import { ApprovalCard } from './components/chat/approval-card.tsx'
 import {
@@ -26,7 +26,10 @@ import {
   type DraftAttachment,
 } from './components/chat/attachments.tsx'
 import type { AttachmentPayload, AttachmentView } from '@agent-workbench/protocol/attachments'
-import { SessionSidebar } from './components/chat/session-sidebar.tsx'
+import { SessionSidebar, SessionMenu } from './components/chat/session-sidebar.tsx'
+import { SessionSearch } from './components/chat/session-search.tsx'
+import { ModelPicker } from './components/chat/model-picker.tsx'
+import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
@@ -68,7 +71,7 @@ function App() {
     [searchMode, setSearchMode] = useState<SearchMode | undefined>(undefined),
     [chatMode, setChatMode] = useState<ChatMode>('agent'),
     [reasoning, setReasoning] = useState<ReasoningEffort>(),
-    [notice, setNotice] = useState('重要工具操作需要确认；请核实 Agent 的输出。'),
+    [notice, setNotice] = useState(''),
     [sidebar, setSidebar] = useState(false),
     [desktopCollapsed, setDesktopCollapsed] = useState(
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
@@ -80,6 +83,7 @@ function App() {
     [controlBusy, setControlBusy] = useState(false),
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
+    [searchOpen, setSearchOpen] = useState(false),
     [query, setQuery] = useState(''),
     [archived, setArchived] = useState(false),
     [attachments, setAttachments] = useState<DraftAttachment[]>([]),
@@ -87,7 +91,6 @@ function App() {
     [dropActive, setDropActive] = useState(false),
     [sentAttachments, setSentAttachments] = useState<AttachmentView[]>([]),
     [historyWindow, setHistoryWindow] = useState({ id: '', start: 0, expanded: false })
-  const searchRef = useRef<HTMLInputElement>(null)
   const attachmentLock = useRef(false)
   const controlLock = useRef(false)
   useEffect(() => {
@@ -97,9 +100,7 @@ function App() {
     function handle(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        setDesktopCollapsed(false)
-        if (matchMedia('(max-width: 767px)').matches) setSidebar(true)
-        requestAnimationFrame(() => searchRef.current?.focus())
+        setSearchOpen(true)
       }
     }
     window.addEventListener('keydown', handle)
@@ -261,7 +262,7 @@ function App() {
         if (last) {
           try {
             await select(last)
-            setNotice('本地工作台已连接')
+            setNotice('')
             return
           } catch {
             localStorage.removeItem('aw-session')
@@ -270,10 +271,10 @@ function App() {
         if (result.sessions.length) await select(result.sessions[0].id)
         else if (result.defaultProfile) await newChat()
         else {
-          setNotice('请先在右上角设置中配置模型')
+          setNotice('请先在左下角设置中配置模型')
           return
         }
-        setNotice('本地工作台已连接')
+        setNotice('')
       } catch {
         if (!closed) setNotice('连接失败，请检查本地服务配置')
       }
@@ -659,7 +660,22 @@ function App() {
         busy={busy || attachmentBusy}
         open={sidebar}
         collapsed={desktopCollapsed}
-        searchRef={searchRef}
+        onSearch={() => setSearchOpen(true)}
+        footer={
+          <>
+            <SettingsDialog
+              disabled={busy || approvalBusy}
+              onImport={importSession}
+              onSaved={async () => {
+                const updated = await list()
+                if (currentRef.current) await reload(currentRef.current.id)
+                else if (updated.defaultProfile) await newChat()
+              }}
+            />
+            <span className="flex-1 text-sm text-muted-foreground">设置</span>
+            <ThemeManager extensionThemes={listing?.harness?.themes} />
+          </>
+        }
         profile={chosenProfile}
         workspace={chosenWorkspace}
         query={query}
@@ -682,8 +698,15 @@ function App() {
         onSelect={(id) => void select(id).catch(fail)}
         onAction={sessionAction}
       />
+      <SessionSearch
+        open={searchOpen}
+        onOpen={setSearchOpen}
+        onSelect={(id) => void select(id).catch(fail)}
+        busy={busy}
+        onRestore={(session) => sessionAction(session, 'archive')}
+      />
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="aw-header">
+        <header className={'aw-header ' + (empty ? 'border-transparent' : '')}>
           <div className="flex min-w-0 items-center gap-2">
             <Button
               id="open-sidebar"
@@ -711,7 +734,7 @@ function App() {
                 <MessageSquarePlus size={16} />
               </Button>
             )}
-            <div className="min-w-0">
+            <div className={'min-w-0 ' + (empty ? 'sr-only' : '')}>
               <h1
                 id="title"
                 className="truncate text-sm font-semibold"
@@ -725,44 +748,27 @@ function App() {
                   : listing
                     ? listing.model.provider + ' / ' + listing.model.id
                     : '连接本地模型…'}
-                {current?.workspaceInfo
-                  ? ' · ' +
-                    current.workspaceInfo.label +
-                    ' · ' +
-                    { off: '不访问文件', 'read-only': '只读', edit: '可编辑' }[
-                      current.workspaceInfo.mode
-                    ]
-                  : ''}
                 {current?.readOnly ? ' · 只读' : ''}
               </p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
-            <span
-              id="connection"
-              className="hidden items-center gap-1.5 text-[11px] text-muted-foreground lg:inline-flex"
-            >
-              <span
-                className={
-                  busy ? 'size-1.5 rounded-full bg-warning' : 'size-1.5 rounded-full bg-success'
-                }
-              />
-              {busy ? '运行中' : '本地'}
-            </span>
-            <Button
-              aria-label="运行详情"
-              title="运行详情"
-              size="icon-sm"
-              className="aw-action"
-              variant={runPanel ? 'secondary' : 'ghost'}
-              onClick={() => {
-                setUsagePanel(false)
-                setRunPanel((v) => !v)
-              }}
-            >
-              <ListChecks size={16} />
-            </Button>
-            {current && (
+            {!empty && (
+              <Button
+                aria-label="运行详情"
+                title="运行详情"
+                size="icon-sm"
+                className="aw-action"
+                variant={runPanel ? 'secondary' : 'ghost'}
+                onClick={() => {
+                  setUsagePanel(false)
+                  setRunPanel((v) => !v)
+                }}
+              >
+                <ListChecks size={16} />
+              </Button>
+            )}
+            {current && !empty && (
               <ArtifactDialog
                 key={current.id}
                 session={current.id}
@@ -771,30 +777,29 @@ function App() {
                 }
               />
             )}
-            <ThemeManager extensionThemes={listing?.harness?.themes} />
-            <ToolManager session={current?.id} />
-            <SettingsDialog
-              disabled={busy || approvalBusy}
-              onImport={importSession}
-              onSaved={async () => {
-                const updated = await list()
-                if (currentRef.current) await reload(currentRef.current.id)
-                else if (updated.defaultProfile) await newChat()
-              }}
-            />
-            <Button
-              aria-label="Token 用量"
-              title="Token 用量"
-              size="icon-sm"
-              className="aw-action"
-              variant={usagePanel ? 'secondary' : 'ghost'}
-              onClick={() => {
-                setRunPanel(false)
-                setUsagePanel((v) => !v)
-              }}
-            >
-              <Activity size={16} />
-            </Button>
+            {!empty && (
+              <Button
+                aria-label="Token 用量"
+                title="Token 用量"
+                size="icon-sm"
+                className="aw-action"
+                variant={usagePanel ? 'secondary' : 'ghost'}
+                onClick={() => {
+                  setRunPanel(false)
+                  setUsagePanel((v) => !v)
+                }}
+              >
+                <Activity size={16} />
+              </Button>
+            )}
+            {!empty && current && (
+              <SessionMenu
+                header
+                session={{ ...current, compatible: !current.readOnly }}
+                busy={busy}
+                onAction={sessionAction}
+              />
+            )}
           </div>
         </header>
         <div className="relative flex min-h-0 flex-1">
@@ -1080,6 +1085,46 @@ function App() {
                     }
                   }}
                 />
+                {empty && listing?.profiles?.length ? (
+                  <div className="flex items-center gap-2">
+                    <details className="relative text-xs text-muted-foreground">
+                      <summary className="cursor-pointer rounded-md px-2 py-1 hover:bg-muted">
+                        新会话模型 ·{' '}
+                        {listing.profiles.find((p) => p.id === chosenProfile)?.label ?? '默认'}
+                      </summary>
+                      <div className="absolute bottom-full z-20 w-64 rounded-lg border bg-card p-3 shadow-lg">
+                        <ModelPicker
+                          profiles={listing.profiles}
+                          value={chosenProfile}
+                          disabled={busy}
+                          onChange={(id) => {
+                            profileChoice.current = id
+                            setChosenProfile(id)
+                            void newChat().catch(fail)
+                          }}
+                        />
+                        {listing.workspaces && listing.workspaces.length > 1 && (
+                          <select
+                            aria-label="新会话工作区"
+                            className="aw-field"
+                            value={chosenWorkspace}
+                            onChange={(e) => {
+                              workspaceChoice.current = e.target.value
+                              setChosenWorkspace(e.target.value)
+                              void newChat().catch(fail)
+                            }}
+                          >
+                            {listing.workspaces.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </details>
+                  </div>
+                ) : null}
                 <div className="mt-1 flex items-end justify-between gap-2 px-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
@@ -1087,6 +1132,12 @@ function App() {
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
                     />
+                    <WorkbenchCenter
+                      current={current}
+                      busy={busy}
+                      onSelect={(id) => void select(id).catch(fail)}
+                    />
+                    <ToolManager session={current?.id} />
                     {attachmentBusy && (
                       <span
                         role="status"
@@ -1224,14 +1275,6 @@ function App() {
                   </div>
                 </div>
               </form>
-              {empty && current && (
-                <WelcomeSuggestions
-                  onSelect={(text) => {
-                    setPrompt(text)
-                    promptRef.current?.focus()
-                  }}
-                />
-              )}
               <div className="aw-content mt-2 flex flex-wrap items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground">
                 <p id="notice" role="status">
                   {notice}
