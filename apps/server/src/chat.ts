@@ -1,3 +1,4 @@
+import { safeWebErrorText } from '@agent-workbench/core/tools/public-web-read'
 import { compactSession } from '@agent-workbench/core/agent/context-snapshot'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
@@ -60,13 +61,14 @@ export function visibleHistory(
   timings = new Map<string, number>()
 ): Entry[] {
   let reasoningOrdinal = 0
+  const approvalCalls = new Map<string, string>()
   const entries: Entry[] = messages.flatMap((message, messageIndex) => {
     if (message.role === 'user' && Array.isArray(message.content)) {
       const { text, attachments } = inspectUserMessage(message)
       return [{ role: 'user', text, attachments, messageIndex }]
     }
     if (typeof message.content === 'string')
-      return message.role === 'user' || message.role === 'assistant'
+      return message.role === 'user' || (message.role === 'assistant' && message.content.trim())
         ? [
             {
               role:
@@ -80,8 +82,9 @@ export function visibleHistory(
             },
           ]
         : []
-    return message.content.flatMap((part) => {
-      if (part.type === 'text') return [{ role: message.role, text: part.text, messageIndex }]
+    return message.content.flatMap((part): Entry[] => {
+      if (part.type === 'text')
+        return part.text.trim() ? [{ role: message.role, text: part.text, messageIndex }] : []
       if (part.type === 'reasoning' && part.text)
         return [
           {
@@ -97,6 +100,7 @@ export function visibleHistory(
           {
             role: 'tool',
             text: '调用 ' + part.toolName,
+            toolName: part.toolName,
             toolState: 'input-available',
             input: part.input,
             callId: part.toolCallId,
@@ -107,12 +111,28 @@ export function visibleHistory(
           {
             role: 'tool',
             text: '结果 ' + part.toolName,
+            toolName: part.toolName,
             output: part.output,
             callId: part.toolCallId,
           },
         ]
-      if (part.type === 'tool-approval-response')
-        return [{ role: 'tool', text: part.approved ? '已批准工具' : '已拒绝工具' }]
+      if (part.type === 'tool-approval-request') {
+        approvalCalls.set(part.approvalId, part.toolCallId)
+        return []
+      }
+      if (part.type === 'tool-approval-response') {
+        const callId = approvalCalls.get(part.approvalId)
+        return callId
+          ? [
+              {
+                role: 'tool',
+                text: '审批',
+                callId,
+                toolState: part.approved ? 'approval-responded' : 'output-denied',
+              },
+            ]
+          : []
+      }
       return []
     })
   })
@@ -123,6 +143,18 @@ export function visibleHistory(
     if (entry.role === 'tool' && entry.callId && entry.text.startsWith('调用 ')) {
       calls.set(entry.callId, entry)
       merged.push(entry)
+      continue
+    }
+    if (entry.role === 'tool' && entry.callId && entry.text === '审批') {
+      const call = calls.get(entry.callId)
+      if (call) {
+        call.toolState = entry.toolState
+        call.text =
+          '工具 ' +
+          call.toolName +
+          ' · ' +
+          (entry.toolState === 'output-denied' ? '已拒绝' : '审批已记录')
+      }
       continue
     }
     if (entry.role === 'tool' && entry.callId && entry.text.startsWith('结果 ')) {
@@ -719,7 +751,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           tools: env.tools,
           sendReasoning: true,
           sendSources: true,
-          onError: () => '运行中断，请查看会话状态',
+          onError: (error) => safeWebErrorText(error) ?? '运行中断，请查看会话状态',
         }),
         keepAliveMs: 15000,
         headers: { 'cache-control': 'no-store' },

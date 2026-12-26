@@ -9,7 +9,9 @@ test('真实产物工具审批、纯文本预览、编辑冲突、下载及刷�
   await expect(prompt).toBeEnabled({ timeout: 30000 })
   await prompt.fill('生成文本产物')
   await page.getByRole('button', { name: '发送消息' }).click()
-  await expect(page.getByText('工具审批：artifact_create')).toBeVisible({ timeout: 15000 })
+  await expect(
+    page.getByRole('region', { name: '工具审批：artifact_create', exact: true })
+  ).toBeVisible({ timeout: 15000 })
   const session = await page.evaluate(() => localStorage.getItem('aw-session'))
   const root = '/api/sessions/' + session + '/artifacts'
   expect(await (await page.request.get(root)).json()).toEqual([])

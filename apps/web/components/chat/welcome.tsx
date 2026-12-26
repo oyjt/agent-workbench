@@ -14,7 +14,7 @@ const suggestions = [
 export function Welcome({ ready }: { ready: boolean }) {
   return (
     <div id="welcome" className="aw-content text-center">
-      <div className="mx-auto mb-4 grid size-11 place-items-center rounded-xl bg-primary text-primary-foreground">
+      <div className="mx-auto mb-4 grid size-11 place-items-center rounded-xl bg-muted text-foreground">
         <BrainCircuit size={25} />
       </div>
       <h2 className="text-[clamp(1.5rem,3vw,2rem)] font-semibold tracking-tight">

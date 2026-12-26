@@ -64,8 +64,12 @@
     line-height: var(--aw-message-leading);
     @apply min-w-0 break-words;
   }
+  .aw-message-list > * + * { margin-block-start: 1rem; }
+  .aw-message-list > .aw-trace { margin-inline-start: 2.625rem; }
+  .aw-message-list > .aw-trace + .aw-trace { margin-block-start: .3rem; }
+  .aw-message-list > .aw-trace + .aw-message { margin-block-start: 1rem; }
   .aw-composer {
-    @apply rounded-xl border bg-card p-2.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
+    @apply rounded-2xl border bg-card p-2.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
   }
   .aw-field {
     @apply w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none transition-colors focus:border-ring;
@@ -89,3 +93,5 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
+
+@media (max-width: 480px) { .aw-message-list > .aw-trace { margin-inline-start: 0.75rem; } }

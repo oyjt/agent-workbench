@@ -15,7 +15,9 @@ test('模型选择器搜索与能力、普通对话实际推理、刷新后的�
   await expect(page.locator('[data-role=reasoning] summary')).toContainText(/思考过程 · \d+\.\d 秒/)
   await page.locator('[data-role=reasoning] summary').click()
   await expect(page.getByText('实际 SDK 推理输出', { exact: true })).toBeVisible()
-  await expect(page.getByText('工具审批：replace_text')).toHaveCount(0)
+  await expect(
+    page.getByRole('region', { name: '工具审批：replace_text', exact: true })
+  ).toHaveCount(0)
   await page.reload()
   await expect(page.locator('[data-role=reasoning] summary')).toContainText(/思考过程 · \d+\.\d 秒/)
   await page.getByRole('textbox', { name: '输入消息' }).fill('截断测试')

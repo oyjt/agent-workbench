@@ -15,7 +15,9 @@ async function start(page: Page) {
 async function askTool(page: Page) {
   await page.getByRole('textbox', { name: '输入消息' }).fill('使用工具修改文件')
   await page.getByRole('button', { name: '发送消息' }).click()
-  await expect(page.getByText('工具审批：replace_text')).toBeVisible({ timeout: 15000 })
+  await expect(
+    page.getByRole('region', { name: '工具审批：replace_text', exact: true })
+  ).toBeVisible({ timeout: 15000 })
 }
 test('真实流式审批、切换主题不中断会话、持久用量与刷新', async ({ page }) => {
   const errors: string[] = []
@@ -28,7 +30,9 @@ test('真实流式审批、切换主题不中断会话、持久用量与刷新',
   await page.getByRole('button', { name: 'Dracula', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dracula')
   await page.getByRole('button', { name: '应用主题' }).click()
-  await expect(page.getByText('工具审批：replace_text')).toBeVisible()
+  await expect(
+    page.getByRole('region', { name: '工具审批：replace_text', exact: true })
+  ).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('aw-session'))).toBe(id)
   await screen(page, '01-approval-dark')
   // 让会话列表请求保持未完成，验证流式消息切换到权威历史时不会重复展示。
@@ -151,7 +155,9 @@ test('真实后台命令审批、状态刷新及输出持久化', async ({ page 
   await start(page)
   await page.getByRole('textbox', { name: '输入消息' }).fill('后台检查')
   await page.getByRole('button', { name: '发送消息' }).click()
-  await expect(page.getByText('工具审批：start_job')).toBeVisible({ timeout: 15000 })
+  await expect(page.getByRole('region', { name: '工具审批：start_job', exact: true })).toBeVisible({
+    timeout: 15000,
+  })
   await page.getByRole('button', { name: '批准', exact: true }).click()
   await expect(page.getByText('check · 已完成', { exact: true })).toBeVisible({ timeout: 15000 })
   await page.getByText('check · 已完成', { exact: true }).click()
@@ -232,6 +238,11 @@ test('会话搜索、重命名、置顶、分支、归档、导入和导出', as
   await page.getByRole('button', { name: '会话操作 验收项目会话' }).click()
   await page.getByRole('menuitem', { name: '取消归档' }).click()
   await page.getByRole('button', { name: '返回历史' }).click()
+  await expect(
+    page.locator('#sidebar').getByRole('button', { name: '导入会话', exact: true })
+  ).toHaveCount(0)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '会话备份', exact: true }).click()
   await page.getByLabel('导入会话文件').setInputFiles({
     name: 'transcript.json',
     mimeType: 'application/json',
@@ -281,7 +292,7 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
     .selectOption({ label: '只读项目 · 只读' })
   await page.locator('#new-chat').click()
   await expect(page.locator('#model')).toContainText('browser-third')
-  await expect(page.locator('#model')).toContainText('只读项目 / read-only')
+  await expect(page.locator('#model')).toContainText('只读项目 · 只读')
   await page.getByRole('textbox', { name: '输入消息' }).fill('分析项目')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible()
