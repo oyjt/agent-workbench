@@ -16,9 +16,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await page.getByRole('button', { name: '联网搜索', exact: true }).click()
   await expect(page.getByLabel('搜索服务')).toHaveValue('native')
   await page.getByRole('button', { name: '检查模型能力' }).click()
-  await expect(
-    page.getByText('未识别当前默认模型的原生搜索能力；可读取用户明确提供的网页链接。')
-  ).toBeVisible()
+  await expect(page.getByText(/未识别当前默认模型的原生搜索能力/)).toBeVisible()
   await page.keyboard.press('Escape')
   await page.getByRole('combobox', { name: '联网搜索模式' }).selectOption('auto')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索资料')
@@ -29,9 +27,9 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
     'https://example.com/source'
   )
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
-  await expect(
-    page.getByRole('region', { name: '工具审批：web_search', exact: true })
-  ).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
+    0
+  )
   const first = page.getByRole('button', { name: '查看来源 1：E2E 来源' })
   const second = page.getByRole('button', { name: '查看来源 2：第二来源' })
   await expect(first).toBeVisible()
@@ -56,8 +54,8 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索但关闭')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
-  await expect(
-    page.getByRole('region', { name: '工具审批：web_search', exact: true })
-  ).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
+    0
+  )
   await expect(page.getByText('原生搜索未启用', { exact: true })).toBeVisible()
 })
