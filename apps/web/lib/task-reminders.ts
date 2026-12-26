@@ -10,13 +10,26 @@ function category(item: TaskPulseItem): ReminderKind | undefined {
   if (['failed', 'paused', 'reconcile', 'interrupted'].includes(item.status)) return 'attention'
 }
 const identity = (item: TaskPulseItem) => item.kind + ':' + item.id
+const keyFor = (item: TaskPulseItem) =>
+  identity(item) + ':' + item.status + ':' + (item.transitionAt ?? 'observed')
+function remember(seen: Set<string>, key: string) {
+  seen.add(key)
+  if (seen.size > 300) seen.delete(seen.values().next().value!)
+}
+const syntheticInterruptedJob = (item: TaskPulseItem) =>
+  item.kind === 'job' && item.status === 'interrupted' && item.transitionAt === null
 /** Seed without replay; only observed transitions or genuine recent state events may notify. */
 export function observeTaskPulse(
   previous: TaskPulse | undefined,
   next: TaskPulse,
   seen: Set<string>
 ): TaskReminder[] {
-  if (!previous || next.observedAt < previous.observedAt) return []
+  if (!previous) {
+    // 首次观察到的进程中断已经是当前状态；后续持久化同一状态不是新事件。
+    for (const item of next.items) if (syntheticInterruptedJob(item)) remember(seen, keyFor(item))
+    return []
+  }
+  if (next.observedAt < previous.observedAt) return []
   const old = new Map(previous.items.map((item) => [identity(item), item]))
   const reminders: TaskReminder[] = []
   for (const item of next.items) {
@@ -26,13 +39,27 @@ export function observeTaskPulse(
     const changed = prior && prior.status !== item.status && active(prior.status)
     const fresh = item.transitionAt !== null && item.transitionAt > previous.observedAt
     // Older terminal items entering a capped sample cannot masquerade as new completions.
-    if (!changed && !fresh) continue
+    if (!changed && !fresh) {
+      if (syntheticInterruptedJob(item)) remember(seen, keyFor(item))
+      continue
+    }
     if (prior && prior.status === item.status && prior.transitionAt === item.transitionAt) continue
-    const key = identity(item) + ':' + item.status + ':' + (item.transitionAt ?? 'observed')
+    const key = keyFor(item)
+    // 全局轮询只读检测死进程，任务中心之后可能写入 interrupted 及时间戳。
+    // 这是同一个后台 Job 的一次状态变化，不能产生第二条提醒；即使被采样暂时挤出也去重。
+    if (
+      item.kind === 'job' &&
+      item.status === 'interrupted' &&
+      item.transitionAt !== null &&
+      ((prior && syntheticInterruptedJob(prior)) ||
+        seen.has(identity(item) + ':interrupted:observed'))
+    ) {
+      remember(seen, key)
+      continue
+    }
     if (seen.has(key)) continue
-    seen.add(key)
+    remember(seen, key)
     reminders.push({ kind, key })
-    if (seen.size > 300) seen.delete(seen.values().next().value!)
   }
   return reminders
 }

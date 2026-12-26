@@ -43,3 +43,27 @@ it('仅真实状态变化提醒：首屏/历史重新进入采样不重放，过
   expect(observeTaskPulse(done, awaiting, seen)).toEqual([])
   expect(observeTaskPulse(undefined, done, new Set())).toEqual([])
 })
+
+it('死后台进程先由只读轮询发现，再由任务中心持久化中断，不重复提醒', () => {
+  const seen = new Set<string>()
+  const running = pulse(100, [item('job', 'running', null, 'job')])
+  const detected = pulse(200, [item('job', 'interrupted', null, 'job')])
+  const persisted = pulse(300, [item('job', 'interrupted', 250, 'job')])
+  expect(observeTaskPulse(running, detected, seen).map((r) => r.kind)).toEqual(['attention'])
+  expect(observeTaskPulse(detected, persisted, seen)).toEqual([])
+  // 即使上限导致 Job 暂时不在采样中，也不能重发之前已检测的中断。
+  expect(observeTaskPulse(pulse(220, []), persisted, seen)).toEqual([])
+  const seeded = new Set<string>()
+  expect(observeTaskPulse(undefined, detected, seeded)).toEqual([])
+  expect(observeTaskPulse(pulse(220, []), persisted, seeded)).toEqual([])
+  const entered = new Set<string>()
+  expect(observeTaskPulse(pulse(100, []), detected, entered)).toEqual([])
+  expect(observeTaskPulse(pulse(220, []), persisted, entered)).toEqual([])
+  // 同一个 run 恢复后产生真实的新审批事件，仍须通知；不能按状态永久去重。
+  const a = pulse(110, [item('run', 'awaiting', 105)])
+  const r = pulse(200, [item('run', 'running', null)])
+  const b = pulse(300, [item('run', 'awaiting', 250)])
+  const approvalSeen = new Set<string>()
+  expect(observeTaskPulse(pulse(100, []), a, approvalSeen).map((v) => v.kind)).toEqual(['approval'])
+  expect(observeTaskPulse(r, b, approvalSeen).map((v) => v.kind)).toEqual(['approval'])
+})
