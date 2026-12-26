@@ -88,7 +88,7 @@ export async function prepareUserContent(
       if (textBytes > maxTotalTextAttachmentBytes) throw Error('文本附件总大小超过 40 KiB')
       let text: string
       try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
         if (text.includes('\0')) throw Error()
       } catch {
         throw Error('附件不是有效 UTF-8 文本')

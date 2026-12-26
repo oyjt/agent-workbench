@@ -972,17 +972,33 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           }
         }
       }
-      const run =
+      const prepared =
         body.action === 'send'
-          ? store.start(
-              id,
-              await prepareUserContent(
+          ? {
+              content: await prepareUserContent(
                 body.text,
                 body.attachments ?? [],
                 profile.profile.supportsImages === true,
                 references
               ),
-              body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+              context: body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+            }
+          : undefined
+      // 所有异步读取和附件解析结束后，在同步事务前重新核对冻结环境。
+      if (
+        (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==
+          profile.scope ||
+        profileFor(id) !== profile
+      )
+        return c.json({ error: '执行环境配置已变化' }, 409)
+      if (closing || configuring || diagnostic)
+        return c.json({ error: '服务正在关闭或更新配置' }, 503)
+      const run =
+        body.action === 'send'
+          ? store.start(
+              id,
+              prepared!.content,
+              prepared!.context,
               body.searchMode ?? catalog.search.mode,
               { chatMode: body.chatMode, reasoning: body.reasoning },
               body.expectedCompletedRun

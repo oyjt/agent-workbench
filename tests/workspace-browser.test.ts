@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { Hono } from 'hono'
 import { mkdtemp, mkdir, writeFile, rm, symlink, link } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import { tmpdir } from 'node:os'
 import { mountChat } from '../apps/server/src/chat.ts'
 import { AppStore } from '@agent-workbench/core/storage/index'
@@ -174,6 +176,36 @@ it('真实工作区 API：冻结会话、权限与文件边界，浏览零模型
     })
     const run = actual.runs![0].id,
       previous = provider.body()
+    // BOM 单独变化也必须改变内容 SHA，不能当作已确认版本。
+    await writeFile(join(workspace, 'src', 'index.ts'), '\uFEFF' + preview.text)
+    const bom = (await (await getFile(session.id, 'src/index.ts')).json()) as WorkspaceFilePreview
+    expect(bom.text).toBe('\uFEFF' + preview.text)
+    expect(bom.size).toBe(preview.size + 3)
+    expect(bom.sha256).not.toBe(preview.sha256)
+    expect(bom.sha256).toBe(
+      createHash('sha256').update(Buffer.from(bom.text, 'utf8')).digest('hex')
+    )
+    const bomMessage = {
+      role: 'user' as const,
+      content: await prepareUserContent('BOM', [], false, [bom]),
+    }
+    const snapshot = inspectUserMessage(bomMessage)
+    expect(Buffer.from(snapshot.payloads[0].data, 'base64').toString('utf8')).toBe(bom.text)
+    const regenerated = inspectUserMessage({
+      role: 'user',
+      content: await prepareUserContent('BOM', snapshot.payloads, false),
+    })
+    expect(regenerated.payloads).toEqual(snapshot.payloads)
+    expect(
+      (
+        await request(root + '/chat', {
+          action: 'send',
+          text: 'BOM 旧版本',
+          expectedCompletedRun: run,
+          workspaceReferences: [{ path: preview.path, sha256: preview.sha256 }],
+        })
+      ).status
+    ).toBe(409)
     await writeFile(join(workspace, 'src', 'index.ts'), 'changed-version')
     const stale = await request(root + '/chat', {
       action: 'send',

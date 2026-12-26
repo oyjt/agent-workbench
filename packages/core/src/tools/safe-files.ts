@@ -33,7 +33,9 @@ export async function readBoundedText(root: string, path: string, maxBytes: numb
       throw Error('读取期间文件路径已变化')
     if (bytesRead > maxBytes || bytes.subarray(0, bytesRead).includes(0))
       throw Error('拒绝超大或二进制文件')
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead))
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes.subarray(0, bytesRead)
+    )
   } finally {
     await handle.close()
   }
