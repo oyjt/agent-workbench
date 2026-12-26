@@ -350,18 +350,14 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
       baseURL: 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
     })
   ).toBe(true)
-  expect(
-    supportsNativeSearch({
-      ...config,
-      model: 'deepseek-flash-1214',
-      baseURL: 'https://example.com/v1',
-    })
-  ).toBe(true)
-  for (const invalid of [
-    { ...config, model: 'unlisted-model' },
-    { ...config, baseURL: 'https://api.deepseek.com/v1' },
-  ])
-    expect(supportsNativeSearch(invalid)).toBe(false)
+  const proxy = {
+    ...config,
+    model: 'deepseek-flash-1214',
+    baseURL: 'https://example.com/v1',
+  }
+  expect(supportsNativeSearch(proxy)).toBe(true)
+  expect(supportsNativeSearch({ ...config, model: 'unlisted-model' })).toBe(false)
+  expect(supportsNativeSearch({ ...config, baseURL: 'https://api.deepseek.com/v1' })).toBe(false)
   const localModel = createModel({
     ...config,
     baseURL: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
@@ -400,8 +396,7 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
         )
         let modelConfig = config
         if ('unlisted' in entry) modelConfig = { ...config, model: 'unlisted-model' }
-        if ('proxy' in entry)
-          modelConfig = { ...config, model: 'deepseek-flash-1214', baseURL: 'https://example.com/v1' }
+        if ('proxy' in entry) modelConfig = proxy
         const result = await streamChat(store, run, localModel, env, 64000, () => {}, undefined, {
           modelConfig,
           child: 'child' in entry,
