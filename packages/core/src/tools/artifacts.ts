@@ -38,7 +38,7 @@ export function artifactTools(store: AppStore, run: ChatRun): ToolSet {
     }),
     artifact_create: tool({
       description:
-        '保存用户需要交付的文本文件，Web 支持预览、编辑和下载。支持 md/txt/json/csv/ts/py/yaml/yml/log，单文件最多 32 KiB；不写宿主工作区，需人工批准。',
+        '保存用户需要交付的文本文件，Web 支持预览、编辑和下载。支持 md/txt/json/csv/ts/py/yaml/yml/log/html/css/js/svg，单文件最多 32 KiB；HTML/SVG 仅安全静态预览，JS/CSS 独立文件仅源码；不写宿主工作区，需人工批准。',
       inputSchema: artifactCreateSchema,
       execute: async (input, options) => {
         options.abortSignal?.throwIfAborted()

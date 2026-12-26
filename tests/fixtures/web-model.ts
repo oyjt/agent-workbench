@@ -1,3 +1,4 @@
+import { htmlArtifact, svgArtifact, jsArtifact, cssArtifact } from './static-artifacts.ts'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
@@ -144,23 +145,31 @@ export async function startWebModel() {
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const artifactPrompt = String(last?.content)
-    const artifactFixture = artifactPrompt.includes('产物JSON')
-      ? { name: '数据.json', content: '{"name":"交付","count":2}' }
-      : artifactPrompt.includes('产物CSV')
-        ? {
-            name: '清单.csv',
-            content:
-              '名称,数量,备注\r\n"项目,一",2,"多行\n备注"\r\n=1+1,3,"<img src=""https://evil.example/csv.png"">"',
-          }
-        : artifactPrompt.includes('产物代码')
-          ? { name: '示例.ts', content: 'const result = "交付完成";\nconsole.log(result);' }
-          : artifactPrompt.includes('产物无效')
-            ? { name: '无效.json', content: '{"name":' }
-            : {
-                name: '交付.md',
-                content:
-                  '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">\n\n[外部链接](https://evil.example/link)\n\n![外部图片](https://evil.example/image.png)',
-              }
+    const artifactFixture = artifactPrompt.includes('产物HTML')
+      ? htmlArtifact
+      : artifactPrompt.includes('产物SVG')
+        ? svgArtifact
+        : artifactPrompt.includes('产物JS') && !artifactPrompt.includes('产物JSON')
+          ? jsArtifact
+          : artifactPrompt.includes('产物CSS')
+            ? cssArtifact
+            : artifactPrompt.includes('产物JSON')
+              ? { name: '数据.json', content: '{"name":"交付","count":2}' }
+              : artifactPrompt.includes('产物CSV')
+                ? {
+                    name: '清单.csv',
+                    content:
+                      '名称,数量,备注\r\n"项目,一",2,"多行\n备注"\r\n=1+1,3,"<img src=""https://evil.example/csv.png"">"',
+                  }
+                : artifactPrompt.includes('产物代码')
+                  ? { name: '示例.ts', content: 'const result = "交付完成";\nconsole.log(result);' }
+                  : artifactPrompt.includes('产物无效')
+                    ? { name: '无效.json', content: '{"name":' }
+                    : {
+                        name: '交付.md',
+                        content:
+                          '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">\n\n[外部链接](https://evil.example/link)\n\n![外部图片](https://evil.example/image.png)',
+                      }
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
     const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsHistoryRead =

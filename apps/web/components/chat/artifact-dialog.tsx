@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Download, Files, FileText, Pencil, RefreshCw } from 'lucide-react'
+import { Download, Files, FileText, Pencil, RefreshCw, Maximize2 } from 'lucide-react'
 import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
 import { artifactMaxBytes, artifactContentSchema } from '@agent-workbench/protocol/artifacts'
 import { api, path } from '../../lib/api.ts'
@@ -25,6 +25,7 @@ export function ArtifactDialog({
   const [items, setItems] = useState<ArtifactMeta[]>([])
   const [selected, setSelected] = useState<Artifact>()
   const [view, setView] = useState<'preview' | 'source'>('preview')
+  const [fullscreen, setFullscreen] = useState(false)
   const [draft, setDraft] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -94,6 +95,57 @@ export function ArtifactDialog({
   useEffect(() => {
     if (inline) void load()
   }, [inline, session])
+  const format = selected ? artifactFormat(selected.name) : 'text'
+  const sourceOnly = format === 'javascript' || format === 'css'
+  const displayControls = selected && (
+    <div aria-label="产物显示方式" className="flex flex-wrap items-center gap-1">
+      {format !== 'text' && (
+        <>
+          <Button
+            size="sm"
+            variant={view === 'preview' && !sourceOnly ? 'secondary' : 'ghost'}
+            aria-pressed={view === 'preview' && !sourceOnly}
+            disabled={sourceOnly}
+            onClick={() => setView('preview')}
+          >
+            预览
+          </Button>
+          <Button
+            size="sm"
+            variant={view === 'source' || sourceOnly ? 'secondary' : 'ghost'}
+            aria-pressed={view === 'source' || sourceOnly}
+            onClick={() => setView('source')}
+          >
+            源码
+          </Button>
+        </>
+      )}
+      {!fullscreen && (
+        <Button size="sm" variant="outline" className="ml-auto" onClick={() => setFullscreen(true)}>
+          <Maximize2 size={14} /> 全屏
+        </Button>
+      )}
+    </div>
+  )
+  function displayFile(full = false) {
+    if (!selected) return null
+    return (
+      <>
+        {sourceOnly && (
+          <p className="rounded-md border p-2 text-xs text-muted-foreground">
+            {format === 'javascript'
+              ? 'JavaScript 执行无法确保阻断网络和导航，因此只提供源码及下载。'
+              : '独立 CSS 文件没有隔离 HTML 目标，仅提供源码及下载；HTML 内嵌受控样式可静态预览。'}
+          </p>
+        )}
+        {sourceOnly || view === 'source' || format === 'text' ? (
+          <ArtifactSource content={selected.content} fullscreen={full} />
+        ) : (
+          <ArtifactPreview name={selected.name} content={selected.content} fullscreen={full} />
+        )}
+      </>
+    )
+  }
   const content = (
     <>
       {error && (
@@ -176,31 +228,8 @@ export function ArtifactDialog({
               </div>
               {draft === undefined ? (
                 <>
-                  {artifactFormat(selected.name) !== 'text' && (
-                    <div aria-label="产物显示方式" className="flex items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant={view === 'preview' ? 'secondary' : 'ghost'}
-                        aria-pressed={view === 'preview'}
-                        onClick={() => setView('preview')}
-                      >
-                        预览
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={view === 'source' ? 'secondary' : 'ghost'}
-                        aria-pressed={view === 'source'}
-                        onClick={() => setView('source')}
-                      >
-                        源码
-                      </Button>
-                    </div>
-                  )}
-                  {view === 'source' || artifactFormat(selected.name) === 'text' ? (
-                    <ArtifactSource content={selected.content} />
-                  ) : (
-                    <ArtifactPreview name={selected.name} content={selected.content} />
-                  )}
+                  {!fullscreen && displayControls}
+                  {!fullscreen && displayFile()}
                 </>
               ) : (
                 <>
@@ -243,6 +272,23 @@ export function ArtifactDialog({
           )}
         </div>
       </div>
+      {selected && (
+        <Dialog open={fullscreen} onOpenChange={setFullscreen}>
+          <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-5xl">
+            <DialogTitle>{selected.name} · 全屏产物</DialogTitle>
+            <DialogDescription>版本 {selected.version} · 安全显示，不执行代码。</DialogDescription>
+            <div className="flex items-center justify-between gap-2">
+              {displayControls}
+              <Button asChild variant="outline" size="sm">
+                <a href={root + '/' + selected.id + '/download'} download={selected.name}>
+                  <Download size={14} /> 下载
+                </a>
+              </Button>
+            </div>
+            {displayFile(true)}
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   )
   return inline ? (

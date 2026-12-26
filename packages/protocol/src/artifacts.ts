@@ -9,7 +9,7 @@ export const artifactNameSchema = z
   .trim()
   .min(1)
   .max(96)
-  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*\.(?:md|txt|json|csv|ts|py|yaml|yml|log)$/u)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*\.(?:md|txt|json|csv|ts|py|yaml|yml|log|html|css|js|svg)$/u)
   .refine((name) => !name.includes('..') && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\./i.test(name))
 
 function validText(content: string) {

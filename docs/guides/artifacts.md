@@ -4,9 +4,10 @@
 
 ## 功能范围
 
-- 支持 Markdown、UTF-8 文本、JSON、CSV、TypeScript、Python、YAML 和日志文件。
-- 每份不超过 32 KiB，每个会话最多 32 份，文件名不包含路径、控制字符或可执行 HTML 扩展名。
-- 提供文件列表、名称、实际 UTF-8 字节数、版本与正文；支持 Markdown 渲染、JSON 格式化、CSV 表格、TypeScript / Python / YAML 语法高亮，以及可随时切换的原文「源码」。TXT 和日志直接展示纯文本。预览不修改原文、不执行代码，不自动访问正文中的链接。
+- 支持 Markdown、UTF-8 文本、JSON、CSV、TypeScript、Python、YAML、HTML、CSS、JavaScript、SVG 和日志文件。
+- 每份不超过 32 KiB，每个会话最多 32 份，文件名不包含路径或控制字符；仅允许明确列出的扩展名。
+- 提供文件列表、名称、实际 UTF-8 字节数、版本与正文；支持 Markdown 渲染、JSON 格式化、CSV 表格、TypeScript / Python / YAML 语法高亮，以及可随时切换的原文「源码」。TXT 和日志直接展示纯文本。预览不修改原文、不执行代码，不自动访问正文中的链接。可全屏查看，并在全屏中切换源码和下载。
+- HTML 与 SVG 支持安全静态预览；受控 HTML 元素（包括 details/summary 原生折叠）、SVG 基本几何和文字、白名单 CSS 布局与外观属性可以渲染。独立 CSS 无 HTML 目标、JavaScript 无法证明导航隔离，均只提供源码和下载。
 - JSON 预览保留数字及重复键的原始字面量，仅格式化空白；超过深度或展示预算、解析失败时回退原文。CSV 支持双引号转义、BOM、CRLF 与多行字段，最多展示 100 行 × 24 列，超过限制显式提示，完整内容仍可查看源码或下载。
 - 编辑须基于当前版本保存。多个窗口并发更新时拒绝过时版本，保留当前输入，避免静默覆盖。执行中、未完成待恢复、已归档或配置失效的会话不允许手工编辑。
 - 产物独立于工作区，只保存在现有 SQLite 会话数据中；刷新或服务重启可恢复。分支复制历史而不是产物，删除会话同时删除所属产物。
@@ -24,9 +25,9 @@
 
 ## 安全边界
 
-下载由服务端强制使用 `text/plain` 和 `Content-Disposition: attachment`，下载原文不受预览格式化影响；Markdown 预览忽略 HTML、外部图片、可点击链接与 Mermaid/数学增强，代码和 CSV 单元格只作为文本。JSON/CSV/代码正文不是权限指令。打开 CSV 或代码前仍应核实公式、命令及内容。产物不是宿主目录的文件，不提供任意路径访问、服务器代码执行或任意 HTML/JS 预览。HTML 安全评估：在当前与会话同源的浏览器页面直接挂载 HTML/JS 可能暴露会话数据，即使禁用一部分标签也不足以成为执行隔离。此次不引入独立来源的受限执行环境，保留服务端 HTML 文件名拒绝和下载沙箱，不提供 iframe 运行预览；未来若需执行，须独立进行隔离、权限与网络策略设计及测试。初期不实现二进制生成、Office 导出、在线 HTML 渲染、协作和完整版本历史。使用当前文本版本进行原子比较更新，不提供旧版本恢复。
+下载由服务端强制使用 `text/plain` 和 `Content-Disposition: attachment`，下载原文不受预览格式化影响；Markdown 预览忽略 HTML、外部图片、可点击链接与 Mermaid/数学增强，代码和 CSV 单元格只作为文本。JSON/CSV/代码正文不是权限指令。打开 CSV 或代码前仍应核实公式、命令及内容。产物不是宿主目录的文件，不提供任意路径访问、服务器代码执行或任意 HTML/JS 预览。HTML/SVG 原文通过惰性 template 解析，仅重新构造有限静态标签/属性，HTML 的 CSSOM 只保留白名单属性与简单选择器，不保留外部资源、@import、SVG 引用、脚本、事件、链接导航、表单、iframe 或 meta refresh。构造结果放入不授予任何权限的 sandbox srcdoc（无 allow-scripts、allow-same-origin 等），内部 CSP default-src none、script/connect/img/font/frame/object none，唯独允许已筛选的行内样式。原始内容不进入宿主 DOM、不成为活动文档。超限或不支持的结构回退源码；样式和内容可能与下载后本地运行不同。JavaScript 即使在 allow-scripts sandbox 中仍可能 self-navigation，CSP 不可靠阻断所有导航，因此不启用任意脚本执行；这不是在线 IDE。暂不实现二进制生成、Office 导出、协作和完整版本历史。使用当前文本版本进行原子比较更新，不提供旧版本恢复。
 
-验证：Vitest 使用真实 SQLite 与官方 SDK mock stream 验证审批拒绝、重启恢复、会话边界、版本冲突与大小边界；Playwright 使用本地真实 Hono 服务、mock HTTP Model 和 Chromium 验证真实工具审批、Markdown/JSON/CSV/代码及无效格式回退、无外部资源请求、原文切换、编辑与版本冲突、原始字节下载和刷新恢复。未发起线上模型付费调用。
+验证：Vitest 使用真实 SQLite 与官方 SDK mock stream 验证审批拒绝、重启恢复、会话边界、版本冲突与大小边界；Playwright 使用本地真实 Hono 服务、mock HTTP Model 和 Chromium 验证真实工具审批、Markdown/JSON/CSV/代码及无效格式回退、无外部资源请求、原文切换、编辑与版本冲突、原始字节下载和刷新恢复，以及 HTML/SVG 恶意脚本、外网/宿主 API、本地地址、导航、弹窗、全屏沙箱边界。未发起线上模型付费调用。
 
 ## 与工作区文件变更的区别
 
