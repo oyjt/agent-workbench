@@ -7,6 +7,7 @@ export type {
   Settings,
 } from '@agent-workbench/protocol/api'
 import type { UsageMetric } from '@agent-workbench/protocol/usage'
+export const paged = (url: string) => url + (url.includes('?') ? '&' : '?') + 'view=page'
 export const path = (id: string) => '/api/sessions/' + encodeURIComponent(id)
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {

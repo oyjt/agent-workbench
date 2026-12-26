@@ -5,6 +5,10 @@ import { spawn } from 'node:child_process'
 import { startWebModel, fixtureText } from './web-model.ts'
 const dir = await mkdtemp(join(tmpdir(), 'aw-browser-'))
 await writeFile(join(dir, 'sample.txt'), fixtureText)
+await writeFile(
+  join(dir, 'history-large.txt'),
+  '真实工具输出标记\n' + 'history payload line\n'.repeat(700)
+)
 const provider = await startWebModel()
 const profiles = join(dir, 'models.json')
 await writeFile(

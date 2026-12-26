@@ -38,7 +38,12 @@ import { Button } from './components/ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
-import type { ChatMode, PublicProfile, ReasoningEffort } from '@agent-workbench/protocol/api'
+import type {
+  ChatMode,
+  HistoryPage,
+  PublicProfile,
+  ReasoningEffort,
+} from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { FileChanges } from './components/chat/file-changes.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
@@ -48,7 +53,9 @@ import { ContextRing } from './components/context-usage.tsx'
 import { UsagePanel } from './components/usage-panel.tsx'
 import { Task, TaskTrigger, TaskContent, TaskItem } from './components/ai-elements/task.tsx'
 import type { RunSummary, JobSummary } from '@agent-workbench/protocol/run'
-import { api, path, statusName, type Session, type Listing, type Usage } from './lib/api.ts'
+import { api, path, paged, statusName, type Session, type Listing, type Usage } from './lib/api.ts'
+
+import { latestWindow, refreshWindow, type HistoryWindow } from './lib/history-window.ts'
 
 function seedApproval(session: Session): UIMessage | undefined {
   const approvals = session.resumeTools ?? session.state.approvals ?? []
@@ -100,7 +107,10 @@ function App() {
     [attachmentBusy, setAttachmentBusy] = useState(false),
     [dropActive, setDropActive] = useState(false),
     [sentAttachments, setSentAttachments] = useState<AttachmentView[]>([]),
-    [historyWindow, setHistoryWindow] = useState({ id: '', start: 0, expanded: false })
+    [historyWindow, setHistoryWindow] = useState<HistoryWindow>(),
+    [historyLoading, setHistoryLoading] = useState(false),
+    [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
+    [attachmentError, setAttachmentError] = useState('')
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -157,38 +167,122 @@ function App() {
     input.style.height = 'auto'
     input.style.height = Math.min(input.scrollHeight, 184) + 'px'
   }, [prompt])
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
     initial: 'instant',
     resize: 'instant',
   })
-  const historyAnchor = useRef<number | undefined>(undefined)
-  const historyStart =
-    historyWindow.id === current?.id
-      ? historyWindow.start
-      : Math.max(0, (current?.history.length ?? 0) - 80)
+  const historyAnchor = useRef<{ index: number; y: number } | undefined>(undefined)
+  const historyPosition = useRef<{ top?: number; match?: number } | undefined>(undefined)
+  const historyCache = useRef(
+    new Map<string, { window: HistoryWindow; top: number; bottom: boolean }>()
+  )
+  const atBottomRef = useRef(isAtBottom)
+  atBottomRef.current = isAtBottom
+  const historyWindowRef = useRef<HistoryWindow | undefined>(undefined)
+  historyWindowRef.current = historyWindow
+  const visibleWindow =
+    historyWindow?.id === current?.id ? historyWindow : current ? latestWindow(current) : undefined
+  const historyStart = visibleWindow?.start ?? 0
+  const visibleEntries = visibleWindow?.entries ?? []
   useLayoutEffect(() => {
-    const latestStart = Math.max(0, (current?.history.length ?? 0) - 80)
-    if (current && historyWindow.id !== current.id)
-      setHistoryWindow({ id: current.id, start: latestStart, expanded: false })
-    else if (historyAnchor.current !== undefined && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight - historyAnchor.current
-      historyAnchor.current = undefined
-    } else if (
-      current &&
-      isAtBottom &&
-      !historyWindow.expanded &&
-      historyWindow.start !== latestStart
-    ) {
-      // 默认只渲染最近 80 条；用户主动展开旧历史或阅读上方时，不回收正在查看的消息。
-      setHistoryWindow({ id: current.id, start: latestStart, expanded: false })
+    const el = scrollRef.current
+    if (!el) return
+    if (historyPosition.current) {
+      const position = historyPosition.current
+      historyPosition.current = undefined
+      stopScroll()
+      if (position.match !== undefined) {
+        const target = document.getElementById('history-' + position.match)
+        if (target) target.scrollIntoView({ block: 'center' })
+      } else if (position.top !== undefined) el.scrollTop = position.top
+      return
     }
-  }, [current?.id, current?.history.length, historyWindow, isAtBottom])
+    const anchor = historyAnchor.current
+    if (anchor) {
+      historyAnchor.current = undefined
+      const item = document.getElementById('history-' + anchor.index)
+      if (item) {
+        stopScroll()
+        el.scrollTop += item.getBoundingClientRect().y - anchor.y
+      }
+    }
+  }, [historyWindow, scrollRef, stopScroll])
   const update = useCallback((value: Session) => {
     currentRef.current = value
     setCurrent(value)
+    setHistoryWindow((old) => {
+      const latest = latestWindow(value)
+      return old?.id === value.id && !old.next && old.entries.length <= 50 && atBottomRef.current
+        ? latest
+        : refreshWindow(old, latest)
+    })
     setUsage(value.usage)
     localStorage.setItem('aw-session', value.id)
   }, [])
+  async function readHistory(direction: 'previous' | 'next') {
+    const old = historyWindowRef.current
+    const cursor = old?.[direction]
+    if (!old || !cursor || historyLoading || busyRef.current) return
+    const generation = selectionGeneration.current
+    setHistoryLoading(true)
+    try {
+      const page = await api<HistoryPage>(
+        path(old.id) +
+          '/history?' +
+          (direction === 'previous' ? 'before=' : 'after=') +
+          encodeURIComponent(cursor)
+      )
+      if (
+        generation !== selectionGeneration.current ||
+        currentRef.current?.id !== old.id ||
+        historyWindowRef.current !== old
+      )
+        return
+      if (direction === 'previous' ? page.end !== old.start : page.start !== old.end)
+        throw Error('历史位置已变化，请重新打开会话')
+      if (direction === 'previous') {
+        const item = document.getElementById('history-' + old.start)
+        if (item) historyAnchor.current = { index: old.start, y: item.getBoundingClientRect().y }
+        setHistoryWindow({
+          ...old,
+          start: page.start,
+          previous: page.previous,
+          entries: [...page.entries, ...old.entries],
+          total: page.total,
+        })
+      } else {
+        setHistoryWindow({
+          ...old,
+          end: page.end,
+          next: page.next,
+          total: page.total,
+          entries: [...old.entries, ...page.entries],
+        })
+      }
+    } catch (error) {
+      if (generation === selectionGeneration.current && currentRef.current?.id === old.id) {
+        try {
+          const latest = await api<Session>(paged(path(old.id)))
+          if (generation === selectionGeneration.current && currentRef.current?.id === old.id) {
+            update(latest)
+            setHistoryWindow(latestWindow(latest))
+            setNotice('历史位置已变化，已重新读取最新消息')
+            requestAnimationFrame(() => void scrollToBottom({ animation: 'instant' }))
+          }
+        } catch {
+          fail(error)
+        }
+      }
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+  function showLatest() {
+    const value = currentRef.current
+    if (value && historyWindowRef.current?.next) setHistoryWindow(latestWindow(value))
+    void scrollToBottom()
+    requestAnimationFrame(() => void scrollToBottom())
+  }
   const list = useCallback(async () => {
     const generation = ++listGeneration.current
     const params = new URLSearchParams()
@@ -217,23 +311,54 @@ function App() {
   const fail = (error: unknown) =>
     setNotice(error instanceof Error ? error.message : '操作失败，请检查本地服务')
   const select = useCallback(
-    async (id: string) => {
+    async (id: string, searchQuery?: string) => {
       if (busyRef.current || !confirmArtifact()) return
       artifactDirty.current = false
       const generation = ++selectionGeneration.current
       const old = currentRef.current?.id
       if (old && old !== id) {
+        const window = historyWindowRef.current,
+          el = scrollRef.current
+        if (window && el) {
+          historyCache.current.delete(old)
+          historyCache.current.set(old, {
+            window,
+            top: el.scrollTop,
+            bottom: !window.next && el.scrollHeight - el.clientHeight - el.scrollTop < 32,
+          })
+          if (historyCache.current.size > 8)
+            historyCache.current.delete(historyCache.current.keys().next().value!)
+        }
         drafts.current.delete(old)
         drafts.current.set(old, draftRef.current)
         if (drafts.current.size > 32) drafts.current.delete(drafts.current.keys().next().value!)
       }
-      const session = await api<Session>(path(id))
+      const session = await api<Session>(paged(path(id)))
+      const match = searchQuery?.trim()
+        ? await api<HistoryPage>(path(id) + '/history?q=' + encodeURIComponent(searchQuery.trim()))
+        : undefined
       if (generation !== selectionGeneration.current) return
       const sameModel = session.model?.id === currentRef.current?.model?.id
       setReasoning((value) =>
         sameModel && value && session.model?.reasoning?.levels.includes(value) ? value : undefined
       )
-      update(session)
+      historyAnchor.current = undefined
+      historyPosition.current = undefined
+      const cached = historyCache.current.get(id)
+      const latest = latestWindow(session)
+      if (match?.matchIndex !== undefined) {
+        historyPosition.current = { match: match.matchIndex }
+        update(session)
+        setHistoryWindow({ ...match, id })
+      } else if (old !== id && cached && !cached.bottom) {
+        historyPosition.current = { top: cached.top }
+        update(session)
+        setHistoryWindow(refreshWindow(cached.window, latest))
+      } else {
+        update(session)
+        setHistoryWindow(latest)
+        requestAnimationFrame(() => void scrollToBottom({ animation: 'instant' }))
+      }
       setLive(null)
       setUserText('')
       setSentAttachments([])
@@ -245,7 +370,7 @@ function App() {
       }
       await list()
     },
-    [list, update]
+    [list, update, scrollRef, scrollToBottom]
   )
   const resetFilter = () => {
     filters.current = { query: '', archived: false }
@@ -258,7 +383,7 @@ function App() {
     setCreating(true)
     try {
       resetFilter()
-      const result = await api<Session>('/api/sessions', {
+      const result = await api<Session>(paged('/api/sessions'), {
         profile: profileChoice.current || undefined,
         workspace: workspaceChoice.current || undefined,
       })
@@ -272,7 +397,7 @@ function App() {
   const reload = useCallback(
     async (id = currentRef.current?.id, settleStream = false) => {
       if (!id) return
-      const value = await api<Session>(path(id))
+      const value = await api<Session>(paged(path(id)))
       if (currentRef.current?.id === id || !currentRef.current) {
         // 权威历史与临时流式消息在同一个 React 更新批次交接，不能等待异步列表刷新后才清除。
         if (settleStream) {
@@ -324,9 +449,6 @@ function App() {
     }
   }, [list, select, newChat])
   useEffect(() => {
-    void scrollToBottom({ animation: 'instant' })
-  }, [current?.id, scrollToBottom])
-  useEffect(() => {
     if (!current) return
     const id = current.id
     const timer = setInterval(() => {
@@ -367,6 +489,8 @@ function App() {
     files: DraftAttachment[] = []
   ) {
     if (busyRef.current) return
+    if (historyWindowRef.current?.next && currentRef.current)
+      setHistoryWindow(latestWindow(currentRef.current))
     let session = sessionOverride ?? currentRef.current
     if (!session) {
       session = (await newChat()) ?? currentRef.current
@@ -453,7 +577,7 @@ function App() {
     if (!session || approvalBusy || busyRef.current) return
     setApprovalBusy(true)
     try {
-      const next = await api<Session>(path(session.id) + '/approval', { id, allow, answer })
+      const next = await api<Session>(paged(path(session.id) + '/approval'), { id, allow, answer })
       update(next)
       if (!next.state.approvals?.some((a) => a.decision === undefined))
         await drive('resume', '', next)
@@ -470,7 +594,7 @@ function App() {
     setControlBusy(true)
     try {
       if (action === 'abandon' && !confirm('放弃未完成请求？已完成的外部工具操作不会撤销。')) return
-      const next = await api<Session>(path(s.id) + '/' + action, {})
+      const next = await api<Session>(paged(path(s.id) + '/' + action), {})
       if (!busyRef.current) update(next)
       if (action === 'stop') setNotice('已请求停止，正在同步运行状态')
       else {
@@ -488,7 +612,7 @@ function App() {
     const session = currentRef.current
     if (!session || !confirm('停止该后台命令？已发生的副作用不会撤销。')) return
     try {
-      await api<Session>(path(session.id) + '/jobs/' + id + '/cancel', {})
+      await api<Session>(paged(path(session.id) + '/jobs/' + id + '/cancel'), {})
       await reload(session.id)
     } catch (error) {
       fail(error)
@@ -502,7 +626,7 @@ function App() {
         draft?: string
         draftAttachments?: AttachmentPayload[]
         draftPreviews?: AttachmentView[]
-      }>(path(id) + '/fork', before === undefined ? {} : { before })
+      }>(paged(path(id) + '/fork'), before === undefined ? {} : { before })
       resetFilter()
       await select(result.session.id)
       setPrompt(result.draft ?? '')
@@ -538,7 +662,7 @@ function App() {
     createLock.current = true
     setCreating(true)
     try {
-      const result = await api<Session>(path(id) + '/switch-model', {
+      const result = await api<Session>(paged(path(id) + '/switch-model'), {
         profile: profile.id,
         confirmation: profile.switchKey,
       })
@@ -559,7 +683,7 @@ function App() {
     } catch {
       throw Error('请选择有效的会话 JSON 备份')
     }
-    const imported = await api<Session>('/api/sessions/import', {
+    const imported = await api<Session>(paged('/api/sessions/import'), {
       profile: profileChoice.current || undefined,
       workspace: workspaceChoice.current || undefined,
       transcript,
@@ -611,7 +735,7 @@ function App() {
           : action === 'pin'
             ? { pinned: !session.pinned }
             : { archived: !session.archived }
-      const result = await api<Session>(path(session.id) + '/metadata', patch)
+      const result = await api<Session>(paged(path(session.id) + '/metadata'), patch)
       if (currentRef.current?.id === session.id) update(result)
       await list()
     } catch (error) {
@@ -677,11 +801,28 @@ function App() {
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
   }, [panel])
-  const attachmentEntries = current?.history.flatMap((entry) => entry.attachments ?? []) ?? []
+  useEffect(() => {
+    setAllAttachments([])
+    setAttachmentError('')
+    if (panel !== 'files' || !current?.id || !current.historyPage?.hasAttachments) return
+    const abort = new AbortController()
+    void api<AttachmentView[]>(path(current.id) + '/history-attachments', undefined, abort.signal)
+      .then((items) => {
+        if (!abort.signal.aborted) setAllAttachments(items)
+      })
+      .catch((error) => {
+        if (!abort.signal.aborted) setAttachmentError(error.message)
+      })
+    return () => abort.abort()
+  }, [panel, current?.id, current?.historyPage?.total, current?.historyPage?.hasAttachments])
+  const attachmentEntries = current?.historyPage
+    ? allAttachments
+    : (current?.history.flatMap((entry) => entry.attachments ?? []) ?? [])
+  const hasAttachments = current?.historyPage?.hasAttachments ?? !!attachmentEntries.length
   const empty = !current?.history.length && !busy && !userText
-  const lastAnswerIndex = current?.history.findLastIndex(
-    (entry) => entry.role === 'assistant' || entry.role === 'user'
-  )
+  const lastAnswerIndex =
+    current?.historyPage?.lastAnswerIndex ??
+    current?.history.findLastIndex((entry) => entry.role === 'assistant' || entry.role === 'user')
   const versions = current?.responseVersions
   const versionIndex = versions && current ? versions.sessions.indexOf(current.id) : -1
   const actionable = !!current && !current.archived && !current.readOnly
@@ -730,7 +871,9 @@ function App() {
                   ? '给 Agent Workbench 发送任务'
                   : '给 Agent Workbench 发送消息'
   const streamingEntries = live ? liveEntries(live) : []
-  const currentTurnStart = current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1
+  const currentTurnStart =
+    (current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1) +
+    (current?.historyPage?.start ?? 0)
   const hiddenCalls = new Set([
     ...displayedApprovals.map((approval) => approval.toolCallId),
     ...(!userText ? streamingEntries.flatMap((entry) => (entry.callId ? [entry.callId] : [])) : []),
@@ -742,7 +885,7 @@ function App() {
     const files = attachments
     setPrompt('')
     setAttachments([])
-    void scrollToBottom()
+    showLatest()
     void drive('send', text, undefined, files).catch(fail)
   }
   const detailContent =
@@ -821,6 +964,7 @@ function App() {
                   revision={current.fileChangeCount + ':' + current.state.status}
                 />
               )}
+              {attachmentError && <p role="alert">{attachmentError}</p>}
               {attachmentEntries.map((file, i) => (
                 <details key={i} className="rounded-lg border p-2 text-xs">
                   <summary>
@@ -868,7 +1012,7 @@ function App() {
                 if (!currentRef.current) return
                 try {
                   const result = await api<Session & { change: unknown }>(
-                    path(currentRef.current.id) + '/compact',
+                    paged(path(currentRef.current.id) + '/compact'),
                     {}
                   )
                   update(result)
@@ -941,7 +1085,7 @@ function App() {
         initialArchived={searchArchived}
         open={searchOpen}
         onOpen={setSearchOpen}
-        onSelect={(id) => void select(id).catch(fail)}
+        onSelect={(id, query) => void select(id, query).catch(fail)}
         busy={busy}
         onRestore={(session) => sessionAction(session, 'archive')}
       />
@@ -1029,19 +1173,18 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {!empty &&
-              (hasArtifacts || attachmentEntries.length > 0 || !!current?.fileChangeCount) && (
-                <Button
-                  aria-label="会话产物"
-                  title="文件与产物"
-                  size="icon-sm"
-                  className="aw-action"
-                  variant={panel === 'files' ? 'secondary' : 'ghost'}
-                  onClick={() => setPanel((v) => (v === 'files' ? null : 'files'))}
-                >
-                  <Files size={16} />
-                </Button>
-              )}
+            {!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount) && (
+              <Button
+                aria-label="会话产物"
+                title="文件与产物"
+                size="icon-sm"
+                className="aw-action"
+                variant={panel === 'files' ? 'secondary' : 'ghost'}
+                onClick={() => setPanel((v) => (v === 'files' ? null : 'files'))}
+              >
+                <Files size={16} />
+              </Button>
+            )}
             {!empty && (
               <Button
                 aria-label="运行详情"
@@ -1150,78 +1293,90 @@ function App() {
                   </div>
                 ) : null}
                 <div id="messages" className="aw-content aw-message-list md:px-6">
-                  {historyStart > 0 && (
+                  {visibleWindow?.previous && (
                     <Button
                       variant="ghost"
                       className="mx-auto flex"
-                      onClick={() => {
-                        const el = scrollRef.current
-                        if (el) historyAnchor.current = el.scrollHeight - el.scrollTop
-                        setHistoryWindow({
-                          id: current!.id,
-                          start: Math.max(0, historyStart - 80),
-                          expanded: true,
-                        })
-                      }}
+                      disabled={historyLoading || busy}
+                      onClick={() => void readHistory('previous')}
                     >
                       加载更早消息
                     </Button>
                   )}
-                  {current?.history.slice(historyStart).map((e, index) =>
-                    e.callId &&
-                    hiddenCalls.has(e.callId) &&
-                    historyStart + index >= currentTurnStart ? null : (
-                      <Message
-                        entry={e}
-                        key={historyStart + index}
-                        onBranch={
-                          !busy &&
-                          !current.readOnly &&
-                          current.state.status === 'idle' &&
-                          e.role === 'user' &&
-                          e.messageIndex !== undefined
-                            ? () => void forkSession(current.id, e.messageIndex)
-                            : undefined
-                        }
-                        versions={
-                          !busy &&
-                          versionIndex >= 0 &&
-                          versions &&
-                          e.role === 'assistant' &&
-                          lastAnswerIndex === historyStart + index
-                            ? {
-                                index: versionIndex,
-                                count: versions.sessions.length,
-                                onSelect: (next) =>
-                                  void select(versions.sessions[next]).catch(fail),
-                              }
-                            : undefined
-                        }
-                        onRetry={
-                          !busy &&
-                          !current.readOnly &&
-                          current.state.status === 'idle' &&
-                          e.role === 'assistant' &&
-                          !current.history
-                            .slice(historyStart + index + 1)
-                            .some((x) => x.role === 'assistant' || x.role === 'user')
-                            ? () => {
-                                const previous = current.history
-                                  .slice(0, historyStart + index)
-                                  .findLast((x) => x.role === 'user')
-                                if (versions && versionIndex >= 0)
-                                  void forkSession(
-                                    versions.origin.session,
-                                    versions.origin.messageIndex,
-                                    true
-                                  )
-                                else if (previous?.messageIndex !== undefined)
-                                  void forkSession(current.id, previous.messageIndex, true)
-                              }
-                            : undefined
-                        }
-                      />
-                    )
+                  {current &&
+                    visibleEntries.map((entry, index) =>
+                      entry.callId &&
+                      hiddenCalls.has(entry.callId) &&
+                      historyStart + index >= currentTurnStart ? null : (
+                        <Message
+                          entry={entry}
+                          historyId={'history-' + (historyStart + index)}
+                          sessionId={current.id}
+                          key={current.id + ':' + (historyStart + index)}
+                          onBranch={
+                            !busy &&
+                            !current.readOnly &&
+                            current.state.status === 'idle' &&
+                            entry.role === 'user' &&
+                            entry.messageIndex !== undefined
+                              ? () => void forkSession(current.id, entry.messageIndex)
+                              : undefined
+                          }
+                          versions={
+                            !busy &&
+                            versionIndex >= 0 &&
+                            versions &&
+                            entry.role === 'assistant' &&
+                            lastAnswerIndex === historyStart + index
+                              ? {
+                                  index: versionIndex,
+                                  count: versions.sessions.length,
+                                  onSelect: (next) =>
+                                    void select(versions.sessions[next]).catch(fail),
+                                }
+                              : undefined
+                          }
+                          onRetry={
+                            !busy &&
+                            !current.readOnly &&
+                            current.state.status === 'idle' &&
+                            entry.role === 'assistant' &&
+                            lastAnswerIndex === historyStart + index
+                              ? () => {
+                                  if (versions && versionIndex >= 0)
+                                    void forkSession(
+                                      versions.origin.session,
+                                      versions.origin.messageIndex,
+                                      true
+                                    )
+                                  else {
+                                    const previous =
+                                      current.historyPage?.lastUserMessageIndex ??
+                                      current.history
+                                        .slice(0, index)
+                                        .findLast((x) => x.role === 'user')?.messageIndex
+                                    if (previous !== undefined)
+                                      void forkSession(current.id, previous, true)
+                                  }
+                                }
+                              : undefined
+                          }
+                        />
+                      )
+                    )}
+                  {visibleWindow?.next && (
+                    <div className="flex justify-center gap-2">
+                      <Button
+                        variant="ghost"
+                        disabled={historyLoading || busy}
+                        onClick={() => void readHistory('next')}
+                      >
+                        加载更新消息
+                      </Button>
+                      <Button variant="ghost" onClick={showLatest}>
+                        跳到最新消息
+                      </Button>
+                    </div>
                   )}
                   {userText && (
                     <Message
@@ -1273,7 +1428,7 @@ function App() {
                   size="icon"
                   className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-card shadow-sm"
                   aria-label="滚动到底部"
-                  onClick={() => void scrollToBottom()}
+                  onClick={showLatest}
                 >
                   <ArrowDown size={17} />
                 </Button>

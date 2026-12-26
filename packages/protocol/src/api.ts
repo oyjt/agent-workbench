@@ -79,6 +79,9 @@ export type Entry = {
   text: string
   input?: unknown
   output?: unknown
+  /** 较大的历史结果按会话与内容绑定游标延迟读取。 */
+  outputRef?: string
+  outputBytes?: number
   callId?: string
   messageIndex?: number
   attachments?: AttachmentView[]
@@ -91,6 +94,18 @@ export type Entry = {
   citationUrls?: string[]
   showSources?: boolean
 }
+export type HistoryPageInfo = {
+  start: number
+  end: number
+  total: number
+  previous?: string
+  next?: string
+  matchIndex?: number
+  lastAnswerIndex: number
+  lastUserMessageIndex?: number
+  hasAttachments: boolean
+}
+export type HistoryPage = HistoryPageInfo & { entries: Entry[] }
 export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
   context?: RequestContextEstimate
@@ -168,6 +183,7 @@ export type Session = SessionMeta & {
   readOnly?: boolean
   canSwitchModel?: boolean
   history: Entry[]
+  historyPage?: HistoryPageInfo
   resumeTools?: Approval[]
   state: { status: string; id?: string; approvals?: Approval[]; truncated?: boolean }
   responseVersions?: { sessions: string[]; origin: { session: string; messageIndex: number } }

@@ -283,7 +283,7 @@ export function SessionMenu({
                 setConfigOpen(true)
                 setConfig(null)
                 setConfigError('')
-                void api<Session>(path(session.id))
+                void api<Session>(path(session.id) + '?view=page')
                   .then(setConfig)
                   .catch((e) => setConfigError(String(e)))
               }}
