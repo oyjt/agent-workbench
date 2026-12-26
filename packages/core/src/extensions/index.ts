@@ -33,6 +33,7 @@ const reserved = new Set([
   'artifact_list',
   'artifact_read',
   'artifact_create',
+  'artifact_generate_document',
   'artifact_update',
   'jobs',
   'plan',

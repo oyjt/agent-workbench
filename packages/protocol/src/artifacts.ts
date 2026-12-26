@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { DocumentMediaType } from './attachments.ts'
 
 export const artifactMaxBytes = 32 * 1024
 export const artifactMaxFiles = 32
@@ -46,6 +47,79 @@ export type ArtifactMeta = {
   size: number
   created: number
   updated: number
+  /** 仅二进制产物含 MIME；正文接口绝不包含二进制字节。 */
+  mediaType?: DocumentMediaType
 }
 
-export type Artifact = ArtifactMeta & { content: string }
+export type Artifact = ArtifactMeta &
+  ({ mediaType?: undefined; content: string } | { mediaType: DocumentMediaType; content?: never })
+
+/** 文档只接受结构化文本与普通单元格，不接受脚本、路径、模板或二进制上传。 */
+export const artifactMaxBinaryBytes = 2 * 1024 * 1024
+export const artifactMaxDocumentInputBytes = 24 * 1024
+export const binaryArtifactNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(96)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*\.(?:pdf|docx|xlsx)$/u)
+  .refine((name) => !name.includes('..') && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\./i.test(name))
+
+const documentText = z
+  .string()
+  .max(4096)
+  .refine((value) => validText(value) && !/[\uFFFE\uFFFF]/u.test(value))
+const documentTitle = documentText.refine(
+  (value) => value.trim().length > 0 && value.length <= 200 && !/[\r\n\t]/.test(value)
+)
+const documentBody = z
+  .array(documentText)
+  .min(1)
+  .max(100)
+  .refine((values) => values.some((value) => value.trim()))
+const cell = z.union([
+  documentText.refine((value) => value.length <= 1024),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+])
+const textDocument = {
+  name: binaryArtifactNameSchema,
+  title: documentTitle,
+  paragraphs: documentBody,
+}
+export const generateDocumentSchema = z
+  .discriminatedUnion('format', [
+    z.object({ format: z.literal('pdf'), ...textDocument }).strict(),
+    z.object({ format: z.literal('docx'), ...textDocument }).strict(),
+    z
+      .object({
+        format: z.literal('xlsx'),
+        name: binaryArtifactNameSchema,
+        sheet: documentTitle.refine(
+          (value) =>
+            value.length <= 31 &&
+            !/[\\/:?*[\]]/.test(value) &&
+            !value.startsWith("'") &&
+            !value.endsWith("'")
+        ),
+        rows: z
+          .array(z.array(cell).min(1).max(24))
+          .min(1)
+          .max(100)
+          .refine((rows) =>
+            rows.some((row) =>
+              row.some((value) => value !== null && (typeof value !== 'string' || value.trim()))
+            )
+          ),
+      })
+      .strict(),
+  ])
+  .refine(
+    (value) =>
+      value.name.endsWith('.' + value.format) &&
+      new TextEncoder().encode(JSON.stringify(value)).byteLength <= artifactMaxDocumentInputBytes,
+    '文档格式、文件名或内容大小不符'
+  )
+
+export type GenerateDocument = z.infer<typeof generateDocumentSchema>

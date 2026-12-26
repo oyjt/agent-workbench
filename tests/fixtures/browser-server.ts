@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile, copyFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -67,6 +67,11 @@ const skills = join(dir, 'skills'),
   mcpConfig = join(dir, 'mcp.json')
 await mkdir(join(skills, 'browser-skill'), { recursive: true })
 await mkdir(join(skills, 'invalid-skill'), { recursive: true })
+await mkdir(join(skills, 'document-generation'), { recursive: true })
+await copyFile(
+  'skills/document-generation/SKILL.md',
+  join(skills, 'document-generation', 'SKILL.md')
+)
 await writeFile(
   join(skills, 'browser-skill', 'SKILL.md'),
   '---\nname: browser-skill\ndescription: 浏览器技能校验\n---\n技能正文 <script>doNotExecute()</script>'

@@ -96,8 +96,9 @@ export function ArtifactDialog({
     if (inline) void load()
   }, [inline, session])
   const format = selected ? artifactFormat(selected.name) : 'text'
+  const binary = !!selected?.mediaType
   const sourceOnly = format === 'javascript' || format === 'css'
-  const displayControls = selected && (
+  const displayControls = selected && !binary && (
     <div aria-label="产物显示方式" className="flex flex-wrap items-center gap-1">
       {format !== 'text' && (
         <>
@@ -129,6 +130,23 @@ export function ArtifactDialog({
   )
   function displayFile(full = false) {
     if (!selected) return null
+    if (selected.mediaType)
+      return (
+        <div aria-label="二进制文档" className="space-y-2 rounded-md border bg-muted/40 p-3">
+          <div className="flex gap-2 items-center">
+            <span className="rounded-md bg-muted px-3 py-2 text-xs font-semibold">
+              {selected.name.split('.').at(-1)?.toUpperCase()}
+            </span>
+            <div>
+              <p className="text-sm font-medium">可下载文档</p>
+              <p className="text-xs text-muted-foreground">格式与内容已校验</p>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            真实二进制文件，支持下载；不提供文本编辑或执行预览。
+          </p>
+        </div>
+      )
     return (
       <>
         {sourceOnly && (
@@ -209,7 +227,7 @@ export function ArtifactDialog({
                   </p>
                 </div>
                 <div className="flex gap-1">
-                  {draft === undefined && (
+                  {draft === undefined && !binary && (
                     <Button
                       variant="ghost"
                       size="sm"

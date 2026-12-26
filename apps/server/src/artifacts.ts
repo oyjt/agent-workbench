@@ -5,6 +5,7 @@ import {
   ArtifactConflictError,
   listArtifacts,
   readArtifact,
+  readArtifactDownload,
   updateArtifact,
 } from '@agent-workbench/core/storage/artifacts'
 import { artifactIdSchema, artifactUpdateSchema } from '@agent-workbench/protocol/artifacts'
@@ -24,24 +25,27 @@ export function mountArtifacts(app: Hono, store: AppStore, canEdit: (session: st
     )
   )
   app.get(root + '/:artifact/download', (c) => {
-    const artifact = readArtifact(
+    const artifact = readArtifactDownload(
       store,
       sessionSchema.parse(c.req.param('id')),
       artifactIdSchema.parse(c.req.param('artifact'))
     )
-    // 永远以 plain text 附件发送，不能作为 HTML 或脚本在浏览器运行。
+    // 普通文本始终 plain text；真实二进制以验证过的 MIME 附件下载。
     const extension = artifact.name.slice(artifact.name.lastIndexOf('.') + 1)
     const filename = encodeURIComponent(artifact.name).replace(
       /['()*]/g,
       (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase()
     )
-    return c.text(artifact.content, 200, {
-      'content-type': 'text/plain; charset=utf-8',
+    const headers = {
+      'content-type': artifact.mediaType ?? 'text/plain; charset=utf-8',
       'content-disposition': `attachment; filename="artifact.${extension}"; filename*=UTF-8''${filename}`,
       'content-security-policy': "default-src 'none'; sandbox",
       'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
-    })
+    }
+    return artifact.mediaType
+      ? c.body(artifact.bytes, 200, headers)
+      : c.text(artifact.text!, 200, headers)
   })
   app.post(root + '/:artifact', async (c) => {
     const session = sessionSchema.parse(c.req.param('id')),

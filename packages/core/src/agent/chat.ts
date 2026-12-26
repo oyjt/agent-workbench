@@ -111,7 +111,7 @@ export async function streamChat(
       options.child || plain || continuing
         ? {}
         : {
-            ...artifactTools(store, run),
+            ...artifactTools(store, run, env.harness?.env),
             search_memory: memorySearchTool(store, run.session),
             ask_user: tool({
               description:

@@ -174,9 +174,10 @@ export class ExecutionCatalog {
               update_plan: '更新当前 Run 任务计划',
               read_context: '读取本会话归档内容',
               search_memory: '查询同配置的用户显式记忆',
-              artifact_list: '列出当前会话文本产物',
+              artifact_list: '列出当前会话产物',
               artifact_read: '读取产物',
               artifact_create: '经审批创建文本产物',
+              artifact_generate_document: '经审批生成并验证 PDF/DOCX/XLSX 文件',
               artifact_update: '经审批更新产物版本',
             }
             if (

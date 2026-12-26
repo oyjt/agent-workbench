@@ -16,6 +16,7 @@ const labels: Record<string, string> = {
   cancel_job: '停止后台命令',
   job_status: '查询后台命令',
   artifact_create: '创建产物',
+  artifact_generate_document: '生成文档',
   artifact_update: '更新产物',
   artifact_read: '读取产物',
   artifact_list: '查看产物',
@@ -42,7 +43,13 @@ export function toolInput(name: string, input: unknown) {
           ? 'path'
           : ['list_files', 'glob_files', 'search_files'].includes(name)
             ? 'directory'
-            : ['project_command', 'start_job', 'load_skill', 'artifact_create'].includes(name)
+            : [
+                  'project_command',
+                  'start_job',
+                  'load_skill',
+                  'artifact_create',
+                  'artifact_generate_document',
+                ].includes(name)
               ? 'name'
               : name === 'delegate'
                 ? 'task'
