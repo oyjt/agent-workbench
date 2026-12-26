@@ -18,6 +18,7 @@ import {
   saveWorkspaceSettings,
   publicWorkspace,
 } from '@agent-workbench/core/config/workspaces'
+import { savePresetSettings, type PresetId } from '@agent-workbench/core/presets/index'
 import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
@@ -26,6 +27,8 @@ import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protoc
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import {
   chatModeSchema,
+  presetIdSchema,
+  presetSettingsSchema,
   reasoningEffortSchema,
   type Entry,
   type Transcript,
@@ -262,10 +265,16 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     idSchema.parse(id)
     return profileForRow(store.session(id))
   }
-  function profileForRow(row: { profile?: string; workspace?: string; scope: string }) {
+  function profileForRow(row: {
+    profile?: string
+    workspace?: string
+    preset?: PresetId
+    scope: string
+  }) {
     const entry = catalog.select(
       row.profile ?? catalog.defaultProfile,
-      row.workspace ?? catalog.defaultWorkspace
+      row.workspace ?? catalog.defaultWorkspace,
+      row.preset ?? catalog.defaultPreset
     )
     return entry?.scope === row.scope ? entry : undefined
   }
@@ -353,10 +362,20 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       model: entry
         ? {
             ...publicProfile(entry.profile),
-            nativeSearch: supportsNativeSearch(entry.profile.config),
+            nativeSearch: entry.tools.some(
+              (t) => t.name === 'web_search' && t.permission === 'allow'
+            ),
           }
         : undefined,
-      workspaceInfo: entry ? publicWorkspace(entry.workspace) : undefined,
+      workspaceInfo: entry
+        ? {
+            ...publicWorkspace(entry.workspace),
+            ...(entry.workspace.mode !== 'off' && ['research', 'planning'].includes(entry.preset)
+              ? { mode: 'read-only' as const }
+              : {}),
+          }
+        : undefined,
+      preset: metadata.preset ?? entry?.preset,
       state,
       readOnly,
       canSwitchModel: store.canSwitchModel(id) && !starting.has(id) && !running.has(id),
@@ -449,7 +468,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     .strict()
   let configuring = false,
     configurationSettled: Promise<void> | undefined
-  async function reconfigure(kind: 'models' | 'workspaces' | 'search', value: unknown) {
+  async function reconfigure(kind: 'models' | 'workspaces' | 'search' | 'presets', value: unknown) {
     if (configuring || closing || starting.size || running.size || store.hasUnfinishedWork())
       throw Error('请先结束或放弃未完成任务，再调整运行配置')
     configuring = true
@@ -462,8 +481,30 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const workspaces =
         kind === 'workspaces' ? parseWorkspaces(value, process.env) : catalog.workspaces
       const search = kind === 'search' ? searchSettingsSchema.parse(value) : catalog.search
+      const presets = kind === 'presets' ? presetSettingsSchema.parse(value) : catalog.presets
+      if (
+        kind === 'presets' &&
+        [...new Set([...Object.keys(presets), ...Object.keys(catalog.presets)])].some(
+          (id) =>
+            !catalog.presetOptions.some((p) => p.id === id) &&
+            JSON.stringify(presets[id as PresetId]) !==
+              JSON.stringify(catalog.presets[id as PresetId])
+        )
+      )
+        throw Error('不能修改启动权限之外的预设')
+      if (
+        kind === 'presets' &&
+        Object.values(presets).some(
+          (p) => p?.profile && !models.profiles.some((m) => m.id === p.profile)
+        )
+      )
+        throw Error('预设模型配置不存在')
       const next = await ExecutionCatalog.build(
-        { ...process.env, AGENT_SEARCH_SETTINGS_JSON: JSON.stringify(search) },
+        {
+          ...process.env,
+          AGENT_SEARCH_SETTINGS_JSON: JSON.stringify(search),
+          AGENT_PRESETS_JSON: JSON.stringify(presets),
+        },
         models,
         workspaces
       )
@@ -471,7 +512,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         if (closing) throw Error('服务正在关闭')
         if (kind === 'models') saveModelSettings(process.env, value)
         else if (kind === 'workspaces') saveWorkspaceSettings(process.env, value)
-        else saveSearchSettings(process.env, value)
+        else if (kind === 'search') saveSearchSettings(process.env, value)
+        else savePresetSettings(process.env, value)
       } catch (error) {
         await next.close()
         throw error
@@ -497,6 +539,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.post('/api/settings/search', async (c) =>
     c.json(await reconfigure('search', await c.req.json()))
   )
+  app.post('/api/settings/presets', async (c) =>
+    c.json(await reconfigure('presets', await c.req.json()))
+  )
   app.get('/api/sessions', (c) => {
     const { q, archived } = filters.parse(c.req.query())
     const sessions = store.listSessionOverview(
@@ -519,18 +564,24 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.post('/api/sessions', async (c) => {
     if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
     const body = z
-      .object({ profile: idSchema.optional(), workspace: idSchema.optional() })
+      .object({
+        profile: idSchema.optional(),
+        workspace: idSchema.optional(),
+        preset: presetIdSchema.optional(),
+      })
       .strict()
       .parse(await c.req.json())
-    const selected = catalog.select(body.profile, body.workspace)
-    if (!selected) throw Error('模型配置不可用')
+    if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
+    const selected = catalog.select(body.profile, body.workspace, body.preset)
+    if (!selected) throw Error('预设或所选模型不可用，请选择已授权预设及有效模型')
     const id = randomUUID()
     store.ensureSession(
       id,
       selected.scope,
       selected.profile.id,
       selected.workspace.id,
-      selected.binding
+      selected.binding,
+      selected.preset
     )
     return c.json(detail(id, false, c.req.query('view') === 'page'), 201)
   })
@@ -541,11 +592,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         profile: idSchema.optional(),
         workspace: idSchema.optional(),
         transcript: transcriptSchema,
+        preset: presetIdSchema.optional(),
       })
       .strict()
       .parse(await c.req.json())
-    const selected = catalog.select(body.profile, body.workspace)
-    if (!selected) throw Error('模型配置不可用')
+    if (configuring || closing) return c.json({ error: '正在更新运行配置' }, 503)
+    const selected = catalog.select(body.profile, body.workspace, body.preset)
+    if (!selected) throw Error('预设或所选模型不可用，请选择已授权预设及有效模型')
     const id = randomUUID()
     store.importTranscript(
       id,
@@ -554,7 +607,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       selected.workspace.id,
       body.transcript.title,
       body.transcript.messages.map((m) => ({ role: m.role, content: m.text })),
-      selected.binding
+      selected.binding,
+      selected.preset
     )
     return c.json(detail(id, false, c.req.query('view') === 'page'), 201)
   })
@@ -651,7 +705,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       return c.json({ error: '运行中的会话不能切换模型' }, 409)
     const row = store.session(id)
     if (!row.workspace || !row.profile) return c.json({ error: '没有可核实的执行配置' }, 409)
-    const target = catalog.select(body.profile, row.workspace)
+    const target = catalog.select(body.profile, row.workspace, row.preset ?? catalog.defaultPreset)
     if (!target || modelSelectionKey(target.profile) !== body.confirmation)
       return c.json({ error: '目标模型不可用或配置已变化，请重新选择' }, 409)
     // 此处至事务提交之间无异步等待：配置和会话执行状态不能在请求内被替换。
@@ -666,8 +720,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           scope: target.scope,
           binding: target.binding,
           supportsImages: target.profile.supportsImages === true,
+          preset: target.preset,
         },
-        catalog.fingerprint(row.profile, row.workspace)
+        catalog.fingerprint(row.profile, row.workspace, row.preset ?? catalog.defaultPreset)
       )
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : '无法安全切换模型' }, 409)

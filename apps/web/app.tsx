@@ -1,3 +1,4 @@
+import type { PresetId } from '@agent-workbench/protocol/api'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { DefaultChatTransport, readUIMessageStream, type UIMessage } from 'ai/ui'
@@ -100,6 +101,7 @@ function App() {
     [controlBusy, setControlBusy] = useState(false),
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
+    [chosenPreset, setChosenPreset] = useState<PresetId>('general'),
     [searchOpen, setSearchOpen] = useState(false),
     [searchArchived, setSearchArchived] = useState(false),
     [query, setQuery] = useState(''),
@@ -159,6 +161,7 @@ function App() {
   }, [prompt, attachments])
   const profileChoice = useRef<string>(''),
     workspaceChoice = useRef<string>(''),
+    presetChoice = useRef<PresetId | undefined>(undefined),
     busyRef = useRef(false),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
@@ -307,6 +310,10 @@ function App() {
       workspaceChoice.current = result.defaultWorkspace ?? ''
       setChosenWorkspace(workspaceChoice.current)
     }
+    if (!presetChoice.current || !result.presets?.some((p) => p.id === presetChoice.current)) {
+      presetChoice.current = result.defaultPreset ?? 'general'
+      setChosenPreset(presetChoice.current)
+    }
     return result
   }, [])
   const fail = (error: unknown) =>
@@ -400,6 +407,7 @@ function App() {
       const result = await api<Session>(paged('/api/sessions'), {
         profile: profileChoice.current || undefined,
         workspace: workspaceChoice.current || undefined,
+        preset: presetChoice.current,
       })
       await select(result.id)
       return result
@@ -700,6 +708,7 @@ function App() {
     const imported = await api<Session>(paged('/api/sessions/import'), {
       profile: profileChoice.current || undefined,
       workspace: workspaceChoice.current || undefined,
+      preset: presetChoice.current,
       transcript,
     })
     resetFilter()
@@ -1633,8 +1642,12 @@ function App() {
                               aria-label="新会话配置"
                               className="aw-action text-xs font-normal"
                             >
-                              {listing.profiles.find((p) => p.id === chosenProfile)?.label ??
+                              {current?.model?.label ??
+                                listing.profiles.find((p) => p.id === chosenProfile)?.label ??
                                 '默认'}
+                              {current?.preset && current.preset !== 'general'
+                                ? ' · ' + current.preset
+                                : ''}
                               <ChevronDown size={12} />
                             </Button>
                           </Popover.Trigger>
@@ -1645,6 +1658,67 @@ function App() {
                               align="end"
                               className="z-40 w-64 max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-lg"
                             >
+                              {listing.presets && listing.presets.length > 0 && (
+                                <label className="block mb-2 text-xs text-muted-foreground">
+                                  Agent 预设
+                                  <select
+                                    aria-label="新会话 Agent 预设"
+                                    className="aw-field"
+                                    value={chosenPreset}
+                                    disabled={creating || busy}
+                                    onChange={(e) => {
+                                      const option = listing.presets?.find(
+                                        (p) => p.id === e.target.value
+                                      )
+                                      if (!option) return
+                                      if (
+                                        option.profile &&
+                                        !listing.profiles?.some(
+                                          (p) => p.id === option.profile && p.available
+                                        )
+                                      ) {
+                                        fail(
+                                          Error('此预设首选模型不可用，请先在设置中指定有效模型')
+                                        )
+                                        return
+                                      }
+                                      const previousPreset = presetChoice.current,
+                                        previousProfile = profileChoice.current
+                                      const rollback = () => {
+                                        presetChoice.current = previousPreset
+                                        setChosenPreset(previousPreset ?? 'general')
+                                        profileChoice.current = previousProfile
+                                        setChosenProfile(previousProfile)
+                                      }
+                                      presetChoice.current = option.id
+                                      setChosenPreset(option.id)
+                                      if (option.profile) {
+                                        profileChoice.current = option.profile
+                                        setChosenProfile(option.profile)
+                                      }
+                                      void newChat()
+                                        .then((created) => {
+                                          if (!created) {
+                                            rollback()
+                                            return
+                                          }
+                                          setPrompt(prompt)
+                                          setAttachments(attachments)
+                                        })
+                                        .catch((error) => {
+                                          rollback()
+                                          fail(error)
+                                        })
+                                    }}
+                                  >
+                                    {listing.presets.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
                               <ModelPicker
                                 profiles={listing.profiles}
                                 value={chosenProfile}

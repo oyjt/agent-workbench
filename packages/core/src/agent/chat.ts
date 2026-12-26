@@ -14,6 +14,7 @@ import { ContextLimitError, compactContext, contextChars } from './context.ts'
 import { prepareContext, contextChange, estimateRequestContext } from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
+import { configuredPreset, filterPresetTools } from '../presets/index.ts'
 import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
@@ -30,6 +31,7 @@ export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
   harness?: Opened['harness']
   workspace?: Opened['workspace']
   jobs?: Opened['jobs']
+  allowedTools?: readonly string[]
 }
 export async function contextForTurn(store: AppStore, session: string, env: Environment) {
   return env.harness
@@ -69,6 +71,8 @@ export async function streamChat(
   if (run.status === 'reconcile')
     return { status: 'reconcile', message: '工具结果不确定，请人工核实后放弃任务。' }
   if (run.status === 'awaiting') return { status: 'awaiting' }
+  const allowedTools =
+    env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined)
   const limits = options.limits ?? runLimits(env.harness?.env)
   const abort = new AbortController()
   let exhausted = false
@@ -151,6 +155,7 @@ export async function streamChat(
       (mode === 'on' || !hasSuppliedWebUrl(run)) &&
       env.harness?.search.provider === 'native' &&
       env.harness.preset.tools !== 'no-external' &&
+      (!allowedTools || allowedTools.includes('web_search')) &&
       options.modelConfig &&
       registeredPermission('web_search', env.policy, undefined, true) === 'allow'
     const native = nativeAllowed ? nativeSearchTool(options.modelConfig!) : undefined
@@ -162,21 +167,24 @@ export async function streamChat(
     const reasoning = modelReasoning(options.modelConfig, turn.reasoning)
     const guarded = guardedTools(
       timedTools(
-        {
-          ...protectWebTurn(selectedTools, store, run),
-          ...extra,
-          ...(!plain && !continuing
-            ? {
-                read_context: contextArchiveTool(store, run.session),
-                update_plan: tool({
-                  description:
-                    '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
-                  inputSchema: z.object({ items: planSchema }).strict(),
-                  execute: ({ items }) => store.updatePlan(run.id, items),
-                }),
-              }
-            : {}),
-        },
+        filterPresetTools(
+          {
+            ...protectWebTurn(selectedTools, store, run),
+            ...extra,
+            ...(!plain && !continuing
+              ? {
+                  read_context: contextArchiveTool(store, run.session),
+                  update_plan: tool({
+                    description:
+                      '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
+                    inputSchema: z.object({ items: planSchema }).strict(),
+                    execute: ({ items }) => store.updatePlan(run.id, items),
+                  }),
+                }
+              : {}),
+          },
+          allowedTools
+        ),
         store,
         run
       ),
@@ -185,7 +193,13 @@ export async function streamChat(
       env.policy,
       abort
     )
-    const discovery = discoveryTools(guarded, env.policy, env.harness?.env)
+    const discovery = discoveryTools(
+      guarded,
+      env.policy,
+      allowedTools && !allowedTools.includes('search_tools')
+        ? { ...env.harness?.env, AGENT_DEFER_TOOLS: 'off' }
+        : env.harness?.env
+    )
     const tools = discovery.tools
     const initial = cacheHistory(
       prepareContext(store, run, budget, overWindow()),

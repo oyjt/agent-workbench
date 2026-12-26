@@ -1,3 +1,4 @@
+import { presetIdSchema, type PresetId } from '@agent-workbench/protocol/api'
 import {
   type SearchMode,
   type WebSource,
@@ -73,6 +74,7 @@ function sessionMetadata(row: Record<string, unknown>): SessionMeta & { scope: s
     scope: String(row.scope),
     profile: row.profile ? String(row.profile) : undefined,
     workspace: row.workspace ? String(row.workspace) : undefined,
+    preset: row.preset ? presetIdSchema.parse(row.preset) : undefined,
     title: String(row.title),
     pinned: row.pinned === 1,
     archived: row.archived === 1,
@@ -150,7 +152,8 @@ export class AppStore {
     scope: string,
     profile?: string,
     workspace?: string,
-    binding?: ModelBinding
+    binding?: ModelBinding,
+    preset?: PresetId
   ) {
     sessionIdSchema.parse(id)
     this.transaction(() => {
@@ -168,8 +171,17 @@ export class AppStore {
         stored.workspace !== (workspace ?? null)
       )
         throw Error('会话配置已变化，请选择其他会话 ID')
-      if (binding && inserted.changes === 1) this.saveModelBinding(id, binding)
+      if (inserted.changes === 1) {
+        if (binding) this.saveModelBinding(id, binding)
+        if (preset) this.savePreset(id, preset)
+      } else if (this.session(id).preset && this.session(id).preset !== preset)
+        throw Error('会话预设已变化')
     })
+  }
+  private savePreset(session: string, preset: PresetId) {
+    this.db
+      .prepare('INSERT INTO session_presets(session,preset) VALUES (?,?)')
+      .run(session, presetIdSchema.parse(preset))
   }
   private saveModelBinding(session: string, binding: ModelBinding) {
     this.db
@@ -217,12 +229,15 @@ export class AppStore {
       scope: string
       binding: ModelBinding
       supportsImages: boolean
+      preset?: PresetId
     },
     verifiedSource?: { scope: string; binding: ModelBinding }
   ) {
     this.transaction(() => {
       const session = this.session(source)
       if (!this.canSwitchModel(source)) throw Error('会话存在未完成、未核实操作或不可切换')
+      if (session.preset && session.preset !== destination.preset)
+        throw Error('切换模型不能改变预设')
       if (session.workspace !== destination.workspace) throw Error('切换模型不能变更工作区')
       if (session.scope === destination.scope) throw Error('请选择其他模型配置')
       const binding =
@@ -252,13 +267,14 @@ export class AppStore {
           now
         )
       this.saveModelBinding(target, destination.binding)
+      if (destination.preset) this.savePreset(target, destination.preset)
     })
     return this.session(target)
   }
   session(id: string) {
     const row = this.db
       .prepare(
-        'SELECT id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated FROM sessions WHERE id=?'
+        'SELECT id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset FROM sessions WHERE id=?'
       )
       .get(sessionIdSchema.parse(id))
     if (!row) throw Error('会话不存在')
@@ -273,7 +289,7 @@ export class AppStore {
   ) {
     const target = query.trim()
     const columns =
-      'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated'
+      'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset'
     const rows = this.db
       .prepare(
         'SELECT ' +
@@ -381,6 +397,7 @@ export class AppStore {
         )
       const binding = this.modelBinding(source) ?? verifiedBinding
       if (binding) this.saveModelBinding(target, binding)
+      if (session.preset) this.savePreset(target, session.preset)
     })
     return this.session(target)
   }
@@ -399,7 +416,8 @@ export class AppStore {
     workspace: string | undefined,
     title: string,
     messages: ModelMessage[],
-    binding?: ModelBinding
+    binding?: ModelBinding,
+    preset?: PresetId
   ) {
     this.transaction(() => {
       sessionIdSchema.parse(id)
@@ -425,6 +443,7 @@ export class AppStore {
           now
         )
       if (binding) this.saveModelBinding(id, binding)
+      if (preset) this.savePreset(id, preset)
     })
   }
   history(id: string) {

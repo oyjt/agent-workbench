@@ -103,3 +103,18 @@ MIT License。
 ## v0.9.0 验收
 
 详见 [P0 验收报告](docs/research/v09-p0-acceptance.md) 与 [长会话实测](docs/research/history-performance-v09.md)。官方 SDK、运行权限、数据库原始历史及现有单会话导入导出保持。未实施 P1 或发布 Release。
+
+### Agent 预设
+
+新建会话时在输入区「新会话配置」选择 General / Coding / Research / Planning；
+「设置 → Agent 预设」可配置附加提示词、首选模型、Skills 名单、工具名单、步骤/输出/运行 Token/超时上限。
+不选限制表示继承，选择限制且名单留空表示禁用；工具名为实际注册 ID（可从工具管理查看）。
+普通对话模式仍沿用既有只聊天/联网规则，预设提示词用于 Agent 模式。
+首选模型需已配置并可用，模型的显式选择可覆盖首选值。CLI 通过服务端可信的 `AGENT_PRESET` 选择，`--profile` 仍优先。
+
+启动环境的 `AGENT_PRESET` 是内置权限上限：Research 仅可选择 Research/Planning，Planning 仅自身。
+各预设的自定义名单是独立、显式选择的限制，不替代全局 policy、路径限制、工作区模式或人工审批。
+所有预算只会收紧运行环境上限（Token 为供应商报告用量，不保证计费上限）。
+配置持久化到数据目录 `presets.json`，不写入密钥；修改预设后旧会话绑定不匹配则仅可读。
+模型分支继承原预设，不重放审批或工具。服务启动时按工作区最多检查四种预设的真实工具指纹，
+非默认组合初始化后立即关闭，执行时再打开；显式名单无 MCP 工具则不打开 MCP。

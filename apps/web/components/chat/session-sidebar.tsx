@@ -356,6 +356,8 @@ export function SessionMenu({
               <dd>
                 {config.model?.provider} / {config.model?.model}
               </dd>
+              <dt className="text-muted-foreground">Agent 预设</dt>
+              <dd>{config.preset ?? '未绑定'}</dd>
               <dt className="text-muted-foreground">工作区与权限</dt>
               <dd>
                 {config.workspaceInfo?.label ?? '未知'} ·{' '}

@@ -147,6 +147,7 @@ export type SessionMeta = {
   parentMessage?: number
   profile?: string
   workspace?: string
+  preset?: PresetId
 }
 export type Transcript = {
   version: 1
@@ -181,7 +182,34 @@ export type WorkspaceSetting = {
   trustCommands?: boolean
   commands?: Record<string, string[]>
 }
+export const presetIdSchema = z.enum(['general', 'coding', 'research', 'planning'])
+export type PresetId = z.infer<typeof presetIdSchema>
+const presetNames = z
+  .array(z.string().trim().min(1).max(128))
+  .max(128)
+  .refine((v) => new Set(v).size === v.length)
+export const presetCustomizationSchema = z
+  .object({
+    prompt: z.string().trim().max(8000).optional(),
+    profile: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,64}$/)
+      .optional(),
+    skills: presetNames.optional(),
+    tools: presetNames.optional(),
+    steps: z.int().min(1).max(32).optional(),
+    output: z.int().min(64).max(1000000).optional(),
+    tokens: z.int().min(1).max(10000000).optional(),
+    timeout: z.int().min(1000).max(900000).optional(),
+  })
+  .strict()
+export type PresetCustomization = z.infer<typeof presetCustomizationSchema>
+export const presetSettingsSchema = z.partialRecord(presetIdSchema, presetCustomizationSchema)
+export type PresetSettings = z.infer<typeof presetSettingsSchema>
+export type PresetOption = { id: PresetId; name: string; profile?: string }
 export type Settings = {
+  presets?: PresetSettings
+  presetOptions?: PresetOption[]
   search: SearchSettings
   models: { default: string; profiles: ModelSetting[] }
   workspaces: { default: string; workspaces: WorkspaceSetting[] }
@@ -220,6 +248,8 @@ export type Listing = {
   profiles?: PublicProfile[]
   defaultProfile?: string
   defaultWorkspace?: string
+  defaultPreset?: PresetId
+  presets?: PresetOption[]
   workspaces?: PublicWorkspace[]
   sessions: (SessionMeta & { compatible: boolean; searchMatch?: SessionSearchMatch })[]
   model: { id: string; provider: string }
