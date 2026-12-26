@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
+import { freshBrowserSession } from '../fixtures/browser-session.ts'
 
 test('Agent 预设设置、新会话绑定、首选模型和工具真实限制', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await freshBrowserSession(page)
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: 'Agent 预设' }).click()
   await page.getByLabel('编辑 Agent 预设').selectOption('research')
@@ -16,13 +17,26 @@ test('Agent 预设设置、新会话绑定、首选模型和工具真实限制',
     await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-f-presets.png') })
   await page.getByRole('button', { name: '保存设置', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  const previous = await page.evaluate(() => localStorage.getItem('aw-session'))
   await page.getByRole('button', { name: '新会话配置' }).click()
   await page.getByLabel('新会话 Agent 预设').selectOption('research')
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('aw-session')))
+    .not.toBe(previous)
   await expect(page.getByRole('button', { name: '新会话配置' })).toContainText(/secondary/i)
   await page.keyboard.press('Escape')
   await page.getByRole('textbox', { name: '输入消息' }).fill('预设真实运行')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText(/已处理/)).toBeVisible()
+  const id = await page.evaluate(() => localStorage.getItem('aw-session'))
+  const record = await page.request.get('/api/sessions/' + id + '?view=page')
+  expect(await record.json()).toMatchObject({ preset: 'research', profile: 'secondary' })
   if (process.env.AW_SCREENSHOTS)
     await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-f-run.png') })
+  await page.getByRole('button', { name: '更多会话操作' }).click()
+  await page.getByRole('menuitem', { name: '会话配置' }).click()
+  const config = page.getByRole('dialog', { name: '会话配置' })
+  await expect(config.getByText('research', { exact: true })).toBeVisible()
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-f-bound.png') })
 })

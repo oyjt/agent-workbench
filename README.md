@@ -102,7 +102,15 @@ MIT License。
 
 ## v0.9.0 验收
 
-详见 [P0 验收报告](docs/research/v09-p0-acceptance.md) 与 [长会话实测](docs/research/history-performance-v09.md)。官方 SDK、运行权限、数据库原始历史及现有单会话导入导出保持。未实施 P1 或发布 Release。
+详见 [P0 验收报告](docs/research/v09-p0-acceptance.md) 与 [长会话实测](docs/research/history-performance-v09.md)。官方 SDK、运行权限、数据库原始历史及现有单会话导入导出保持。P1 详见 [实施与验收报告](docs/research/v09-p1-acceptance.md)；未发布 Release。
+
+### P1 工作台增强
+
+- 工具管理：MCP 的真实连接诊断、有限 Schema 结构展示；Skills 元数据校验与安全文本预览，不执行技能、不安装插件。
+- 产物：Markdown、JSON、CSV、代码安全预览及原文切换，保持原有审批、版本检查及下载字节；HTML 仍不支持。
+- 会话搜索：服务端单次真实文本摘要和高亮，打开结果即定位对应历史页；不检索隐藏的工具参数、附件、推理及未提交内容。200 条结果上限。
+- 记忆：用户确认后新增或编辑，记录实际来源、冻结配置作用域和版本，使用既有 FTS5 及事务，防止过期覆盖。
+- 任务中心：真实运行/后台命令筛选，直接定位原有审批卡；不新增调度器或自动执行。
 
 ### Agent 预设
 
