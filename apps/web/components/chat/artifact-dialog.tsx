@@ -3,10 +3,12 @@ import { Download, Files, FileText, Pencil, RefreshCw } from 'lucide-react'
 import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
 import { artifactMaxBytes, artifactContentSchema } from '@agent-workbench/protocol/artifacts'
 import { api, path } from '../../lib/api.ts'
+import { ArtifactPreview, ArtifactSource } from './artifact-preview.tsx'
+import { artifactFormat } from '../../lib/artifact-preview.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx'
 
-/** 受信任的会话文件面板；模型生成的内容只作为纯文本显示。 */
+/** 受信任的会话文件面板；模型生成的内容仅作安全文本预览。 */
 export function ArtifactDialog({
   session,
   editable,
@@ -22,6 +24,7 @@ export function ArtifactDialog({
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<ArtifactMeta[]>([])
   const [selected, setSelected] = useState<Artifact>()
+  const [view, setView] = useState<'preview' | 'source'>('preview')
   const [draft, setDraft] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -54,6 +57,7 @@ export function ArtifactDialog({
   async function select(id: string) {
     if (busy || !mayDiscard()) return
     setError('')
+    setView('preview')
     setBusy(true)
     setSelected(undefined)
     setDraft(undefined)
@@ -171,12 +175,33 @@ export function ArtifactDialog({
                 </div>
               </div>
               {draft === undefined ? (
-                <pre
-                  aria-label="产物正文"
-                  className="min-h-32 max-h-[48dvh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"
-                >
-                  {selected.content}
-                </pre>
+                <>
+                  {artifactFormat(selected.name) !== 'text' && (
+                    <div aria-label="产物显示方式" className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant={view === 'preview' ? 'secondary' : 'ghost'}
+                        aria-pressed={view === 'preview'}
+                        onClick={() => setView('preview')}
+                      >
+                        预览
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={view === 'source' ? 'secondary' : 'ghost'}
+                        aria-pressed={view === 'source'}
+                        onClick={() => setView('source')}
+                      >
+                        源码
+                      </Button>
+                    </div>
+                  )}
+                  {view === 'source' || artifactFormat(selected.name) === 'text' ? (
+                    <ArtifactSource content={selected.content} />
+                  ) : (
+                    <ArtifactPreview name={selected.name} content={selected.content} />
+                  )}
+                </>
               ) : (
                 <>
                   <textarea

@@ -28,12 +28,14 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   sources = [],
   citationUrls = [],
   showSources = true,
+  safePreview = false,
 }: {
   text: string
   streaming?: boolean
   sources?: WebSource[]
   citationUrls?: string[]
   showSources?: boolean
+  safePreview?: boolean
 }) {
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const verified = numberedSources(sources)
@@ -45,8 +47,8 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   const [plugins, setPlugins] = useState<PluginConfig>({ cjk })
   const [failed, setFailed] = useState(false)
   const needsCode = /(?:^|\n)\s*[`~]{3,}/.test(text)
-  const needsMath = /\$[^\n$]+\$|\$\$|\\\(|\\\[/.test(text)
-  const needsMermaid = /(?:^|\n)\s*[`~]{3,}mermaid\b/i.test(text)
+  const needsMath = !safePreview && /\$[^\n$]+\$|\$\$|\\\(|\\\[/.test(text)
+  const needsMermaid = !safePreview && /(?:^|\n)\s*[`~]{3,}mermaid\b/i.test(text)
   useEffect(() => {
     let cancelled = false
     void Promise.allSettled([
@@ -87,9 +89,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         isAnimating={streaming}
         plugins={plugins}
         skipHtml
-        urlTransform={(url, key) => (key === 'src' || !/^https?:\/\//i.test(url) ? '' : url)}
+        urlTransform={(url, key) =>
+          safePreview || key === 'src' || !/^https?:\/\//i.test(url) ? '' : url
+        }
         components={{
           a: (props) => {
+            if (safePreview) return <span>{props.children}</span>
             const index = citationIndex(verified, props.href)
             return index < 0 ? (
               <defaultComponents.a {...props} />
@@ -110,12 +115,16 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         }}
         linkSafety={{ enabled: true }}
         shikiTheme={['github-light', 'github-dark']}
-        controls={{
-          code: { copy: true, download: true },
-          table: { copy: true, download: true },
-          mermaid: { copy: true, fullscreen: true },
-          image: false,
-        }}
+        controls={
+          safePreview
+            ? false
+            : {
+                code: { copy: true, download: true },
+                table: { copy: true, download: true },
+                mermaid: { copy: true, fullscreen: true },
+                image: false,
+              }
+        }
         mermaid={{ config: { securityLevel: 'strict', flowchart: { htmlLabels: false } } }}
         translations={{ copyCode: '复制代码', copied: '已复制', close: '关闭' }}
       >
