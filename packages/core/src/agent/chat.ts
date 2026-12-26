@@ -8,6 +8,7 @@ import { questionSchema } from '@agent-workbench/protocol/question'
 import { planSchema } from '@agent-workbench/protocol/run'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
+import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, compactContext, contextChars } from './context.ts'
 import { prepareContext, contextChange, estimateRequestContext } from './context-snapshot.ts'
@@ -433,6 +434,11 @@ export async function streamChat(
     active.throwIfAborted()
     const messages = [...run.messages, ...(await result.responseMessages)]
     if (requests.length) {
+      for (const request of requests) {
+        const preview = workspaceWritePreview(guarded[request.tool])
+        if (preview) request.fileProposal = await preview(request.input).catch(() => null)
+      }
+      active.throwIfAborted()
       store.waiting(run, messages, requests)
       return { status: 'awaiting' }
     }

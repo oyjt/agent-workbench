@@ -101,6 +101,7 @@ export async function startWebModel() {
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
+    const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsTool =
       last?.role === 'user' &&
       String(last.content).includes('工具') &&
@@ -120,7 +121,9 @@ export async function startWebModel() {
                 ? 'update_plan'
                 : wantsArtifact
                   ? 'artifact_create'
-                  : 'replace_text',
+                  : wantsCreateFile
+                    ? 'create_file'
+                    : 'replace_text',
         arguments: JSON.stringify(
           wantsFetch
             ? { url: 'http://127.0.0.1/fetch-test' }
@@ -141,12 +144,17 @@ export async function startWebModel() {
                         content:
                           '# 交付报告\n<img src="https://evil.example/forbidden.png" onerror="alert(1)">',
                       }
-                    : {
-                        path: 'sample.txt',
-                        expectedSha: fixtureHash,
-                        oldText: 'version=1',
-                        newText: 'version=2',
-                      }
+                    : wantsCreateFile
+                      ? {
+                          path: 'file-diff-fixture-' + requests + '.txt',
+                          text: 'first line\nsecond line\n',
+                        }
+                      : {
+                          path: 'sample.txt',
+                          expectedSha: fixtureHash,
+                          oldText: 'version=1',
+                          newText: 'version=2',
+                        }
         ),
       },
     }
@@ -208,7 +216,13 @@ export async function startWebModel() {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
-        wantsFetch || wantsTool || wantsPlan || wantsJob || wantsQuestion || wantsArtifact
+        wantsFetch ||
+        wantsTool ||
+        wantsPlan ||
+        wantsJob ||
+        wantsQuestion ||
+        wantsArtifact ||
+        wantsCreateFile
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],

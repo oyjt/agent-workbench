@@ -1,6 +1,7 @@
 import type { ToolSet } from 'ai'
 import type { AppStore } from '../storage/index.ts'
 import { permission, type Policy } from '../policy/index.ts'
+import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { isPublicWebRead } from './public-web-read.ts'
 
 export function guardedTools(
@@ -54,6 +55,17 @@ export function guardedTools(
         // 续跑 SDK 批准历史时防止当前策略拒绝的工具被旧批准绕过。
         if (permission(name, tools, policy, input) === 'deny') throw Error('当前权限已禁止工具')
         options.abortSignal?.throwIfAborted()
+        const preview = workspaceWritePreview(definition)
+        if (preview) {
+          const cached = store.cachedFileEffect(run, options.toolCallId, name, input)
+          if (cached) return cached.output
+          const proposal = await preview(input).catch(() => null)
+          options.abortSignal?.throwIfAborted()
+          if (!store.verifyFileApproval(run, options.toolCallId, name, input, proposal)) {
+            abort.abort()
+            throw Error('拟议文件版本已变化或审批不匹配，必须拒绝旧审批并重新请求')
+          }
+        }
         const claim = store.claimEffect(run, options.toolCallId, name, input)
         if (claim.kind === 'cached') return claim.output
         if (claim.kind === 'blocked') {
@@ -69,7 +81,7 @@ export function guardedTools(
           )
             throw Error('外部工具未返回确定结果')
           options.abortSignal?.throwIfAborted()
-          store.finishEffect(run, options.toolCallId, result)
+          store.finishEffect(run, options.toolCallId, result, !!preview)
           return result
         } catch (error) {
           store.uncertainEffect(run, options.toolCallId)

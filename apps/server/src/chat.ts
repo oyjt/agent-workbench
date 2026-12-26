@@ -309,7 +309,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       visibleHistory(messages, store.reasoningTimings(id)),
       store.webSources(id)
     )
+    const unavailableFiles = store.unavailableFileCalls(id)
     for (const entry of history) {
+      if (entry.callId && unavailableFiles.has(entry.callId)) entry.input = undefined
       if (entry.role !== 'tool' || entry.toolState !== 'input-available') continue
       const approval =
         'approvals' in state
@@ -354,6 +356,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       runs,
       plan: runs[0]?.plan ?? [],
       jobs: store.jobs(id),
+      fileChangeCount: store.fileChangeCount(id),
     }
   }
   mountArtifacts(
@@ -646,6 +649,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           .parse(c.req.query('after') ?? 0)
       )
     )
+  )
+  app.get('/api/sessions/:id/file-changes', (c) =>
+    c.json(store.fileChanges(idSchema.parse(c.req.param('id'))))
   )
   app.get('/api/sessions/:id/usage', (c) => c.json(store.usage(check(c.req.param('id')))))
   app.post('/api/sessions/:id/compact', async (c) => {

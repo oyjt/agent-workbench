@@ -40,6 +40,7 @@ import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
 import type { ChatMode, PublicProfile, ReasoningEffort } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
+import { FileChanges } from './components/chat/file-changes.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
@@ -813,6 +814,13 @@ function App() {
         <div className="min-h-0 flex-1 overflow-auto">
           {panel === 'files' ? (
             <div className="p-4 space-y-3">
+              {!!current.fileChangeCount && (
+                <FileChanges
+                  key={current.id}
+                  session={current.id}
+                  revision={current.fileChangeCount + ':' + current.state.status}
+                />
+              )}
               {attachmentEntries.map((file, i) => (
                 <details key={i} className="rounded-lg border p-2 text-xs">
                   <summary>
@@ -1021,18 +1029,19 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {!empty && (hasArtifacts || attachmentEntries.length > 0) && (
-              <Button
-                aria-label="会话产物"
-                title="文件与产物"
-                size="icon-sm"
-                className="aw-action"
-                variant={panel === 'files' ? 'secondary' : 'ghost'}
-                onClick={() => setPanel((v) => (v === 'files' ? null : 'files'))}
-              >
-                <Files size={16} />
-              </Button>
-            )}
+            {!empty &&
+              (hasArtifacts || attachmentEntries.length > 0 || !!current?.fileChangeCount) && (
+                <Button
+                  aria-label="会话产物"
+                  title="文件与产物"
+                  size="icon-sm"
+                  className="aw-action"
+                  variant={panel === 'files' ? 'secondary' : 'ghost'}
+                  onClick={() => setPanel((v) => (v === 'files' ? null : 'files'))}
+                >
+                  <Files size={16} />
+                </Button>
+              )}
             {!empty && (
               <Button
                 aria-label="运行详情"

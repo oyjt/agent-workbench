@@ -38,6 +38,32 @@ export const turnOptionsSchema = z
   })
   .strict()
 export type TurnOptions = z.infer<typeof turnOptionsSchema>
+export type FileChangeProposal = {
+  path: string
+  operation: 'create' | 'replace'
+  beforeSha: string | null
+  afterSha: string
+  changed: boolean
+  added: number | null
+  removed: number | null
+  diff: string | null
+}
+export type FileChange = {
+  run: string
+  approvalId: string
+  callId: string
+  proposal: FileChangeProposal | null
+  status:
+    | 'proposed'
+    | 'approved'
+    | 'applied'
+    | 'no-change'
+    | 'rejected'
+    | 'stale'
+    | 'unavailable'
+    | 'uncertain'
+    | 'abandoned'
+}
 export type Approval = {
   id: string
   toolCallId: string
@@ -46,6 +72,7 @@ export type Approval = {
   decision?: boolean
   key?: string
   dynamic?: boolean
+  fileChange?: FileChange
 }
 export type Entry = {
   role: string
@@ -148,6 +175,7 @@ export type Session = SessionMeta & {
   plan?: PlanItem[]
   runs?: RunSummary[]
   jobs?: JobSummary[]
+  fileChangeCount?: number
 }
 export type Listing = {
   search?: SearchSettings

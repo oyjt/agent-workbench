@@ -7,7 +7,12 @@ import {
 import type { ModelBinding } from './scope.ts'
 import { assertPortableHistory } from './switch-history.ts'
 import { stableHash } from '../agent/prompt.ts'
-import { turnOptionsSchema, type TurnOptions } from '@agent-workbench/protocol/api'
+import {
+  turnOptionsSchema,
+  type TurnOptions,
+  type FileChange,
+  type FileChangeProposal,
+} from '@agent-workbench/protocol/api'
 import {
   summarizeUsage,
   metricSchema,
@@ -50,8 +55,14 @@ export type ChatRun = {
   messages: ModelMessage[]
   attempts: number
 }
-export type ApprovalRequest = { id: string; toolCallId: string; tool: string; input: unknown }
-export type Approval = ApprovalRequest & { decision?: boolean }
+export type ApprovalRequest = {
+  id: string
+  toolCallId: string
+  tool: string
+  input: unknown
+  fileProposal?: FileChangeProposal | null
+}
+export type Approval = ApprovalRequest & { decision?: boolean; fileChange?: FileChange }
 function decodeMessages(value: unknown): ModelMessage[] {
   return messageSchema.parse(JSON.parse(String(value)))
 }
@@ -418,6 +429,7 @@ export class AppStore {
         tool: String(row.tool),
         input: JSON.parse(String(row.input)),
         decision: row.decision === 1,
+        fileChange: this.fileChange(run, String(row.call_id)),
       }))
   }
   activeRow(session: string) {
@@ -696,10 +708,35 @@ export class AppStore {
         this.db.prepare('SELECT count(*) AS n FROM chat_approvals WHERE run=?').get(run.id)?.n
       )
       if (count + requests.length > 8) throw Error('审批预算耗尽')
-      for (const a of requests)
+      for (const a of requests) {
         this.db
           .prepare('INSERT INTO chat_approvals(run,id,call_id,tool,input) VALUES (?,?,?,?,?)')
-          .run(run.id, a.id, a.toolCallId, a.tool, JSON.stringify(a.input))
+          .run(
+            run.id,
+            a.id,
+            a.toolCallId,
+            a.tool,
+            JSON.stringify(a.fileProposal === null ? {} : a.input)
+          )
+        if (a.fileProposal !== undefined) {
+          this.db
+            .prepare(
+              'INSERT INTO file_changes(run,call_id,approval_id,input_hash,proposal) VALUES (?,?,?,?,?)'
+            )
+            .run(
+              run.id,
+              a.toolCallId,
+              a.id,
+              inputHash(a.tool, a.input),
+              a.fileProposal === null ? null : JSON.stringify(a.fileProposal)
+            )
+          this.event(run.id, 'file.proposed', {
+            callId: a.toolCallId,
+            approvalId: a.id,
+            available: a.fileProposal !== null,
+          })
+        }
+      }
       this.db
         .prepare("UPDATE chat_runs SET messages=?,status='awaiting',owner=NULL,pid=NULL WHERE id=?")
         .run(JSON.stringify(messages), run.id)
@@ -720,6 +757,7 @@ export class AppStore {
         tool: String(row.tool),
         input: JSON.parse(String(row.input)),
         decision: row.decision === null ? undefined : row.decision === 1,
+        fileChange: this.fileChange(run, String(row.call_id)),
       }))
   }
   decide(session: string, approvalId: string, allow: boolean, answer?: string) {
@@ -730,6 +768,15 @@ export class AppStore {
         )
         .get(session, approvalId)
       if (!previous) throw Error('审批不存在')
+      if (
+        allow &&
+        this.db
+          .prepare(
+            'SELECT 1 FROM file_changes WHERE run=? AND approval_id=? AND (proposal IS NULL OR invalidated=1)'
+          )
+          .get(String(previous.run), approvalId)
+      )
+        throw Error('拟议文件变更不可验证，请拒绝并要求重新读取')
       const decision = allow ? 1 : 0
       const response =
         previous.tool === 'ask_user' && allow
@@ -1270,6 +1317,120 @@ export class AppStore {
     })
   }
 
+  private fileChangeView(row: Record<string, unknown>): FileChange {
+    const proposal =
+      row.proposal === null ? null : (JSON.parse(String(row.proposal)) as FileChangeProposal)
+    const status: FileChange['status'] =
+      row.applied === 1 && row.effect_status === 'done' && proposal
+        ? proposal.changed
+          ? 'applied'
+          : 'no-change'
+        : row.effect_status === 'unknown' || row.effect_status === 'executing'
+          ? 'uncertain'
+          : row.decision === 0
+            ? 'rejected'
+            : row.invalidated === 1
+              ? 'stale'
+              : proposal === null
+                ? 'unavailable'
+                : row.run_status === 'abandoned'
+                  ? 'abandoned'
+                  : row.decision === 1
+                    ? 'approved'
+                    : 'proposed'
+    return {
+      run: String(row.run),
+      approvalId: String(row.approval_id),
+      callId: String(row.call_id),
+      proposal,
+      status,
+    }
+  }
+  private fileChange(run: string, call: string) {
+    const row = this.db
+      .prepare(`SELECT f.*,a.decision,r.status AS run_status,e.status AS effect_status
+      FROM file_changes f JOIN chat_approvals a ON a.run=f.run AND a.id=f.approval_id
+      JOIN chat_runs r ON r.id=f.run LEFT JOIN effects e ON e.run=f.run AND e.call_id=f.call_id
+      WHERE f.run=? AND f.call_id=?`)
+      .get(run, call)
+    return row ? this.fileChangeView(row) : undefined
+  }
+  unavailableFileCalls(session: string) {
+    return new Set(
+      this.db
+        .prepare(
+          'SELECT f.call_id FROM file_changes f JOIN chat_runs r ON r.id=f.run WHERE r.session=? AND f.proposal IS NULL'
+        )
+        .all(session)
+        .map((row) => String(row.call_id))
+    )
+  }
+  fileChangeCount(session: string) {
+    return Number(
+      this.db
+        .prepare(
+          'SELECT count(*) AS n FROM file_changes f JOIN chat_runs r ON r.id=f.run WHERE r.session=?'
+        )
+        .get(session)?.n ?? 0
+    )
+  }
+  fileChanges(session: string): FileChange[] {
+    this.session(session)
+    return this.db
+      .prepare(`SELECT f.*,a.decision,r.status AS run_status,e.status AS effect_status
+      FROM file_changes f JOIN chat_approvals a ON a.run=f.run AND a.id=f.approval_id
+      JOIN chat_runs r ON r.id=f.run LEFT JOIN effects e ON e.run=f.run AND e.call_id=f.call_id
+      WHERE r.session=? ORDER BY f.rowid DESC LIMIT 100`)
+      .all(session)
+      .map((row) => this.fileChangeView(row))
+  }
+  /** 已有确定结果只能原样复用；不能因磁盘内容已变更就执行第二次。 */
+  cachedFileEffect(run: string, call: string, tool: string, input: unknown) {
+    this.own(run)
+    const row = this.db
+      .prepare(
+        "SELECT output FROM effects WHERE run=? AND call_id=? AND input_hash=? AND status='done'"
+      )
+      .get(run, call, inputHash(tool, input))
+    return row ? { output: JSON.parse(String(row.output)) as unknown } : null
+  }
+  /** 同一审批、相同输入和版本必须全部匹配。失效标记先提交，再由执行入口拒绝。 */
+  verifyFileApproval(
+    run: string,
+    call: string,
+    tool: string,
+    input: unknown,
+    proposal: FileChangeProposal | null
+  ): boolean {
+    return this.transaction(() => {
+      this.own(run)
+      const row = this.db
+        .prepare(`SELECT f.*,a.decision,a.consumed,a.tool,a.input
+        FROM file_changes f JOIN chat_approvals a ON a.run=f.run AND a.id=f.approval_id
+        WHERE f.run=? AND f.call_id=?`)
+        .get(run, call)
+      if (!row || row.invalidated === 1 || row.applied === 1) return false
+      const expected =
+        row.proposal === null ? null : (JSON.parse(String(row.proposal)) as FileChangeProposal)
+      const hash = inputHash(tool, input)
+      const valid =
+        row.decision === 1 &&
+        row.consumed === 1 &&
+        row.tool === tool &&
+        hash === row.input_hash &&
+        hash === inputHash(tool, JSON.parse(String(row.input))) &&
+        !!proposal &&
+        !!expected &&
+        stableHash(proposal) === stableHash(expected)
+      if (!valid) {
+        this.db
+          .prepare('UPDATE file_changes SET invalidated=1 WHERE run=? AND call_id=?')
+          .run(run, call)
+        this.event(run, 'file.stale', { callId: call })
+      }
+      return valid
+    })
+  }
   // 副作用不依赖 SDK callback：实际执行前事务性记账。已成功的同一调用只能复用结果。
   claimEffect(
     run: string,
@@ -1299,7 +1460,7 @@ export class AppStore {
       return { kind: 'execute' }
     })
   }
-  finishEffect(run: string, call: string, output: unknown) {
+  finishEffect(run: string, call: string, output: unknown, nativeFile = false) {
     const serialized = JSON.stringify(output)
     if (serialized === undefined) throw Error('工具结果无法序列化')
     this.transaction(() => {
@@ -1312,6 +1473,24 @@ export class AppStore {
           .run(serialized, run, call).changes !== 1
       )
         throw Error('工具执行状态已变化')
+      if (nativeFile) {
+        const change = this.fileChange(run, call)?.proposal
+        const result = output as { path?: unknown; sha256?: unknown; changed?: unknown } | null
+        if (
+          !change ||
+          !result ||
+          result.path !== change.path ||
+          result.sha256 !== change.afterSha ||
+          (change.operation === 'replace' && result.changed !== change.changed) ||
+          this.db
+            .prepare(
+              'UPDATE file_changes SET applied=1 WHERE run=? AND call_id=? AND invalidated=0 AND applied=0'
+            )
+            .run(run, call).changes !== 1
+        )
+          throw Error('文件执行结果与批准的拟议版本不一致')
+        this.event(run, change.changed ? 'file.applied' : 'file.no-change', { callId: call })
+      }
       this.event(run, 'tool.completed', { callId: call })
     })
   }
