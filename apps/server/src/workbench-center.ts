@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { AppStore } from '@agent-workbench/core/storage/index'
 import {
   deleteMemory,
+  suggestMemory,
+  confirmMemorySuggestion,
   editMemory,
   listMemory,
   saveMemory,
@@ -20,6 +22,25 @@ export function mountWorkbenchCenter(
   app.get('/api/sessions/:id/memory', (c) =>
     c.json(listMemory(store, c.req.param('id'), c.req.query('q')))
   )
+  app.get('/api/sessions/:id/memory/suggestions', (c) => {
+    const id = c.req.param('id')
+    checkWritable(id)
+    return c.json(suggestMemory(store, id))
+  })
+  app.post('/api/sessions/:id/memory/suggestions/confirm', async (c) => {
+    const id = c.req.param('id')
+    const body = z
+      .object({
+        messageIndex: z.int().min(0),
+        sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
+        text: z.string().trim().min(1).max(1000),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(await c.req.json())
+    checkWritable(id)
+    return c.json(confirmMemorySuggestion(store, id, body), 201)
+  })
   app.post('/api/sessions/:id/memory', async (c) => {
     const { text } = z
       .object({ text: z.string().trim().min(1).max(1000), confirmed: z.literal(true) })

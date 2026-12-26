@@ -65,6 +65,10 @@ export function initializeSchema(db: DatabaseSync) {
       CREATE TABLE IF NOT EXISTS memory_metadata(
         id TEXT PRIMARY KEY,source_session TEXT,edited_session TEXT,updated INTEGER NOT NULL,version INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS memory_suggestion_sources(
+        id TEXT PRIMARY KEY REFERENCES memory_metadata(id) ON DELETE CASCADE,
+        source_hash TEXT NOT NULL UNIQUE,message_index INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS tool_timings(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,
         tool TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,duration INTEGER,

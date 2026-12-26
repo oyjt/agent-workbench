@@ -106,6 +106,12 @@ export type HistoryPageInfo = {
   hasAttachments: boolean
 }
 export type HistoryPage = HistoryPageInfo & { entries: Entry[] }
+export type MemorySuggestion = {
+  text: string
+  excerpt: string
+  messageIndex: number
+  sourceHash: string
+}
 export type MemoryItem = {
   id: string
   text: string
@@ -113,7 +119,7 @@ export type MemoryItem = {
   updatedAt: number
   version: number
   scope: 'configuration'
-  source: { kind: 'user'; session?: string; title?: string }
+  source: { kind: 'user' | 'suggestion'; session?: string; title?: string; messageIndex?: number }
   lastEdited?: { session: string; title?: string }
 }
 export type Usage = {

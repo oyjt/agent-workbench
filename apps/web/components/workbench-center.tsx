@@ -4,6 +4,7 @@ import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
 import type { TaskCenterItem, TaskFilter } from '@agent-workbench/protocol/run'
 import { api, path, statusName } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { MemorySuggestions } from './memory-suggestions.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
 export function WorkbenchCenter({
@@ -264,6 +265,18 @@ export function WorkbenchCenter({
             </>
           ) : (
             <>
+              {session && (
+                <MemorySuggestions
+                  key={session}
+                  session={session}
+                  disabled={!!(current?.readOnly || current?.archived || loading)}
+                  onSaved={() => {
+                    setQuery('')
+                    setRefresh((n) => n + 1)
+                  }}
+                />
+              )}
+              <div className="border-t" />
               <label className="block text-sm">
                 {editing ? '编辑记忆' : '添加记忆'}
                 <textarea
@@ -381,7 +394,13 @@ export function WorkbenchCenter({
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground break-words space-y-0.5">
                       <p>
-                        来源：用户手动保存
+                        来源：
+                        {item.source.kind === 'suggestion'
+                          ? '规则建议 · 用户确认保存'
+                          : '用户手动保存'}
+                        {item.source.kind === 'suggestion' && item.source.messageIndex !== undefined
+                          ? ' · 消息 #' + (item.source.messageIndex + 1)
+                          : ''}
                         {item.source.title
                           ? ' · ' + item.source.title
                           : item.source.session
