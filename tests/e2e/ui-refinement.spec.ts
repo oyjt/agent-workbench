@@ -43,6 +43,7 @@ test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢�
   await page.locator('#send').click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.getByRole('textbox', { name: '输入消息' }).fill('停止测试')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('#send')).toHaveAccessibleName('停止')
@@ -54,6 +55,7 @@ test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢�
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: '放弃', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
 })
 test('公开网络读取失败真实显示、Auto 无审批，关闭仍不注册工具', async ({ page }) => {
   await page.goto('/')
@@ -64,6 +66,7 @@ test('公开网络读取失败真实显示、Auto 无审批，关闭仍不注册
     .fill('网页读取失败测试 http://127.0.0.1/fetch-test')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await expect(page.getByRole('region', { name: '工具审批：web_fetch', exact: true })).toHaveCount(
     0
   )

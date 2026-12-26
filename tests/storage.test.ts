@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, tool, type ModelMessage } from 'ai'
 import { z } from 'zod'
-import { AppStore } from '@agent-workbench/core/storage/index'
+import { AppStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
 import { streamChat, type Environment } from '@agent-workbench/core/agent/chat'
 import { compactContext, ContextLimitError } from '@agent-workbench/core/agent/context'
 
@@ -189,4 +189,34 @@ it('官方上下文 compaction 保留用户约束、当前审批和工具链，�
   expect(() =>
     compactContext([{ role: 'user', content: '长'.repeat(5000) }], 1000, (value) => String(value))
   ).toThrow(ContextLimitError)
+})
+
+it('队列事务核对实际最新完成 Run，阻止重复领取、暂停和后台未决任务', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('q', 'scope')
+    const first = store.start('q', '初次')
+    store.complete(first, [...first.messages, { role: 'assistant', content: '完成' }])
+    const queued = store.start('q', '队列一', undefined, 'auto', { chatMode: 'agent' }, first.id)
+    expect(() =>
+      store.start('q', '并行队列', undefined, 'auto', { chatMode: 'agent' }, first.id)
+    ).toThrow()
+    const job = store.createJob(queued, '后台任务')
+    store.complete(queued, [...queued.messages, { role: 'assistant', content: '完成' }])
+    expect(() =>
+      store.start('q', '旧令牌', undefined, 'auto', { chatMode: 'agent' }, first.id)
+    ).toThrow(QueuedTurnConflict)
+    expect(() =>
+      store.start('q', '未决后台', undefined, 'auto', { chatMode: 'agent' }, queued.id)
+    ).toThrow(QueuedTurnConflict)
+    store.finishJob(job, 'succeeded', {})
+    const paused = store.start('q', '暂停轮', undefined, 'auto', { chatMode: 'agent' }, queued.id)
+    store.pause(paused)
+    expect(() =>
+      store.start('q', '禁止暂停自动发送', undefined, 'auto', { chatMode: 'agent' }, paused.id)
+    ).toThrow()
+    expect(store.listRuns('q')).toHaveLength(3)
+  } finally {
+    store.close()
+  }
 })

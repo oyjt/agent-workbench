@@ -53,6 +53,7 @@ const sessionIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const messageSchema = z.array(modelMessageSchema)
 const statuses = ['running', 'awaiting', 'paused', 'reconcile', 'completed', 'abandoned'] as const
 type Status = (typeof statuses)[number]
+export class QueuedTurnConflict extends Error {}
 export type ChatRun = {
   id: string
   session: string
@@ -511,10 +512,30 @@ export class AppStore {
     input: UserContent,
     delta?: { hash: string; message?: ModelMessage },
     searchMode: SearchMode = 'auto',
-    options: TurnOptions = { chatMode: 'agent' }
+    options: TurnOptions = { chatMode: 'agent' },
+    expectedCompletedRun?: string
   ): ChatRun {
     return this.transaction(() => {
-      if (this.activeRow(session)) throw Error('存在未完成任务，请先恢复或放弃')
+      if (this.activeRow(session)) {
+        if (expectedCompletedRun) throw new QueuedTurnConflict('存在未完成任务，请先恢复或放弃')
+        throw Error('存在未完成任务，请先恢复或放弃')
+      }
+      if (expectedCompletedRun) {
+        try {
+          this.assertContextCompactable(session)
+        } catch {
+          throw new QueuedTurnConflict('会话还有未完成或结果不确定的任务')
+        }
+        const latest = this.db
+          .prepare('SELECT id,status FROM chat_runs WHERE session=? ORDER BY rowid DESC LIMIT 1')
+          .get(session)
+        if (
+          latest?.id !== expectedCompletedRun ||
+          latest.status !== 'completed' ||
+          this.pending(expectedCompletedRun).length
+        )
+          throw new QueuedTurnConflict('前一轮安全完成状态已变化，请核实后手动发送')
+      }
       const metadata = this.db
         .prepare('SELECT archived,title FROM sessions WHERE id=?')
         .get(session)

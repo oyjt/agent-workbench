@@ -24,7 +24,7 @@ import { runLimits } from '@agent-workbench/core/agent/limits'
 import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
-import { AppStore, openStore } from '@agent-workbench/core/storage/index'
+import { AppStore, openStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
 import {
@@ -55,6 +55,7 @@ const inputSchema = z.discriminatedUnion('action', [
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
+      expectedCompletedRun: z.uuid().optional(),
     })
     .strict()
     .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
@@ -908,7 +909,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
               ),
               body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
               body.searchMode ?? catalog.search.mode,
-              { chatMode: body.chatMode, reasoning: body.reasoning }
+              { chatMode: body.chatMode, reasoning: body.reasoning },
+              body.expectedCompletedRun
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
@@ -974,8 +976,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           onError: (error) => safeWebErrorText(error) ?? '运行中断，请查看会话状态',
         }),
         keepAliveMs: 15000,
-        headers: { 'cache-control': 'no-store' },
+        headers: { 'cache-control': 'no-store', 'x-workbench-run-id': run.id },
       })
+    } catch (error) {
+      if (error instanceof QueuedTurnConflict) return c.json({ error: error.message }, 409)
+      throw error
     } finally {
       starting.delete(id)
       stopRequested.delete(id)

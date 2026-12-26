@@ -4,6 +4,7 @@ import { join } from 'node:path'
 test('模型能力诊断明确付费授权并展示真实 SDK 请求结果', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '能力诊断', exact: true }).first().click()
   const dialog = page.getByRole('dialog', { name: '模型能力诊断' })

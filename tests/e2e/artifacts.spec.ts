@@ -8,6 +8,7 @@ test('真实产物工具审批、纯文本预览、编辑冲突、下载及刷�
   await freshBrowserSession(page)
   const prompt = page.getByRole('textbox', { name: '输入消息' })
   await expect(prompt).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await prompt.fill('生成文本产物')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(
@@ -18,6 +19,7 @@ test('真实产物工具审批、纯文本预览、编辑冲突、下载及刷�
   expect(await (await page.request.get(root)).json()).toEqual([])
   await page.getByRole('button', { name: '批准', exact: true }).click()
   await expect(prompt).toBeEnabled({ timeout: 15000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 15000 })
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible()
   let hostileRequest = false
   await page.route('https://evil.example/**', async (route) => {
@@ -80,6 +82,7 @@ test('通过实际工具审批生成 JSON、CSV、代码与无效文件，并保
     await expect(approval.getByRole('button', { name: '批准', exact: true })).toBeVisible()
     await approval.getByRole('button', { name: '批准', exact: true }).click()
     await expect(prompt).toBeEnabled()
+    await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   }
   let hostileRequest = false
   await page.route('https://evil.example/**', async (route) => {

@@ -75,6 +75,18 @@ function seedApproval(session: Session): UIMessage | undefined {
     })),
   }
 }
+type QueuedMessage = {
+  id: string
+  session: string
+  text: string
+  files: DraftAttachment[]
+  searchMode: SearchMode
+  chatMode: ChatMode
+  reasoning?: ReasoningEffort
+  auto: boolean
+  uncertain?: boolean
+}
+const MAX_QUEUE = 6
 function App() {
   const [listing, setListing] = useState<Listing | null>(null),
     [current, setCurrent] = useState<Session | null>(null),
@@ -114,6 +126,19 @@ function App() {
     [historyLoading, setHistoryLoading] = useState(false),
     [allAttachments, setAllAttachments] = useState<AttachmentView[]>([]),
     [attachmentError, setAttachmentError] = useState('')
+  const [queued, setQueued] = useState<QueuedMessage[]>([])
+  const queueRef = useRef<QueuedMessage[]>([])
+  const ownedSend = useRef(false)
+  const stopIntent = useRef(false)
+  const editingQueueRef = useRef<string | undefined>(undefined)
+  const changeQueue = (change: (items: QueuedMessage[]) => QueuedMessage[]) => {
+    queueRef.current = change(queueRef.current)
+    setQueued(queueRef.current)
+  }
+  const pauseQueue = (id: string) =>
+    changeQueue((items) =>
+      items.map((item) => (item.session === id ? { ...item, auto: false } : item))
+    )
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -508,7 +533,9 @@ function App() {
     mode: 'send' | 'resume',
     text = '',
     sessionOverride?: Session,
-    files: DraftAttachment[] = []
+    files: DraftAttachment[] = [],
+    queuedItem?: QueuedMessage,
+    expectedCompletedRun?: string
   ) {
     if (busyRef.current) return
     if (historyWindowRef.current?.next && currentRef.current)
@@ -520,16 +547,25 @@ function App() {
     if (!session) return
     const id = session.id
     busyRef.current = true
+    ownedSend.current = mode === 'send'
+    stopIntent.current = false
     setBusy(true)
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
     setSentAttachments(files.map((f) => f.preview))
     setNotice(files.length ? '正在发送并解析附件…' : '正在运行…')
-    const previousRun = session.runs?.[0]?.id
     let transferFailed = false,
-      streamFailed = false
+      streamFailed = false,
+      acceptedRun: string | null = null,
+      rejectedResponse = false
     const transport = new DefaultChatTransport({
       api: path(id) + '/chat',
+      fetch: async (input, init) => {
+        const response = await fetch(input, init)
+        if (response.ok) acceptedRun = response.headers.get('x-workbench-run-id')
+        else rejectedResponse = [409, 413, 429].includes(response.status)
+        return response
+      },
       prepareSendMessagesRequest: () => ({
         body:
           mode === 'send'
@@ -537,11 +573,17 @@ function App() {
                 action: mode,
                 text,
                 attachments: files.map((f) => f.payload),
-                searchMode: searchMode ?? listing?.search?.mode ?? 'auto',
-                chatMode,
+                searchMode: queuedItem?.searchMode ?? searchMode ?? listing?.search?.mode ?? 'auto',
+                chatMode: queuedItem?.chatMode ?? chatMode,
+                expectedCompletedRun,
                 reasoning:
-                  reasoning && session?.model?.reasoning?.levels.includes(reasoning)
-                    ? reasoning
+                  (queuedItem ? queuedItem.reasoning : reasoning) &&
+                  session?.model?.reasoning?.levels.includes(
+                    (queuedItem ? queuedItem.reasoning : reasoning)!
+                  )
+                    ? queuedItem
+                      ? queuedItem.reasoning
+                      : reasoning
                     : undefined,
               }
             : { action: mode },
@@ -572,26 +614,60 @@ function App() {
       transferFailed = true
       setNotice('传输中断或会话状态已变更，正在同步；请核实后再发送')
     } finally {
+      let authoritative: Session | undefined
       try {
-        const authoritative = await reload(id, true)
-        // 服务器已经接收的消息不恢复成草稿，避免断线后重复发起任务。
-        if (
-          transferFailed &&
-          mode === 'send' &&
-          authoritative?.state.status === 'idle' &&
-          authoritative.runs?.[0]?.id === previousRun
-        ) {
-          setPrompt(text)
-          setAttachments(files)
-        }
+        authoritative = await reload(id, true)
         if (authoritative?.state.truncated) setNotice('输出达到长度限制，点击继续生成')
         else if (authoritative?.state.status === 'paused')
           setNotice('运行已暂停，可核实后恢复或放弃')
       } catch {
-        setNotice('无法读取会话，刷新后重试')
+        setNotice('无法读取会话，刷新后核实；不会自动重发')
       }
+      // 传输不确定且没有服务器 Run ID：保留为人工核实条目，绝不自动或直接恢复到发送框。
+      if (transferFailed && mode === 'send' && !acceptedRun) {
+        const item = queuedItem ?? {
+          id: crypto.randomUUID(),
+          session: id,
+          text,
+          files,
+          searchMode: searchMode ?? listing?.search?.mode ?? 'auto',
+          chatMode,
+          reasoning,
+          auto: false,
+        }
+        changeQueue((items) => [{ ...item, auto: false, uncertain: !rejectedResponse }, ...items])
+      }
+      // 仅本页拥有的正常 send 且明确收到该 Run 的服务器完成状态，才自动领取下一条。
+      const completed = authoritative?.runs?.[0]
+      const eligible =
+        ownedSend.current &&
+        !stopIntent.current &&
+        !transferFailed &&
+        !streamFailed &&
+        acceptedRun &&
+        completed?.id === acceptedRun &&
+        completed.status === 'completed' &&
+        authoritative?.state.status === 'idle' &&
+        !authoritative.archived &&
+        !authoritative.readOnly &&
+        !authoritative.jobs?.some((job) => ['running', 'interrupted'].includes(job.status))
+      if (!eligible) pauseQueue(id)
+      const next = eligible ? queueRef.current.find((item) => item.session === id) : undefined
+      if (next && editingQueueRef.current) pauseQueue(id)
       busyRef.current = false
+      ownedSend.current = false
       setBusy(false)
+      if (
+        next?.auto &&
+        !editingQueueRef.current &&
+        currentRef.current?.id === id &&
+        authoritative &&
+        completed
+      ) {
+        changeQueue((items) => items.filter((item) => item.id !== next.id))
+        // 先同步领取，再发请求；服务端事务 CAS 防止另一页抢先完成新 Run。
+        void drive('send', next.text, authoritative, next.files, next, completed.id).catch(fail)
+      }
     }
   }
   async function approve(id: string, allow: boolean, answer?: string) {
@@ -612,6 +688,10 @@ function App() {
   async function control(action: 'stop' | 'abandon') {
     const s = currentRef.current
     if (!s || controlLock.current) return
+    if (action === 'stop') {
+      stopIntent.current = true
+      pauseQueue(s.id)
+    }
     controlLock.current = true
     setControlBusy(true)
     try {
@@ -743,6 +823,7 @@ function App() {
       if (action === 'delete') {
         await api(path(session.id) + '/delete', {})
         drafts.current.delete(session.id)
+        changeQueue((items) => items.filter((item) => item.session !== session.id))
         const result = await list()
         if (currentRef.current?.id === session.id) {
           resetFilter()
@@ -772,8 +853,18 @@ function App() {
     current.archived ||
     current.readOnly ||
     current.state.status !== 'idle'
+  const queueable =
+    !!current &&
+    !current.archived &&
+    !current.readOnly &&
+    !creating &&
+    !['awaiting', 'reconcile'].includes(current.state.status) &&
+    !live?.parts.some((part) => 'state' in part && part.state === 'approval-requested') &&
+    (busy || ['running', 'paused'].includes(current.state.status))
+  const inputDisabled = disabled && !queueable
+  const sessionQueue = queued.filter((item) => item.session === current?.id)
   async function attachFiles(list: File[]) {
-    if (!list.length || disabled || attachmentLock.current) return
+    if (!list.length || inputDisabled || attachmentLock.current) return
     const session = currentRef.current
     if (!session) return
     attachmentLock.current = true
@@ -920,13 +1011,66 @@ function App() {
   ])
 
   const submit = () => {
-    const text = prompt.trim()
-    if ((!text && !attachments.length) || disabled || attachmentBusy) return
-    const files = attachments
+    const text = draftRef.current.text.trim(),
+      files = draftRef.current.files
+    if ((!text && !files.length) || inputDisabled || attachmentBusy || !currentRef.current) return
+    const session = currentRef.current
+    if (queueRef.current.length >= MAX_QUEUE) {
+      setNotice('待发送队列最多 6 条，请先取消或发送已有消息')
+      return
+    }
+    if (queueable || busyRef.current) {
+      changeQueue((items) => [
+        ...items,
+        {
+          id: crypto.randomUUID(),
+          session: session.id,
+          text,
+          files,
+          searchMode: searchMode ?? listing?.search?.mode ?? 'auto',
+          chatMode,
+          reasoning,
+          auto:
+            ownedSend.current &&
+            !stopIntent.current &&
+            !items.some((item) => item.session === session.id && !item.auto),
+        },
+      ])
+    }
+    draftRef.current = { text: '', files: [] }
     setPrompt('')
     setAttachments([])
+    if (queueable || busyRef.current) return
     showLatest()
     void drive('send', text, undefined, files).catch(fail)
+  }
+  const [editingQueue, setEditingQueue] = useState<{ id: string; text: string }>()
+  const closeQueueEditor = () => {
+    editingQueueRef.current = undefined
+    setEditingQueue(undefined)
+  }
+  const editQueued = (item: QueuedMessage) => {
+    editingQueueRef.current = item.id
+    setEditingQueue({ id: item.id, text: item.text })
+  }
+  const sendQueued = (item: QueuedMessage) => {
+    const session = currentRef.current
+    if (
+      busyRef.current ||
+      !session ||
+      session.id !== item.session ||
+      session.state.status !== 'idle' ||
+      session.archived ||
+      session.readOnly
+    )
+      return
+    if (
+      item.uncertain &&
+      !confirm('上次请求是否被服务端接收尚不明确。请先检查执行记录；确认仍要发送这条消息？')
+    )
+      return
+    changeQueue((items) => items.filter((entry) => entry.id !== item.id))
+    void drive('send', item.text, session, item.files, { ...item, auto: false }).catch(fail)
   }
   const detailContent =
     panel && current ? (
@@ -1485,6 +1629,119 @@ function App() {
               </div>
             )}
             <div className="shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              {sessionQueue.length > 0 && (
+                <section
+                  aria-label="待发送队列"
+                  className="aw-content mb-2 max-h-52 overflow-auto rounded-xl border bg-card p-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <strong>待发送 · {sessionQueue.length} 条</strong>
+                    <span className="text-xs text-muted-foreground">
+                      {sessionQueue.every((item) => item.auto)
+                        ? '本轮安全完成后按顺序发送'
+                        : '已暂停自动发送 · 核实后手动发送'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    队列仅保留在当前页面，刷新不自动重发。
+                  </p>
+                  {sessionQueue.map((item, index) => (
+                    <div
+                      key={item.id}
+                      className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 break-words">
+                          {index + 1}. {item.text || '附件消息'}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {item.chatMode === 'agent' ? 'Agent' : '普通对话'} · 附件{' '}
+                          {item.files.length}
+                          {item.uncertain && ' · 发送结果待核实'}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => editQueued(item)}
+                      >
+                        编辑
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          changeQueue((items) => items.filter((entry) => entry.id !== item.id))
+                        }
+                      >
+                        取消
+                      </Button>
+                      {!disabled && !item.auto && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => sendQueued(item)}
+                        >
+                          手动发送
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+              <Dialog
+                open={!!editingQueue}
+                onOpenChange={(open) => {
+                  if (!open) closeQueueEditor()
+                }}
+              >
+                <DialogContent>
+                  <DialogTitle>编辑待发送消息</DialogTitle>
+                  <DialogDescription>
+                    保留原附件及发送配置。仅修改尚未领取的消息文本。
+                  </DialogDescription>
+                  <textarea
+                    aria-label="待发送消息文本"
+                    className="min-h-24 rounded-lg border bg-background p-2"
+                    maxLength={32000}
+                    value={editingQueue?.text ?? ''}
+                    onChange={(e) =>
+                      setEditingQueue((old) => old && { ...old, text: e.target.value })
+                    }
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button variant="outline" onClick={() => closeQueueEditor()}>
+                      取消
+                    </Button>
+                    <Button
+                      disabled={
+                        !editingQueue ||
+                        !queueRef.current.some(
+                          (item) =>
+                            item.id === editingQueue.id &&
+                            (!!editingQueue.text.trim() || !!item.files.length)
+                        )
+                      }
+                      onClick={() => {
+                        if (editingQueue)
+                          changeQueue((items) =>
+                            items.map((item) =>
+                              item.id === editingQueue.id
+                                ? { ...item, text: editingQueue.text.trim() }
+                                : item
+                            )
+                          )
+                        closeQueueEditor()
+                      }}
+                    >
+                      保存编辑
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
               <form
                 id="composer"
                 className={
@@ -1492,7 +1749,7 @@ function App() {
                   (dropActive ? 'border-primary ring-2 ring-primary/20' : '')
                 }
                 onDragOver={(event) => {
-                  if (!disabled && event.dataTransfer.types.includes('Files')) {
+                  if (!inputDisabled && event.dataTransfer.types.includes('Files')) {
                     event.preventDefault()
                     setDropActive(true)
                   }
@@ -1540,11 +1797,14 @@ function App() {
                   ref={promptRef}
                   rows={1}
                   maxLength={32000}
-                  disabled={disabled}
-                  placeholder={composerHint}
+                  disabled={inputDisabled}
+                  placeholder={queueable ? '输入补充指令，加入待发送队列' : composerHint}
                   className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={(e) => {
+                    draftRef.current = { ...draftRef.current, text: e.target.value }
+                    setPrompt(e.target.value)
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
@@ -1555,7 +1815,7 @@ function App() {
                 <div className="mt-1 flex items-end justify-between gap-2 px-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
-                      disabled={disabled || attachmentBusy}
+                      disabled={inputDisabled || attachmentBusy}
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
                       onExtension={(kind) => setExtension({ kind, seq: Date.now() })}
@@ -1796,6 +2056,17 @@ function App() {
                       usage={usage}
                       onOpen={() => setPanel((v) => (v === 'context' ? null : 'context'))}
                     />
+                    {queueable && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={attachmentBusy || (!prompt.trim() && !attachments.length)}
+                        onClick={submit}
+                      >
+                        加入队列
+                      </Button>
+                    )}
                     <Button
                       id="send"
                       size="icon"

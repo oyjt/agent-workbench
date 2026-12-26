@@ -3,6 +3,7 @@ import { join } from 'node:path'
 test('真实 MCP 连接测试与 Schema，Skill 预览及无效校验', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await page.getByRole('menuitem', { name: '工具管理' }).click()
   await page.getByRole('button', { name: 'MCP', exact: true }).click()

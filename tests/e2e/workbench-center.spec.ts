@@ -9,6 +9,7 @@ test('记忆由用户保存，跨会话复用与删除；任务中心定位待�
   await page.goto('/')
   await freshBrowserSession(page)
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await page.getByRole('menuitem', { name: '记忆', exact: true }).click()
   await page.getByRole('textbox', { name: '添加记忆' }).fill('浏览器验收偏好：项目文档采用中文')
