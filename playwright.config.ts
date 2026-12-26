@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test'
-const port = 3218
+const port = Number(process.env.AW_E2E_PORT || 3218)
 const chromium = process.env.CHROMIUM_PATH
 export default defineConfig({
   testDir: 'tests/e2e',

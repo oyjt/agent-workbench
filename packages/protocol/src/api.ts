@@ -1,9 +1,43 @@
+import { z } from 'zod'
 import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
 import type { ContextChange } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
 import type { PlanItem, RunSummary, JobSummary } from './run.ts'
+export const reasoningEffortSchema = z.enum([
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+])
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>
+export const reasoningCapabilitySchema = z
+  .object({
+    style: z.enum(['sdk', 'deepseek']),
+    levels: z.array(reasoningEffortSchema).min(1).max(7),
+  })
+  .strict()
+  .refine(
+    (v) =>
+      new Set(v.levels).size === v.levels.length &&
+      (v.style !== 'deepseek' ||
+        v.levels.every((level) => ['none', 'high', 'max'].includes(level))),
+    '推理档位重复或不符合 DeepSeek 协议'
+  )
+export type ReasoningCapability = z.infer<typeof reasoningCapabilitySchema>
+export const chatModeSchema = z.enum(['agent', 'chat'])
+export type ChatMode = z.infer<typeof chatModeSchema>
+export const turnOptionsSchema = z
+  .object({
+    chatMode: chatModeSchema.default('agent'),
+    reasoning: reasoningEffortSchema.optional(),
+  })
+  .strict()
+export type TurnOptions = z.infer<typeof turnOptionsSchema>
 export type Approval = {
   id: string
   toolCallId: string
@@ -22,6 +56,12 @@ export type Entry = {
   messageIndex?: number
   attachments?: AttachmentView[]
   sources?: WebSource[]
+  durationMs?: number
+  reasoningState?: 'streaming' | 'done'
+  toolState?: string
+  /** 官方 SDK 为当前文字实际标注的来源 URL，不由模型自由输出生成。 */
+  citationUrls?: string[]
+  showSources?: boolean
 }
 export type MemoryItem = { id: string; text: string; createdAt: number }
 export type Usage = {
@@ -39,6 +79,7 @@ export type PublicProfile = {
   available: boolean
   contextWindow: number | null
   supportsImages?: boolean
+  reasoning?: ReasoningCapability
 }
 export type SessionMeta = {
   id: string
@@ -73,6 +114,7 @@ export type ModelSetting = {
   apiKeyEnv?: string
   contextWindow?: number
   supportsImages?: boolean
+  reasoning?: ReasoningCapability
 }
 export type WorkspaceSetting = {
   id: string
@@ -94,7 +136,8 @@ export type Session = SessionMeta & {
   readOnly?: boolean
   history: Entry[]
   resumeTools?: Approval[]
-  state: { status: string; id?: string; approvals?: Approval[] }
+  state: { status: string; id?: string; approvals?: Approval[]; truncated?: boolean }
+  responseVersions?: { sessions: string[]; origin: { session: string; messageIndex: number } }
   usage: Usage
   plan?: PlanItem[]
   runs?: RunSummary[]

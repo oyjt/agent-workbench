@@ -19,6 +19,8 @@ type Options = {
   sections?: PromptSection[]
   env?: NodeJS.ProcessEnv
   activeTools?: string[]
+  reasoning?: ToolLoopAgentSettings<never, ToolSet>['reasoning']
+  providerOptions?: ToolLoopAgentSettings<never, ToolSet>['providerOptions']
   prepareStep?: ToolLoopAgentSettings<never, ToolSet>['prepareStep']
   onStepEnd?: ToolLoopAgentSettings<never, ToolSet>['onStepEnd']
   onLanguageModelCallStart?: ToolLoopAgentSettings<never, ToolSet>['onLanguageModelCallStart']
@@ -33,7 +35,10 @@ export function createAgent(model: LanguageModel, tools: ToolSet, options: Optio
     tools: ordered,
     toolOrder: Object.keys(ordered),
     ...(options.activeTools ? { activeTools: options.activeTools } : {}),
-    ...(cache.providerOptions ? { providerOptions: cache.providerOptions } : {}),
+    ...(options.reasoning !== undefined ? { reasoning: options.reasoning } : {}),
+    ...(cache.providerOptions || options.providerOptions
+      ? { providerOptions: { ...cache.providerOptions, ...options.providerOptions } }
+      : {}),
     toolApproval: ({ toolCall }) =>
       toolApproval(toolCall.toolName, ordered, options.policy ?? {}, toolCall.input),
     stopWhen: isStepCount(options.maxSteps ?? 8),

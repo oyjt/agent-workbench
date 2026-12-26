@@ -1,4 +1,5 @@
 import { useRef, useState, type RefObject } from 'react'
+import { ModelPicker } from './model-picker.tsx'
 import {
   Archive,
   BrainCircuit,
@@ -130,24 +131,13 @@ export function SessionSidebar(props: Props) {
             </select>
           </label>
         )}
-        {listing?.profiles && listing.profiles.length > 1 && (
-          <label className="mb-2 block text-xs text-muted-foreground">
-            新会话模型
-            <select
-              aria-label="新会话模型"
-              className="aw-field mt-1 h-8 py-1 text-xs text-foreground"
-              value={profile}
-              disabled={busy}
-              onChange={(e) => props.onProfile(e.target.value)}
-            >
-              {listing.profiles.map((p) => (
-                <option key={p.id} value={p.id} disabled={!p.available}>
-                  {p.label}
-                  {p.available ? '' : '（缺少凭据）'}
-                </option>
-              ))}
-            </select>
-          </label>
+        {listing?.profiles && listing.profiles.length > 0 && (
+          <ModelPicker
+            profiles={listing.profiles}
+            value={profile}
+            disabled={busy}
+            onChange={props.onProfile}
+          />
         )}
         <div className="mb-3 flex gap-2">
           <Button

@@ -67,7 +67,7 @@ Commit [d772fe3868e9822eab3fe91aacef2b34a050f0d4](https://github.com/vercel/ai/t
 
 [AI SDK Loop Control](https://ai-sdk.dev/docs/agents/loop-control) · [OpenAI Provider](https://ai-sdk.dev/providers/ai-sdk-providers/openai) · [Anthropic Provider](https://ai-sdk.dev/providers/ai-sdk-providers/anthropic) · [Tool Search](https://ai-sdk.dev/docs/ai-sdk-core/tool-search) · [Compaction](https://ai-sdk.dev/docs/ai-sdk-core/compaction)。
 
-AI Elements [3f8282d135ca36a51120a3400c9ff5e12bc1dc51](https://github.com/vercel/ai-elements/tree/3f8282d135ca36a51120a3400c9ff5e12bc1dc51)：README 正式公告迁移到 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements)。源码 packages/elements/src/{message,conversation,tool,reasoning,code-block}.tsx。MessageResponse 引入 Streamdown，Tool 使用 AI SDK UIMessage parts，Reasoning 需要真实 reasoning 数据（本项目默认不下发），CodeBlock Shiki 按需。仅复用满足真实数据契约且可用的 registry 组件，不复制整套旧包。
+AI Elements [3f8282d135ca36a51120a3400c9ff5e12bc1dc51](https://github.com/vercel/ai-elements/tree/3f8282d135ca36a51120a3400c9ff5e12bc1dc51)：README 正式公告迁移到 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements)。源码 packages/elements/src/{message,conversation,tool,reasoning,code-block}.tsx。MessageResponse 引入 Streamdown，Tool 使用 AI SDK UIMessage parts，Reasoning 需要真实 reasoning 数据（v0.7 仅下发 Provider 实际返回的文本推理，不下发签名、加密内容或原始元数据），CodeBlock Shiki 按需。仅复用满足真实数据契约且可用的 registry 组件，不复制整套旧包。
 
 ## 当前模块 Capability Audit
 

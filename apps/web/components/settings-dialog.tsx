@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Plus, Settings2, Trash2 } from 'lucide-react'
 import {
   type ModelSetting,
+  reasoningEffortSchema,
   type Settings,
   type WorkspaceSetting,
 } from '@agent-workbench/protocol/api'
@@ -245,6 +246,7 @@ export function SettingsDialog({
                         onChange={(e) =>
                           patchModel(index, {
                             provider: e.target.value as ModelSetting['provider'],
+                            reasoning: undefined,
                           })
                         }
                       >
@@ -304,6 +306,65 @@ export function SettingsDialog({
                       />
                       模型支持图片输入
                     </label>
+                    <Field label="推理能力（确认模型支持后启用）">
+                      <select
+                        aria-label={'推理协议 ' + (index + 1)}
+                        className={inputClass}
+                        value={profile.reasoning?.style ?? ''}
+                        onChange={(e) =>
+                          patchModel(index, {
+                            reasoning:
+                              e.target.value === 'deepseek'
+                                ? { style: 'deepseek', levels: ['none', 'high', 'max'] }
+                                : e.target.value === 'sdk'
+                                  ? { style: 'sdk', levels: ['low', 'medium', 'high'] }
+                                  : undefined,
+                          })
+                        }
+                      >
+                        <option value="">未声明 / 使用模型默认</option>
+                        <option value="sdk">AI SDK 标准推理档位</option>
+                        {profile.provider === 'compatible' && (
+                          <option value="deepseek">DeepSeek thinking API</option>
+                        )}
+                      </select>
+                    </Field>
+                    {profile.reasoning && (
+                      <fieldset className="space-y-2 text-xs">
+                        <legend>模型实际支持的推理档位</legend>
+                        <div className="flex flex-wrap gap-2">
+                          {reasoningEffortSchema.options
+                            .filter(
+                              (level) =>
+                                profile.reasoning?.style !== 'deepseek' ||
+                                ['none', 'high', 'max'].includes(level)
+                            )
+                            .map((level) => (
+                              <label key={level} className="flex items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={profile.reasoning!.levels.includes(level)}
+                                  disabled={
+                                    profile.reasoning!.levels.length === 1 &&
+                                    profile.reasoning!.levels.includes(level)
+                                  }
+                                  onChange={(event) =>
+                                    patchModel(index, {
+                                      reasoning: {
+                                        ...profile.reasoning!,
+                                        levels: event.target.checked
+                                          ? [...profile.reasoning!.levels, level]
+                                          : profile.reasoning!.levels.filter((v) => v !== level),
+                                      },
+                                    })
+                                  }
+                                />
+                                {level === 'none' ? '关闭' : level}
+                              </label>
+                            ))}
+                        </div>
+                      </fieldset>
+                    )}
                   </div>
                 </section>
               ))}

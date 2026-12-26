@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { reasoningCapabilitySchema } from '@agent-workbench/protocol/api'
 import { catalogPath, readCatalog, writeCatalog } from './catalog-file.ts'
 
 const baseURL = z.url({ protocol: /^https?$/ }).refine((value) => {
@@ -16,9 +17,16 @@ const baseConfig = z
     model: z.string().trim().min(1).max(200),
     apiKey: z.string().min(1).optional(),
     baseURL: baseURL.optional(),
+    reasoning: reasoningCapabilitySchema.optional(),
   })
   .strict()
 export const configSchema = baseConfig.superRefine((config, ctx) => {
+  if (config.reasoning?.style === 'deepseek' && config.provider !== 'compatible')
+    ctx.addIssue({
+      code: 'custom',
+      path: ['reasoning'],
+      message: 'DeepSeek thinking 仅用于兼容 Chat API',
+    })
   if (config.provider === 'compatible' && !config.baseURL)
     ctx.addIssue({ code: 'custom', path: ['baseURL'], message: '兼容接口必须设置 AGENT_BASE_URL' })
 })
@@ -61,6 +69,15 @@ function envConfig(env: NodeJS.ProcessEnv): Config {
     model: env.AGENT_MODEL,
     apiKey: env.AGENT_API_KEY || undefined,
     baseURL: env.AGENT_BASE_URL || undefined,
+    reasoning: env.AGENT_REASONING_STYLE
+      ? {
+          style: env.AGENT_REASONING_STYLE,
+          levels: (env.AGENT_REASONING_LEVELS || '')
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean),
+        }
+      : undefined,
   })
   if (!result.success) throw invalid(result)
   return result.data
@@ -98,6 +115,7 @@ export function parseProfiles(value: unknown, env: NodeJS.ProcessEnv = process.e
       provider: p.provider,
       model: p.model,
       baseURL: p.baseURL,
+      reasoning: p.reasoning,
       apiKey: p.apiKeyEnv ? env[p.apiKeyEnv] || undefined : undefined,
     })
     if (!config.success) throw invalid(config)
@@ -142,6 +160,7 @@ export function publicProfile(profile: ModelProfile) {
     available: profile.available,
     contextWindow: profile.contextWindow ?? null,
     supportsImages: profile.supportsImages === true,
+    reasoning: profile.config.reasoning,
   }
 }
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -160,6 +179,7 @@ export function modelSettings(catalog: ReturnType<typeof loadProfiles>) {
       apiKeyEnv: p.apiKeyEnv,
       contextWindow: p.contextWindow,
       supportsImages: p.supportsImages,
+      reasoning: p.config.reasoning,
     })),
   }
 }

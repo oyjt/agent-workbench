@@ -29,6 +29,7 @@ import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
+import type { ChatMode, ReasoningEffort } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
 import { SettingsDialog } from './components/settings-dialog.tsx'
@@ -64,6 +65,8 @@ function App() {
     [userText, setUserText] = useState(''),
     [prompt, setPrompt] = useState(''),
     [searchMode, setSearchMode] = useState<SearchMode | undefined>(undefined),
+    [chatMode, setChatMode] = useState<ChatMode>('agent'),
+    [reasoning, setReasoning] = useState<ReasoningEffort>(),
     [notice, setNotice] = useState('重要工具操作需要确认；请核实 Agent 的输出。'),
     [sidebar, setSidebar] = useState(false),
     [desktopCollapsed, setDesktopCollapsed] = useState(
@@ -81,7 +84,7 @@ function App() {
     [attachmentBusy, setAttachmentBusy] = useState(false),
     [dropActive, setDropActive] = useState(false),
     [sentAttachments, setSentAttachments] = useState<AttachmentView[]>([]),
-    [historyWindow, setHistoryWindow] = useState({ id: '', start: 0 })
+    [historyWindow, setHistoryWindow] = useState({ id: '', start: 0, expanded: false })
   const searchRef = useRef<HTMLInputElement>(null)
   const attachmentLock = useRef(false)
   useEffect(() => {
@@ -128,13 +131,22 @@ function App() {
       ? historyWindow.start
       : Math.max(0, (current?.history.length ?? 0) - 80)
   useLayoutEffect(() => {
+    const latestStart = Math.max(0, (current?.history.length ?? 0) - 80)
     if (current && historyWindow.id !== current.id)
-      setHistoryWindow({ id: current.id, start: Math.max(0, current.history.length - 80) })
+      setHistoryWindow({ id: current.id, start: latestStart, expanded: false })
     else if (historyAnchor.current !== undefined && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight - historyAnchor.current
       historyAnchor.current = undefined
+    } else if (
+      current &&
+      isAtBottom &&
+      !historyWindow.expanded &&
+      historyWindow.start !== latestStart
+    ) {
+      // 默认只渲染最近 80 条；用户主动展开旧历史或阅读上方时，不回收正在查看的消息。
+      setHistoryWindow({ id: current.id, start: latestStart, expanded: false })
     }
-  }, [current?.id, historyWindow])
+  }, [current?.id, current?.history.length, historyWindow, isAtBottom])
   const update = useCallback((value: Session) => {
     currentRef.current = value
     setCurrent(value)
@@ -180,6 +192,10 @@ function App() {
       }
       const session = await api<Session>(path(id))
       if (generation !== selectionGeneration.current) return
+      const sameModel = session.model?.id === currentRef.current?.model?.id
+      setReasoning((value) =>
+        sameModel && value && session.model?.reasoning?.levels.includes(value) ? value : undefined
+      )
       update(session)
       setLive(null)
       setUserText('')
@@ -223,6 +239,7 @@ function App() {
         update(value)
       }
       await list()
+      return value
     },
     [list, update]
   )
@@ -317,7 +334,10 @@ function App() {
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
     setSentAttachments(files.map((f) => f.preview))
-    setNotice('正在运行…')
+    setNotice(files.length ? '正在发送并解析附件…' : '正在运行…')
+    const previousRun = session.runs?.[0]?.id
+    let transferFailed = false,
+      streamFailed = false
     const transport = new DefaultChatTransport({
       api: path(id) + '/chat',
       prepareSendMessagesRequest: () => ({
@@ -328,6 +348,11 @@ function App() {
                 text,
                 attachments: files.map((f) => f.payload),
                 searchMode: searchMode ?? listing?.search?.mode ?? 'auto',
+                chatMode,
+                reasoning:
+                  reasoning && session?.model?.reasoning?.levels.includes(reasoning)
+                    ? reasoning
+                    : undefined,
               }
             : { action: mode },
       }),
@@ -346,19 +371,32 @@ function App() {
       for await (const message of readUIMessageStream({
         stream,
         message: mode === 'resume' ? seedApproval(session) : undefined,
-        onError: () => setNotice('运行中断，正在同步权威会话状态'),
+        onError: () => {
+          streamFailed = true
+          setNotice('运行中断，正在同步权威会话状态')
+        },
       }))
         setLive(structuredClone(message))
-      setNotice('运行状态已同步')
+      if (!streamFailed) setNotice('运行状态已同步')
     } catch {
-      if (mode === 'send') {
-        setPrompt(text)
-        setAttachments(files)
-      }
+      transferFailed = true
       setNotice('传输中断或会话状态已变更，正在同步；请核实后再发送')
     } finally {
       try {
-        await reload(id, true)
+        const authoritative = await reload(id, true)
+        // 服务器已经接收的消息不恢复成草稿，避免断线后重复发起任务。
+        if (
+          transferFailed &&
+          mode === 'send' &&
+          authoritative?.state.status === 'idle' &&
+          authoritative.runs?.[0]?.id === previousRun
+        ) {
+          setPrompt(text)
+          setAttachments(files)
+        }
+        if (authoritative?.state.truncated) setNotice('输出达到长度限制，点击继续生成')
+        else if (authoritative?.state.status === 'paused')
+          setNotice('运行已暂停，可核实后恢复或放弃')
       } catch {
         setNotice('无法读取会话，刷新后重试')
       }
@@ -388,6 +426,7 @@ function App() {
       if (action === 'abandon' && !confirm('放弃未完成请求？已完成的外部工具操作不会撤销。')) return
       const next = await api<Session>(path(s.id) + '/' + action, {})
       if (!busyRef.current) update(next)
+      if (action === 'stop') setNotice('已请求停止，正在同步运行状态')
     } catch (error) {
       fail(error)
     }
@@ -533,6 +572,11 @@ function App() {
     }
   }
   const empty = !current?.history.length && !busy && !userText
+  const lastAnswerIndex = current?.history.findLastIndex(
+    (entry) => entry.role === 'assistant' || entry.role === 'user'
+  )
+  const versions = current?.responseVersions
+  const versionIndex = versions && current ? versions.sessions.indexOf(current.id) : -1
   const submit = () => {
     const text = prompt.trim()
     if ((!text && !attachments.length) || disabled || attachmentBusy) return
@@ -776,7 +820,11 @@ function App() {
                       onClick={() => {
                         const el = scrollRef.current
                         if (el) historyAnchor.current = el.scrollHeight - el.scrollTop
-                        setHistoryWindow({ id: current!.id, start: Math.max(0, historyStart - 80) })
+                        setHistoryWindow({
+                          id: current!.id,
+                          start: Math.max(0, historyStart - 80),
+                          expanded: true,
+                        })
                       }}
                     >
                       加载更早消息
@@ -795,6 +843,19 @@ function App() {
                           ? () => void forkSession(current.id, e.messageIndex)
                           : undefined
                       }
+                      versions={
+                        !busy &&
+                        versionIndex >= 0 &&
+                        versions &&
+                        e.role === 'assistant' &&
+                        lastAnswerIndex === historyStart + index
+                          ? {
+                              index: versionIndex,
+                              count: versions.sessions.length,
+                              onSelect: (next) => void select(versions.sessions[next]).catch(fail),
+                            }
+                          : undefined
+                      }
                       onRetry={
                         !busy &&
                         !current.readOnly &&
@@ -807,7 +868,13 @@ function App() {
                               const previous = current.history
                                 .slice(0, historyStart + index)
                                 .findLast((x) => x.role === 'user')
-                              if (previous?.messageIndex !== undefined)
+                              if (versions && versionIndex >= 0)
+                                void forkSession(
+                                  versions.origin.session,
+                                  versions.origin.messageIndex,
+                                  true
+                                )
+                              else if (previous?.messageIndex !== undefined)
                                 void forkSession(current.id, previous.messageIndex, true)
                             }
                           : undefined
@@ -914,7 +981,7 @@ function App() {
                           (current?.state.status === 'awaiting' &&
                             !current.state.approvals?.some((a) => a.decision === undefined))) && (
                           <Button size="sm" onClick={() => void drive('resume')}>
-                            恢复
+                            {current?.state.truncated ? '继续生成' : '恢复'}
                           </Button>
                         )}
                         <Button size="sm" variant="outline" onClick={() => void control('abandon')}>
@@ -981,7 +1048,11 @@ function App() {
                   rows={1}
                   maxLength={32000}
                   disabled={disabled}
-                  placeholder="给 Agent Workbench 发送消息"
+                  placeholder={
+                    chatMode === 'agent'
+                      ? '给 Agent Workbench 发送任务'
+                      : '给 Agent Workbench 发送消息'
+                  }
                   className="aw-message-text block min-h-12 max-h-46 w-full resize-none bg-transparent px-2 py-2 outline-none focus-visible:outline-none"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
@@ -992,15 +1063,21 @@ function App() {
                     }
                   }}
                 />
-                <div className="mt-1 flex items-center justify-between gap-2 px-1">
-                  <div className="flex items-center gap-1">
+                <div className="mt-1 flex items-end justify-between gap-2 px-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
                       disabled={disabled || attachmentBusy}
                       supportsImages={current?.model?.supportsImages === true}
                       onFiles={(files) => void attachFiles(files)}
                     />
                     {attachmentBusy && (
-                      <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+                      <span
+                        role="status"
+                        className="flex items-center gap-1 text-xs text-muted-foreground"
+                      >
+                        <LoaderCircle className="size-4 animate-spin" />
+                        读取附件…
+                      </span>
                     )}
                     <label
                       className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted"
@@ -1019,9 +1096,44 @@ function App() {
                         <option value="off">关闭联网</option>
                       </select>
                     </label>
-                    <span className="h-4 border-l" aria-hidden="true" />
+                    <label className="flex items-center rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
+                      <select
+                        aria-label="对话模式"
+                        className="bg-transparent py-1 text-xs outline-none"
+                        disabled={disabled}
+                        value={chatMode}
+                        onChange={(event) => setChatMode(event.target.value as ChatMode)}
+                      >
+                        <option value="agent">Agent 模式</option>
+                        <option value="chat">普通对话</option>
+                      </select>
+                    </label>
+                    {current?.model?.reasoning && (
+                      <label className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
+                        <span>深度思考</span>
+                        <select
+                          aria-label="深度思考"
+                          className="bg-transparent py-1 text-xs outline-none"
+                          disabled={disabled}
+                          value={reasoning ?? ''}
+                          onChange={(event) =>
+                            setReasoning(
+                              (event.target.value || undefined) as ReasoningEffort | undefined
+                            )
+                          }
+                        >
+                          <option value="">默认</option>
+                          {current.model.reasoning.levels.map((level) => (
+                            <option key={level} value={level}>
+                              {level === 'none' ? '关闭' : level}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <span className="hidden h-4 border-l sm:inline" aria-hidden="true" />
                     <span
-                      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                      className="hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex"
                       title={current?.workspaceInfo?.root ?? '当前工作区'}
                     >
                       <FolderOpen className="size-3.5 shrink-0" />

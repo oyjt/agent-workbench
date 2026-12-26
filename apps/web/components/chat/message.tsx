@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import {
   BrainCircuit,
   Check,
@@ -11,12 +11,18 @@ import {
   ChevronRight,
   Download,
   Globe,
+  ChevronLeft,
+  LoaderCircle,
+  ShieldAlert,
+  CircleX,
+  CheckCircle2,
 } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
 import type { Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { CodeOutput } from '../code-output.tsx'
+import { withLiveSources } from '../../lib/search-sources.ts'
 const MarkdownMessage = lazy(() =>
   import('./markdown-message.tsx').then((module) => ({ default: module.MarkdownMessage }))
 )
@@ -31,8 +37,29 @@ const toolStatus: Record<string, string> = {
   'output-denied': '已拒绝',
 }
 export function liveEntries(message: UIMessage): Entry[] {
-  return message.parts.flatMap((part) => {
-    if (part.type === 'text') return [{ role: 'assistant', text: part.text }]
+  const entries = message.parts.flatMap((part): Entry[] => {
+    if (part.type === 'text') {
+      const citations = (part.citations ?? []).flatMap(({ source }) => {
+        if (source.sourceType !== 'url') return []
+        const parsed = webSourceSchema.safeParse({
+          url: source.url,
+          title: (source.title || source.url).slice(0, 500),
+        })
+        return parsed.success ? [parsed.data] : []
+      })
+      return [
+        {
+          role: 'assistant',
+          text: part.text,
+          sources: citations,
+          citationUrls: citations.map((source) => source.url),
+        },
+      ]
+    }
+    if (part.type === 'reasoning')
+      return part.text
+        ? [{ role: 'reasoning', text: part.text, reasoningState: part.state ?? 'streaming' }]
+        : []
     if (part.type === 'source-url') {
       const source = webSourceSchema.safeParse({
         url: part.url,
@@ -45,12 +72,17 @@ export function liveEntries(message: UIMessage): Entry[] {
       role: 'tool',
       text: '工具 ' + getToolName(part) + ' · ' + (toolStatus[part.state] ?? part.state),
       input: part.input,
+      toolState: part.state,
       callId: part.toolCallId,
     }
     if (part.state === 'output-available') {
       entry.output = part.output
       if (['web_search', 'web_fetch'].includes(getToolName(part))) {
-        const value = part.output as { sources?: unknown[]; url?: unknown; title?: unknown } | null
+        const value = part.output as {
+          sources?: unknown[]
+          url?: unknown
+          title?: unknown
+        } | null
         entry.sources = (
           Array.isArray(value?.sources)
             ? value.sources
@@ -64,20 +96,97 @@ export function liveEntries(message: UIMessage): Entry[] {
       }
     }
     if (part.state === 'output-error') entry.output = part.errorText
+    if (part.state === 'output-denied') entry.output = '拒绝了该工具的执行'
     return [entry]
   })
+  return withLiveSources(entries)
 }
 
+function ReasoningCard({ entry }: { entry: Entry }) {
+  const thinking = entry.reasoningState === 'streaming'
+  const started = useRef(Date.now())
+  const [duration, setDuration] = useState<number | undefined>(entry.durationMs)
+  const [open, setOpen] = useState(thinking)
+  const wasThinking = useRef(thinking)
+  useEffect(() => {
+    if (!thinking) {
+      if (wasThinking.current) {
+        setDuration(Date.now() - started.current)
+        setOpen(false)
+      }
+      wasThinking.current = false
+      return
+    }
+    const timer = setInterval(() => setDuration(Date.now() - started.current), 250)
+    return () => clearInterval(timer)
+  }, [thinking])
+  const measured = entry.durationMs ?? duration
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground"
+      data-role="reasoning"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
+        {thinking ? (
+          <LoaderCircle className="size-4 animate-spin text-primary" />
+        ) : (
+          <BrainCircuit className="size-4 text-muted-foreground" />
+        )}
+        <span>
+          {thinking ? '正在思考' : '思考过程'}
+          {measured !== undefined ? ' · ' + (measured / 1000).toFixed(1) + ' 秒' : ''}
+        </span>
+        <ChevronRight className="ml-auto size-3.5 shrink-0 group-open:rotate-90" />
+      </summary>
+      <p className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-l pl-3 leading-relaxed">
+        {entry.text}
+      </p>
+    </details>
+  )
+}
+function toolOutput(value: unknown) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'type' in value &&
+    ['text', 'json', 'error-text', 'error-json'].includes(String(value.type)) &&
+    'value' in value
+  )
+    return value.value
+  return value
+}
+function ToolState({ state }: { state?: string }) {
+  switch (state) {
+    case 'output-available':
+      return <CheckCircle2 className="size-4 shrink-0 text-success" />
+    case 'output-error':
+    case 'output-denied':
+      return <CircleX className="size-4 shrink-0 text-error" />
+    case 'interrupted':
+    case 'approval-requested':
+    case 'approval-responded':
+      return <ShieldAlert className="size-4 shrink-0 text-warning" />
+    case 'input-streaming':
+    case 'input-available':
+      return <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
+    default:
+      return <FileCode2 className="size-4 shrink-0 text-muted-foreground" />
+  }
+}
 export const Message = memo(function Message({
   entry,
   streaming = false,
   onBranch,
   onRetry,
+  versions,
 }: {
   entry: Entry
   streaming?: boolean
   onBranch?: () => void
   onRetry?: () => void
+  versions?: { index: number; count: number; onSelect: (index: number) => void }
 }) {
   const [copied, setCopied] = useState(false)
   const links = !!entry.sources?.length && (
@@ -99,6 +208,7 @@ export const Message = memo(function Message({
       ))}
     </div>
   )
+  if (entry.role === 'reasoning') return <ReasoningCard entry={entry} />
   if (entry.role === 'sources')
     return (
       <div className="ml-10 my-1 text-xs text-muted-foreground">
@@ -110,10 +220,14 @@ export const Message = memo(function Message({
     return (
       <details className="group my-1 ml-10 rounded-lg border bg-tool px-3 py-2.5 text-xs text-muted-foreground">
         <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
-          <FileCode2 className="size-4 shrink-0 text-muted-foreground" />
+          <ToolState state={entry.toolState} />
           <ChevronRight className="ml-auto order-last size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
           <span className="min-w-0 break-words">
-            {entry.role === 'context' ? '运行上下文增量' : entry.text}
+            {entry.role === 'context'
+              ? entry.text.startsWith('[Workbench 续写]')
+                ? '已请求继续生成'
+                : '运行上下文增量'
+              : entry.text}
           </span>
         </summary>
         <div className="mt-2 space-y-2">
@@ -122,7 +236,9 @@ export const Message = memo(function Message({
           ) : (
             <>
               {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
-              {entry.output !== undefined && <CodeOutput title="输出" value={entry.output} />}
+              {entry.output !== undefined && (
+                <CodeOutput title="输出" value={toolOutput(entry.output)} />
+              )}
               {links}
             </>
           )}
@@ -146,7 +262,7 @@ export const Message = memo(function Message({
       </span>
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
-          {user ? '你' : 'Agent'}
+          {user ? '你' : '助手'}
           {streaming && !user ? (
             <span className="size-1.5 animate-pulse rounded-full bg-primary" />
           ) : null}
@@ -193,7 +309,13 @@ export const Message = memo(function Message({
             <Suspense
               fallback={<p className="aw-message-text whitespace-pre-wrap">{entry.text}</p>}
             >
-              <MarkdownMessage text={entry.text} streaming={streaming} />
+              <MarkdownMessage
+                text={entry.text}
+                streaming={streaming}
+                sources={entry.sources}
+                citationUrls={entry.citationUrls}
+                showSources={entry.showSources}
+              />
             </Suspense>
           )}
         </div>
@@ -237,6 +359,33 @@ export const Message = memo(function Message({
               >
                 <Download size={14} />
               </Button>
+            )}
+            {versions && (
+              <div className="flex items-center gap-0.5" aria-label="回答版本">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="aw-action"
+                  aria-label="上一版本"
+                  disabled={versions.index === 0}
+                  onClick={() => versions.onSelect(versions.index - 1)}
+                >
+                  <ChevronLeft size={14} />
+                </Button>
+                <span className="text-xs tabular-nums">
+                  {versions.index + 1}/{versions.count}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="aw-action"
+                  aria-label="下一版本"
+                  disabled={versions.index === versions.count - 1}
+                  onClick={() => versions.onSelect(versions.index + 1)}
+                >
+                  <ChevronRight size={14} />
+                </Button>
+              </div>
             )}
             {onRetry && (
               <Button

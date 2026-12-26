@@ -18,6 +18,19 @@ Web 默认监听 `127.0.0.1:3210`，无需业务模型即可打开设置；CLI �
 
 Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic`、`compatible`、`google`。Base URL 不得内嵌密码、查询参数或 fragment。实际密钥在服务端 `.env` 或环境变量中；模型目录只引用变量名。不确定模型是否支持图片时不要启用 supportsImages。选定模型并创建新会话，已存在会话不会更换模型。
 
+### 模型推理能力
+
+默认不猜测推理档位；明确知道模型支持的协议和取值后，才在设置中配置 `reasoning`（不配置则沿用模型默认值）。例如 DeepSeek 官方 V4 兼容 Chat Completions 端点：
+
+```json
+{"id":"deepseek","provider":"compatible","model":"your-deepseek-model","baseURL":"https://api.deepseek.com/v1","apiKeyEnv":"DEEPSEEK_API_KEY","reasoning":{"style":"deepseek","levels":["none","high","max"]}}
+```
+
+- `style: sdk`：使用 AI SDK 7 顶层 `reasoning` 参数；只登记当前模型真实支持的 `none/minimal/low/medium/high/xhigh/max` 档位。
+- `style: deepseek`：仅适用于兼容 API，明确通过 `thinking.type` 和 `reasoning_effort` 发送关闭/高/最大强度。按实际模型核实协议，不能假设所有兼容服务都接受。
+- 如果使用单模型环境变量，使用 `AGENT_REASONING_STYLE` 与逗号分隔的 `AGENT_REASONING_LEVELS`。能力登记变化会冻结旧会话配置，需新建会话。
+- 未公开文本推理的 Provider 不会显示虚假的思考过程。引擎的总运行、Token、输出预算仍生效。
+
 ## 工作区
 
 设置页支持创建和编辑工作区。也可使用 `AGENT_WORKSPACES_FILE`，默认保存于数据目录的 workspaces.json：
@@ -56,6 +69,7 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 |---|---|
 | AGENT_PROVIDER / AGENT_MODEL / AGENT_BASE_URL / AGENT_API_KEY | 单模型配置 |
 | AGENT_PROFILES_FILE / AGENT_PROFILE / AGENT_SUPPORTS_IMAGES | 模型目录、默认模型、单模型视觉能力 |
+| AGENT_REASONING_STYLE / AGENT_REASONING_LEVELS | 单模型推理协议及经过确认的可选档位 |
 | AGENT_WORKSPACES_FILE / AGENT_WORKSPACE_ID | 工作区目录及默认工作区 |
 | AGENT_WORKSPACE / AGENT_WORKSPACE_MODE | 单工作区模式 |
 | AGENT_WORKSPACE_COMMANDS / AGENT_TRUST_WORKSPACE_COMMANDS / AGENT_COMMAND_ISOLATION | 固定命令、信任与隔离 |

@@ -5,6 +5,7 @@ import {
   webSourceSchema,
 } from '@agent-workbench/protocol/search'
 import { stableHash } from '../agent/prompt.ts'
+import { turnOptionsSchema, type TurnOptions } from '@agent-workbench/protocol/api'
 import {
   summarizeUsage,
   metricSchema,
@@ -217,7 +218,8 @@ export class AppStore {
           !Number.isInteger(before) ||
           message?.role !== 'user' ||
           (typeof message.content === 'string' &&
-            message.content.startsWith('[Workbench 当前运行上下文数据'))
+            (message.content.startsWith('[Workbench 当前运行上下文数据') ||
+              message.content.startsWith('[Workbench 续写]')))
         )
           throw Error('仅能从已完成的用户消息创建分支')
         messages = history.slice(0, before)
@@ -242,6 +244,14 @@ export class AppStore {
         )
     })
     return this.session(target)
+  }
+  replyBranches(source: string, before: number) {
+    return this.db
+      .prepare(
+        'SELECT id FROM sessions WHERE parent_session=? AND parent_message=? ORDER BY created,id LIMIT 64'
+      )
+      .all(source, before)
+      .map((r) => String(r.id))
   }
   importTranscript(
     id: string,
@@ -328,13 +338,19 @@ export class AppStore {
     if (!row) return { status: 'idle' as const }
     const run = decode(row)
     const status = run.status === 'running' && !alive(row.pid) ? 'paused' : run.status
-    return { status, id: run.id, approvals: this.pending(run.id) }
+    return {
+      status,
+      id: run.id,
+      approvals: this.pending(run.id),
+      truncated: status === 'paused' && this.truncated(run.id),
+    }
   }
   start(
     session: string,
     input: UserContent,
     delta?: { hash: string; message?: ModelMessage },
-    searchMode: SearchMode = 'auto'
+    searchMode: SearchMode = 'auto',
+    options: TurnOptions = { chatMode: 'agent' }
   ): ChatRun {
     return this.transaction(() => {
       if (this.activeRow(session)) throw Error('存在未完成任务，请先恢复或放弃')
@@ -362,7 +378,7 @@ export class AppStore {
           "INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)"
         )
         .run(id, session, JSON.stringify(messages), this.owner, process.pid, Date.now(), Date.now())
-      this.event(id, 'run.started', { searchMode })
+      this.event(id, 'run.started', { searchMode, ...turnOptionsSchema.parse(options) })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
@@ -391,6 +407,18 @@ export class AppStore {
       const approvals = this.pending(run.id)
       if (approvals.some((a) => a.decision === undefined)) return { ...run, status: 'awaiting' }
       let messages = run.messages
+      const continuation = this.truncated(run.id)
+      if (continuation) {
+        // 显式恢复已截断回答；保留已检查点的产物，不能重新发起原始用户任务。
+        messages = [
+          ...messages,
+          {
+            role: 'user',
+            content:
+              '[Workbench 续写] 请从上一条被截断的回答继续，不重复已生成的内容，不重放历史工具。',
+          },
+        ]
+      }
       if (approvals.length) {
         const parts: ToolApprovalResponse[] = approvals.map((a) => ({
           type: 'tool-approval-response',
@@ -406,7 +434,7 @@ export class AppStore {
       this.db
         .prepare("UPDATE chat_runs SET status='running',messages=?,owner=?,pid=? WHERE id=?")
         .run(JSON.stringify(messages), this.owner, process.pid, run.id)
-      this.event(run.id, 'run.resumed', {})
+      this.event(run.id, 'run.resumed', continuation ? { continuation: true } : {})
       return { ...run, status: 'running', messages }
     })
   }
@@ -418,32 +446,115 @@ export class AppStore {
       first ? (JSON.parse(String(first.data)).searchMode ?? 'auto') : 'auto'
     )
   }
-  recordWebSource(run: string, value: WebSource) {
-    const source = webSourceSchema.parse(value)
+  turnOptions(run: string): TurnOptions {
+    const first = this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='run.started' ORDER BY id LIMIT 1")
+      .get(run)
+    const value = first ? JSON.parse(String(first.data)) : {}
+    return turnOptionsSchema.parse({ chatMode: value.chatMode, reasoning: value.reasoning })
+  }
+  /** 长度截断后的续写只生成回答，不再注册工具；等待/取消恢复仍走原有运行逻辑。 */
+  isContinuation(run: string) {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM run_events WHERE run=? AND type='run.resumed' AND json_extract(data,'$.continuation')=1 LIMIT 1"
+      )
+      .get(run)
+  }
+  private truncated(run: string) {
+    const latest = this.db
+      .prepare(
+        "SELECT type,data FROM run_events WHERE run=? AND type IN ('run.paused','run.resumed') ORDER BY id DESC LIMIT 1"
+      )
+      .get(run)
+    return latest?.type === 'run.paused' && JSON.parse(String(latest.data)).reason === 'length'
+  }
+  recordReasoningTiming(run: string, ordinal: number, durationMs: number, text: string) {
     this.transaction(() => {
       this.own(run)
-      const rows = this.db
-        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source'")
-        .all(run)
-      if (rows.length >= 60 || rows.some((row) => JSON.parse(String(row.data)).url === source.url))
-        return
-      this.event(run, 'web.source', source)
+      this.event(run, 'reasoning.timing', { ordinal, durationMs, hash: stableHash(text) })
     })
   }
-  /** 来源是实际 provider stream 事件，单独持久化，不伪造模型消息。 */
-  webSources(session: string): { afterMessage: number; sources: WebSource[] }[] {
+  reasoningTimings(session: string): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT e.data FROM run_events e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND r.status!='abandoned' AND e.type='reasoning.timing' ORDER BY e.id"
+      )
+      .all(session)
+    return new Map(
+      rows.map((row) => {
+        const data = JSON.parse(String(row.data))
+        return [data.ordinal + ':' + data.hash, data.durationMs]
+      })
+    )
+  }
+  recordWebSource(run: string, value: WebSource) {
+    const source = webSourceSchema.parse(value)
+    return this.transaction(() => {
+      this.own(run)
+      const sources = this.webRunSources(run)
+      if (sources.length >= 60 || sources.some((item) => item.url === source.url)) return false
+      this.event(run, 'web.source', source)
+      return true
+    })
+  }
+  webRunSources(run: string): WebSource[] {
+    return this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")
+      .all(run)
+      .map((event) => webSourceSchema.parse(JSON.parse(String(event.data))))
+  }
+  /** 只记录 SDK text-end 的关联；不复制原始文本与供应商 metadata。 */
+  recordWebCitation(run: string, text: string, urls: string[]) {
+    if (!text || !urls.length) return
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'web.citation', {
+        textHash: stableHash(text),
+        urls: [...new Set(urls)].slice(0, 60),
+      })
+    })
+  }
+  /** 来源与实际引用是响应事件，与模型上下文分别持久化。 */
+  webSources(session: string): {
+    /** 当前 Run 的最后一条输入消息索引，支持普通对话及内部续写。 */
+    afterUser: number
+    afterMessage: number
+    sources: WebSource[]
+    citations: { textHash: string; urls: string[] }[]
+  }[] {
     const rows = this.db
       .prepare(
         "SELECT r.id,r.messages FROM chat_runs r WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
       )
       .all(session)
     return rows.flatMap((row) => {
-      const sources = this.db
-        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.source' ORDER BY id")
+      const sources = this.webRunSources(String(row.id))
+      const citations = this.db
+        .prepare("SELECT data FROM run_events WHERE run=? AND type='web.citation' ORDER BY id")
         .all(String(row.id))
-        .map((event) => webSourceSchema.parse(JSON.parse(String(event.data))))
+        .map((event) =>
+          z
+            .object({ textHash: z.string(), urls: z.array(z.string()) })
+            .parse(JSON.parse(String(event.data)))
+        )
+      const messages = decodeMessages(row.messages)
       return sources.length
-        ? [{ afterMessage: decodeMessages(row.messages).length - 1, sources }]
+        ? [
+            {
+              afterUser: messages.findLastIndex(
+                (message) =>
+                  message.role === 'user' &&
+                  !(
+                    typeof message.content === 'string' &&
+                    message.content.startsWith('[Workbench 续写]')
+                  )
+              ),
+              afterMessage: messages.length - 1,
+              sources,
+              citations,
+            },
+          ]
         : []
     })
   }
@@ -563,9 +674,15 @@ export class AppStore {
       this.event(run.id, 'run.completed', {})
     })
   }
-  pause(run: ChatRun) {
+  pause(run: ChatRun, reason?: string, finalCheckpoint?: ModelMessage[]) {
     this.transaction(() => {
       this.own(run.id)
+      if (finalCheckpoint) {
+        const parsed = messageSchema.parse(finalCheckpoint)
+        this.db
+          .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
+          .run(JSON.stringify(parsed), run.id)
+      }
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(run.id)
@@ -582,7 +699,7 @@ export class AppStore {
       this.db
         .prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?')
         .run(state, run.id)
-      this.event(run.id, 'run.' + state, {})
+      this.event(run.id, 'run.' + state, reason ? { reason } : {})
     })
   }
   abandon(session: string) {
