@@ -106,7 +106,16 @@ export type HistoryPageInfo = {
   hasAttachments: boolean
 }
 export type HistoryPage = HistoryPageInfo & { entries: Entry[] }
-export type MemoryItem = { id: string; text: string; createdAt: number }
+export type MemoryItem = {
+  id: string
+  text: string
+  createdAt: number
+  updatedAt: number
+  version: number
+  scope: 'configuration'
+  source: { kind: 'user'; session?: string; title?: string }
+  lastEdited?: { session: string; title?: string }
+}
 export type Usage = {
   context?: RequestContextEstimate
   session: ReturnType<typeof summarizeUsage>

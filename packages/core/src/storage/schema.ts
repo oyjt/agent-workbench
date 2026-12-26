@@ -59,6 +59,9 @@ export function initializeSchema(db: DatabaseSync) {
         UNIQUE(session,name)
       );
       CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5(id UNINDEXED,scope UNINDEXED,text,created UNINDEXED,tokenize='trigram');
+      CREATE TABLE IF NOT EXISTS memory_metadata(
+        id TEXT PRIMARY KEY,source_session TEXT,edited_session TEXT,updated INTEGER NOT NULL,version INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS tool_timings(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,
         tool TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,duration INTEGER,

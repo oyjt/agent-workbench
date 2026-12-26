@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 test.setTimeout(90_000)
@@ -11,11 +12,12 @@ test('记忆由用户保存，跨会话复用与删除；任务中心定位待�
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await page.getByRole('menuitem', { name: '记忆', exact: true }).click()
   await page.getByRole('textbox', { name: '添加记忆' }).fill('浏览器验收偏好：项目文档采用中文')
+  await page.getByRole('button', { name: '保存记忆', exact: true }).click()
   // 输入框的 value 也可能被 getByText 命中，必须等待服务端写入及实际记忆列表。
   const saved = page.waitForResponse(
     (res) => res.request().method() === 'POST' && new URL(res.url()).pathname.endsWith('/memory')
   )
-  await page.getByRole('button', { name: '保存记忆', exact: true }).click()
+  await page.getByRole('button', { name: '确认保存', exact: true }).click()
   expect((await saved).ok()).toBe(true)
   const memoryDialog = page.getByRole('dialog', { name: '跨会话记忆' })
   const memoryItem = memoryDialog
@@ -69,4 +71,49 @@ test('记忆由用户保存，跨会话复用与删除；任务中心定位待�
   await page.getByRole('button', { name: '运行详情', exact: true }).click()
   await page.getByRole('button', { name: 'Token 用量', exact: true }).click()
   await expect(page.getByText('ask_user · 已完成', { exact: true })).toBeVisible()
+})
+
+test('记忆明确确认、取消不写入，编辑版本与真实来源跨会话保留', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await page.getByRole('button', { name: '输入工具菜单' }).click()
+  await page.getByRole('menuitem', { name: '记忆', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '跨会话记忆' })
+  await dialog.getByRole('textbox', { name: '添加记忆' }).fill('P1 编辑之前')
+  await dialog.getByRole('button', { name: '保存记忆', exact: true }).click()
+  await expect(dialog.getByRole('region', { name: '确认记忆保存' })).toBeVisible()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog.locator('p').filter({ hasText: /^P1 编辑之前$/ })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '保存记忆', exact: true }).click()
+  await dialog.getByRole('button', { name: '确认保存', exact: true }).click()
+  const row = dialog
+    .locator('div.rounded-lg.border.p-3')
+    .filter({ has: page.locator('p').filter({ hasText: /^P1 编辑之前$/ }) })
+  await expect(row).toBeVisible()
+  await expect(row.getByText(/来源：用户手动保存/)).toBeVisible()
+  await expect(row.getByText(/作用域：相同冻结配置 · v1/)).toBeVisible()
+  await row.getByRole('button', { name: '编辑这条记忆' }).click()
+  await dialog.getByRole('textbox', { name: '编辑记忆' }).fill('P1 编辑之后')
+  await dialog.getByRole('button', { name: '保存修改' }).click()
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-d-memory-confirm.png') })
+  const editedResponse = page.waitForResponse(
+    (res) =>
+      res.request().method() === 'POST' &&
+      /\/memory\/[^/]+\/edit$/.test(new URL(res.url()).pathname)
+  )
+  await dialog.getByRole('button', { name: '确认保存', exact: true }).click()
+  expect((await editedResponse).ok()).toBe(true)
+  await expect(dialog.getByRole('region', { name: '确认记忆保存' })).toBeHidden()
+  await expect(dialog.locator('p').filter({ hasText: /^P1 编辑之后$/ })).toBeVisible()
+  await expect(dialog.getByText(/作用域：相同冻结配置 · v2/)).toBeVisible()
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-d-memory-source.png') })
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.reload()
+  await page.getByRole('button', { name: '输入工具菜单' }).click()
+  await page.getByRole('menuitem', { name: '记忆', exact: true }).click()
+  await dialog.getByRole('textbox', { name: '搜索记忆' }).fill('P1 编辑之后')
+  await expect(dialog.getByText('P1 编辑之后', { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/作用域：相同冻结配置 · v2/)).toBeVisible()
 })

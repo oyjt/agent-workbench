@@ -7,7 +7,12 @@ import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, tool } from 'ai'
 import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import { listMemory, saveMemory, deleteMemory } from '@agent-workbench/core/storage/memory'
+import {
+  listMemory,
+  saveMemory,
+  editMemory,
+  deleteMemory,
+} from '@agent-workbench/core/storage/memory'
 import { listTasks } from '@agent-workbench/core/storage/task-center'
 import { streamChat } from '@agent-workbench/core/agent/chat'
 import { guardedTools } from '@agent-workbench/core/tools/effect-guard'
@@ -54,7 +59,7 @@ it('用户通过 HTTP 保存删除记忆，Agent 仅搜索本 scope，真实 SDK
     mountWorkbenchCenter(app, store, (id) => store.session(id))
     const response = await app.request('/api/sessions/a/memory', {
       method: 'POST',
-      body: JSON.stringify({ text: '前端项目文档使用中文' }),
+      body: JSON.stringify({ text: '前端项目文档使用中文', confirmed: true }),
       headers: { 'content-type': 'application/json' },
     })
     expect(response.status).toBe(201)
@@ -259,5 +264,72 @@ it('工具耗时仅记录实际执行，不计审批拒绝或缓存复用，失�
     expect(store.usage('s').toolTimings[0]).toMatchObject({ status: 'started', durationMs: null })
   } finally {
     store.close()
+  }
+})
+
+it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久化', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-memory-edit-')),
+    db = join(dir, 'db')
+  let store = new AppStore(db)
+  try {
+    for (const id of ['a', 'b', 'c']) store.ensureSession(id, id === 'c' ? 'other' : 'same')
+    store.updateSession('a', { title: '来源会话' })
+    store.updateSession('b', { title: '编辑会话' })
+    const app = new Hono()
+    app.onError((_, c) => c.json({ error: 'invalid' }, 400))
+    mountWorkbenchCenter(app, store, (id) => store.session(id))
+    const request = (id: string, suffix: string, body: unknown) =>
+      app.request('/api/sessions/' + id + '/memory' + suffix, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json' },
+      })
+    expect((await request('a', '', { text: '未确认' })).status).toBe(400)
+    const created = await request('a', '', { text: '项目偏好原始正文', confirmed: true })
+    expect(created.status).toBe(201)
+    const first = await created.json()
+    expect(first).toMatchObject({
+      version: 1,
+      scope: 'configuration',
+      source: { kind: 'user', session: 'a', title: '来源会话' },
+    })
+    const uri = '/' + first.id + '/edit'
+    expect((await request('b', uri, { text: '未确认修改', expectedVersion: 1 })).status).toBe(400)
+    expect(
+      (await request('c', uri, { text: '跨 scope 修改', expectedVersion: 1, confirmed: true }))
+        .status
+    ).toBe(400)
+    const updated = await request('b', uri, {
+      text: '更新之后的中文正文',
+      expectedVersion: 1,
+      confirmed: true,
+    })
+    expect(updated.status).toBe(200)
+    const second = await updated.json()
+    expect(second).toMatchObject({
+      id: first.id,
+      version: 2,
+      source: { session: 'a', title: '来源会话' },
+      lastEdited: { session: 'b', title: '编辑会话' },
+    })
+    expect(
+      (await request('b', uri, { text: '过期覆盖', expectedVersion: 1, confirmed: true })).status
+    ).toBe(400)
+    expect(() => editMemory(store, 'b', first.id, 'password: secret123', 2)).toThrow()
+    saveMemory(store, 'a', '已存在记忆')
+    expect(() => editMemory(store, 'b', first.id, '已存在记忆', 2)).toThrow()
+    expect(listMemory(store, 'a', '原始正文')).toEqual([])
+    expect(listMemory(store, 'b', '更新之后')).toEqual([second])
+    expect(listMemory(store, 'c', '更新之后')).toEqual([])
+    store.close()
+    store = new AppStore(db)
+    expect(listMemory(store, 'a', '更新之后')).toEqual([second])
+    expect(deleteMemory(store, 'b', first.id)).toBe(true)
+    expect(
+      store.db.prepare('SELECT id FROM memory_metadata WHERE id=?').get(first.id)
+    ).toBeUndefined()
+  } finally {
+    store.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })

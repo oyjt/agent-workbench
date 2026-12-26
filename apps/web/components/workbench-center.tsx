@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RefreshCw, Trash2 } from 'lucide-react'
+import { Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
 import type { TaskCenterItem } from '@agent-workbench/protocol/run'
 import { api, path, statusName } from '../lib/api.ts'
@@ -24,6 +24,8 @@ export function WorkbenchCenter({
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [query, setQuery] = useState('')
   const [draft, setDraft] = useState('')
+  const [editing, setEditing] = useState<MemoryItem>()
+  const [confirming, setConfirming] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -73,21 +75,32 @@ export function WorkbenchCenter({
   function show(value: 'tasks' | 'memory') {
     setQuery('')
     setDraft('')
+    setEditing(undefined)
+    setConfirming(false)
     setDeleting('')
     setError('')
     setDialog(value)
   }
   async function save() {
-    if (!session || current?.readOnly || !draft.trim() || loading) return
+    if (!session || current?.readOnly || !draft.trim() || loading || !confirming) return
     setLoading(true)
     setError('')
     try {
-      await api<MemoryItem>(path(session) + '/memory', { text: draft })
+      await api<MemoryItem>(
+        path(session) + '/memory' + (editing ? '/' + encodeURIComponent(editing.id) + '/edit' : ''),
+        { text: draft, confirmed: true, ...(editing ? { expectedVersion: editing.version } : {}) }
+      )
       setDraft('')
+      setEditing(undefined)
+      setConfirming(false)
       setQuery('')
       setRefresh((n) => n + 1)
     } catch {
-      setError('保存失败，请检查长度、敏感凭据或当前记忆数量。')
+      setConfirming(false)
+      setError(
+        '保存失败：请检查长度、敏感凭据、重复内容或版本变化。若其他窗口已修改，请重新选择该记忆。'
+      )
+      setRefresh((n) => n + 1)
     } finally {
       setLoading(false)
     }
@@ -106,6 +119,12 @@ export function WorkbenchCenter({
       setLoading(false)
     }
   }
+  useEffect(() => {
+    setDraft('')
+    setEditing(undefined)
+    setConfirming(false)
+    setDeleting('')
+  }, [session])
   useEffect(() => {
     if (requested) show(requested.kind)
   }, [requested?.seq])
@@ -199,24 +218,72 @@ export function WorkbenchCenter({
           ) : (
             <>
               <label className="block text-sm">
-                添加记忆
+                {editing ? '编辑记忆' : '添加记忆'}
                 <textarea
-                  aria-label="添加记忆"
+                  aria-label={editing ? '编辑记忆' : '添加记忆'}
                   className="aw-field mt-2 min-h-16 resize-y"
                   maxLength={1000}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    setDraft(e.target.value)
+                    setConfirming(false)
+                  }}
                   placeholder="例如：项目文档优先使用中文"
                 />
               </label>
-              <Button
-                className="ml-auto"
-                size="sm"
-                disabled={loading || current?.readOnly || !draft.trim()}
-                onClick={() => void save()}
-              >
-                保存记忆
-              </Button>
+              <div className="flex gap-2 justify-end">
+                {editing && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={loading}
+                    onClick={() => {
+                      setEditing(undefined)
+                      setDraft('')
+                      setConfirming(false)
+                    }}
+                  >
+                    取消编辑
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  disabled={loading || current?.readOnly || !draft.trim() || confirming}
+                  onClick={() => setConfirming(true)}
+                >
+                  {editing ? '保存修改' : '保存记忆'}
+                </Button>
+              </div>
+              {confirming && (
+                <div
+                  role="region"
+                  aria-label="确认记忆保存"
+                  className="rounded-lg border p-3 space-y-2"
+                >
+                  <p className="text-sm font-medium">
+                    {editing ? '确认修改此记忆？' : '确认保存此记忆？'}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    作用域：当前相同的冻结模型、工作区及权限配置。后续模型可能按需读取，不自动发送到其他配置。请勿保存密码或密钥。
+                  </p>
+                  <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm">
+                    {draft.trim()}
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={loading}
+                      onClick={() => setConfirming(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button size="sm" disabled={loading} onClick={() => void save()}>
+                      确认保存
+                    </Button>
+                  </div>
+                </div>
+              )}
               <label className="block text-sm">
                 搜索已保存记忆
                 <input
@@ -240,6 +307,21 @@ export function WorkbenchCenter({
                       <Button
                         size="icon-sm"
                         variant="ghost"
+                        aria-label="编辑这条记忆"
+                        disabled={loading || current?.readOnly}
+                        onClick={() => {
+                          setEditing(item)
+                          setDraft(item.text)
+                          setConfirming(false)
+                          setDeleting('')
+                          setError('')
+                        }}
+                      >
+                        <Pencil size={15} />
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
                         aria-label="删除记忆"
                         disabled={loading}
                         onClick={() => setDeleting(item.id)}
@@ -247,8 +329,23 @@ export function WorkbenchCenter({
                         <Trash2 size={15} />
                       </Button>
                     </div>
-                    <div className="mt-1 text-xs text-muted-foreground">
-                      {new Date(item.createdAt).toLocaleString('zh-CN')}
+                    <div className="mt-1 text-xs text-muted-foreground break-words space-y-0.5">
+                      <p>
+                        来源：用户手动保存
+                        {item.source.title
+                          ? ' · ' + item.source.title
+                          : item.source.session
+                            ? ' · 来源会话不可用'
+                            : ' · 未记录来源会话'}
+                      </p>
+                      <p>作用域：相同冻结配置 · v{item.version}</p>
+                      <p>
+                        创建：{new Date(item.createdAt).toLocaleString('zh-CN')}
+                        {item.lastEdited &&
+                          ' · 修改：' +
+                            new Date(item.updatedAt).toLocaleString('zh-CN') +
+                            (item.lastEdited.title ? ' · ' + item.lastEdited.title : '')}
+                      </p>
                     </div>
                     {deleting === item.id && (
                       <div className="mt-2 flex items-center gap-2 text-sm">
