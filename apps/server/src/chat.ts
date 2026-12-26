@@ -19,7 +19,7 @@ import {
   publicWorkspace,
 } from '@agent-workbench/core/config/workspaces'
 import { ExecutionCatalog } from './execution-catalog.ts'
-import { createModel, nativeSearchTool } from '@agent-workbench/core/providers/index'
+import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
@@ -34,7 +34,6 @@ import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { modelReasoning } from '@agent-workbench/core/providers/index'
 import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
-import { searchWeb } from '@agent-workbench/core/tools/web-search'
 import { sessionScope } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
 import { associateSources } from './search-history.ts'
@@ -337,7 +336,9 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       { scope: _, ...metadata } = store.session(id)
     return {
       ...metadata,
-      model: entry ? publicProfile(entry.profile) : undefined,
+      model: entry
+        ? { ...publicProfile(entry.profile), nativeSearch: supportsNativeSearch(entry.profile.config) }
+        : undefined,
       workspaceInfo: entry ? publicWorkspace(entry.workspace) : undefined,
       state,
       readOnly,
@@ -366,35 +367,16 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   app.post('/api/settings/search/test', async (c) => {
     const settings = searchSettingsSchema.parse(await c.req.json())
-    if (settings.provider === 'native') {
-      const selected = catalog.select()
-      const supported = !!selected && !!nativeSearchTool(selected.profile.config)
-      return c.json({
-        status: 'configuration-only',
-        message: supported
-          ? '当前默认 Provider 支持原生搜索工具；模型兼容性由真实对话验证，未发起计费调用。'
-          : '当前默认 Provider 未提供原生搜索工具；请选择支持的模型 Provider 或独立服务。',
-      })
-    }
     if (settings.provider === 'none')
-      return c.json({ status: 'disabled', message: '未启用搜索服务' })
-    try {
-      const result = await searchWeb(settings, process.env, 'Agent Workbench', c.req.raw.signal)
-      return c.json({
-        status: 'connected',
-        count: result.sources.length,
-        message: '搜索服务已返回有效结果',
-      })
-    } catch (error) {
-      const message =
-        error instanceof Error &&
-        /^(?:Tavily 密钥未配置|独立搜索服务尚未配置|搜索服务连接失败|搜索超时|搜索已取消|搜索服务请求失败（HTTP \d{3}）|搜索服务返回无效 JSON 或结果格式|响应超过大小限制)$/.test(
-          error.message
-        )
-          ? error.message
-          : '搜索服务测试失败'
-      return c.json({ error: message, code: 'SEARCH_UNAVAILABLE' }, 502)
-    }
+      return c.json({ status: 'disabled', message: '未启用模型原生搜索' })
+    const selected = catalog.select()
+    const supported = !!selected && supportsNativeSearch(selected.profile.config)
+    return c.json({
+      status: 'configuration-only',
+      message: supported
+        ? '当前默认模型支持的 Provider 原生搜索协议已识别；未发起计费调用。'
+        : '未识别当前默认模型的原生搜索能力；可读取用户明确提供的网页链接。',
+    })
   })
   const filters = z.object({
     q: z.string().trim().max(100).default(''),

@@ -32,7 +32,7 @@ pnpm chat --help
 - **会话管理**：标题及正文搜索（Cmd/Ctrl+K）、日期分组、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
 - **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置；支持 UTF-8/CSV、PDF、DOCX、XLSX 文本提取和模型明确支持的图片（选择、拖放或粘贴）。
 - **Agent**：官方 ToolLoopAgent、Skills、MCP、动态计划、结构化人工提问、受限子 Agent 与后台固定命令、执行详情及 Token 用量。
-- **联网**：原生 Provider 或 Tavily/SearXNG 单一检索服务、安全网页读取、真实来源与服务端审批。[指南](docs/guides/web-tools.md)
+- **联网**：模型供应商原生搜索、安全网页读取、实际来源及服务端权限。[指南](docs/guides/web-tools.md)
 - **记忆与任务**：用户显式管理同配置 FTS5 记忆，跨会话任务中心，模型与实际本地工具耗时。
 - **可靠性**：SQLite 权威历史、Run 检查点、幂等调用账本、审批后继续或人工核实，模型资源预算与并发上限。
 - **安全**：默认普通聊天或只读文件工具；写入及外部工具审批，资源级路径和命令权限，Linux 可选 Bubblewrap；隔离自检失败不回退宿主执行。
@@ -85,7 +85,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 
 ### 联网搜索与网页读取
 
-在 Web 设置选择模型原生搜索、Tavily 或 SearXNG，输入框切换自动、开启、关闭。Auto/On 默认允许安全内置公开读取和已配置的独立检索，明确的审批/拒绝策略继续生效；实际来源持久化，支持刷新恢复。详见 [联网工具使用指南](docs/guides/web-tools.md) 与 [能力审计](docs/research/builtin-capability-audit.md)。
+在 Web 设置明确启用模型原生搜索，输入框切换自动、开启、关闭。Auto/On 允许安全内置公开网页读取与获授权的原生检索；不支持原生搜索的模型不会自动切换第三方服务。实际来源持久化，支持刷新恢复。详见 [联网工具使用指南](docs/guides/web-tools.md) 与 [能力审计](docs/research/builtin-capability-audit.md)。
 
 ### 文档、产物与任务中心
 

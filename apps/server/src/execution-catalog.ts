@@ -16,7 +16,7 @@ import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { loadSearchSettings } from '@agent-workbench/core/config/search'
-import { nativeSearchTool } from '@agent-workbench/core/providers/index'
+import { nativeSearchTool, dashScopeNativeSearch, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { permission, registeredPermission } from '@agent-workbench/core/policy/index'
 import { discoveryTools } from '@agent-workbench/core/agent/deferred'
 import type { ToolInfo } from '@agent-workbench/protocol/search'
@@ -101,6 +101,20 @@ export class ExecutionCatalog {
               deferred: !!def.deferLoading,
             }
           })
+          // 百炼兼容接口使用请求参数，不注册伪造的本地工具；目录只显示实际原生能力。
+          if (
+            catalog.search.provider === 'native' &&
+            initial.harness?.preset.tools !== 'no-external' &&
+            dashScopeNativeSearch(profile.config)
+          ) {
+            const decision = registeredPermission('web_search', initial.policy, undefined, true)
+            tools.push({
+              name: 'web_search',
+              description: '百炼模型原生搜索（请求参数，仅策略允许时启用）',
+              permission: decision === 'allow' ? 'allow' : 'deny',
+              deferred: false,
+            })
+          }
           // 以下工具由 streamChat 在实际运行中绑定会话与 Run，并非启动时的静态工具。
           const runtimeTools: Record<string, string> = {
             ask_user: '暂停并等待用户回答',
@@ -172,7 +186,10 @@ export class ExecutionCatalog {
       search: this.search,
       defaultProfile: this.defaultProfile,
       defaultWorkspace: this.defaultWorkspace,
-      profiles: this.models.profiles.map(publicProfile),
+      profiles: this.models.profiles.map((profile) => ({
+        ...publicProfile(profile),
+        nativeSearch: supportsNativeSearch(profile.config),
+      })),
       workspaces: this.workspaces.workspaces.map(publicWorkspace),
     }
   }

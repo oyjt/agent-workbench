@@ -57,7 +57,7 @@
     "./tools/safe-files": "./src/tools/safe-files.ts",
     "./tools/web-fetch": "./src/tools/web-fetch.ts",
     "./tools/public-web-read": "./src/tools/public-web-read.ts",
-    "./tools/web-search": "./src/tools/web-search.ts",
+    "./tools/web-source": "./src/tools/web-source.ts",
     "./workspace/index": "./src/workspace/index.ts",
     "./workspace/process": "./src/workspace/process.ts",
     "./storage/artifacts": "./src/storage/artifacts.ts"

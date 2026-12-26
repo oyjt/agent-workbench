@@ -81,6 +81,7 @@ export type PublicProfile = {
   contextWindow: number | null
   supportsImages?: boolean
   reasoning?: ReasoningCapability
+  nativeSearch?: boolean
 }
 export type SessionMeta = {
   id: string

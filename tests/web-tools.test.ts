@@ -11,10 +11,11 @@ import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat } from '@agent-workbench/core/agent/chat'
-import { nativeSearchTool, createModel } from '@agent-workbench/core/providers/index'
+import { nativeSearchTool, createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
 import { permission } from '@agent-workbench/core/policy/index'
 import { Workspace } from '@agent-workbench/core/workspace/index'
-import { boundedBody, searchWeb } from '@agent-workbench/core/tools/web-search'
+import { boundedBody } from '@agent-workbench/core/tools/web-source'
+import { loadSearchSettings } from '@agent-workbench/core/config/search'
 import {
   extractPage,
   fetchWeb,
@@ -22,7 +23,7 @@ import {
   publicAddresses,
   publicUrl,
 } from '@agent-workbench/core/tools/web-fetch'
-import type { SearchSettings } from '@agent-workbench/protocol/search'
+import { searchSettingsSchema } from '@agent-workbench/protocol/search'
 
 const reportedSource = {
   url: 'https://example.com/article',
@@ -48,91 +49,18 @@ const reply = (): Awaited<ReturnType<MockLanguageModelV4['doStream']>> => ({
     ],
   }),
 })
-async function mockSearch() {
-  let calls = 0
-  const server = createServer((req, res) => {
-    calls++
-    if (!req.url?.startsWith('/search?')) {
-      res.writeHead(404).end()
-      return
-    }
-    const query = new URL(req.url!, 'http://localhost').searchParams.get('q')
-    if (query === 'error') {
-      res.writeHead(503).end('raw secret')
-      return
-    }
-    if (query === 'cancel') return
-    if (query === 'redirect') {
-      res.writeHead(302, { location: 'http://127.0.0.1/other' }).end()
-      return
-    }
-    res.writeHead(200, { 'content-type': 'application/json' }).end(
-      JSON.stringify({
-        results: [
-          { url: reportedSource.url, title: reportedSource.title, content: reportedSource.snippet },
-          ...(query === 'second'
-            ? [{ url: 'https://example.com/another', title: '另一来源', content: '新增摘要' }]
-            : []),
-          { url: 'javascript:alert(1)', title: 'unsafe' },
-          { url: reportedSource.url, title: 'duplicate' },
-        ],
-      })
-    )
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const settings: SearchSettings = {
-    provider: 'searxng',
-    mode: 'auto',
-    endpoint: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+it('旧独立搜索配置静默停用而不扩大授权；新设置拒绝服务地址和密钥', async () => {
+  for (const provider of ['tavily', 'searxng']) {
+    expect(loadSearchSettings({
+      AGENT_SEARCH_SETTINGS_JSON: JSON.stringify({
+        provider, mode: 'auto', endpoint: 'http://localhost:8080', apiKeyEnv: 'OLD_KEY',
+      }),
+    })).toEqual({ provider: 'none', mode: 'auto' })
+    expect(searchSettingsSchema.safeParse({ provider, mode: 'auto' }).success).toBe(false)
   }
-  return {
-    settings,
-    calls: () => calls,
-    close: async () => {
-      server.closeAllConnections()
-      await new Promise<void>((r) => server.close(() => r()))
-    },
-  }
-}
-it('真实 SearXNG HTTP、去重、失败与取消；Tavily 使用固定 URL/服务端密钥', async () => {
-  const mock = await mockSearch()
-  try {
-    expect((await searchWeb(mock.settings, {}, 'hello')).sources).toEqual([reportedSource])
-    await expect(searchWeb(mock.settings, {}, 'error')).rejects.toThrow('HTTP 503')
-    await expect(searchWeb(mock.settings, {}, 'redirect')).rejects.toThrow('连接失败')
-    const ctl = new AbortController()
-    setTimeout(() => ctl.abort(), 30)
-    await expect(searchWeb(mock.settings, {}, 'cancel', ctl.signal)).rejects.toThrow('取消')
-    await expect(searchWeb(mock.settings, {}, 'cancel', undefined, fetch, 20)).rejects.toThrow(
-      '超时'
-    )
-    const tavily = await searchWeb(
-      { provider: 'tavily', mode: 'auto', apiKeyEnv: 'TAVILY_KEY' },
-      { TAVILY_KEY: 'test-only' },
-      'check',
-      undefined,
-      async (url, init) => {
-        expect(url).toBe('https://api.tavily.com/search')
-        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-only')
-        expect(init?.redirect).toBe('error')
-        expect(JSON.parse(String(init?.body)).query).toBe('check')
-        return Response.json({
-          results: [
-            {
-              title: reportedSource.title,
-              url: reportedSource.url,
-              content: reportedSource.snippet,
-            },
-          ],
-        })
-      }
-    )
-    expect(tavily.sources).toEqual([reportedSource])
-    expect(JSON.stringify(tavily)).not.toContain('test-only')
-    await expect(boundedBody(new Response('x'.repeat(100)), 50)).rejects.toThrow('大小限制')
-  } finally {
-    await mock.close()
-  }
+  expect(searchSettingsSchema.safeParse({ provider: 'native', mode: 'auto', apiKeyEnv: 'KEY' }).success).toBe(false)
+  expect(loadSearchSettings({ AGENT_SEARCH_PROVIDER: 'native', AGENT_SEARCH_MODE: 'on' })).toEqual({ provider: 'native', mode: 'on' })
+  await expect(boundedBody(new Response('x'.repeat(100)), 50)).rejects.toThrow('大小限制')
 })
 it('SSRF 拒绝 IPv4/IPv6、编码、私网 DNS 及非 HTTP URL；仅允许公开地址', async () => {
   for (const url of [
@@ -182,15 +110,18 @@ it('SSRF 拒绝 IPv4/IPv6、编码、私网 DNS 及非 HTTP URL；仅允许公�
   expect(result.content).not.toContain('evil()')
   expect(result.content).not.toContain('tracker')
 })
-it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重开保留模式及来源；off 不启用工具', async () => {
-  const mock = await mockSearch()
+it('安全网页读取审批拒绝零网络请求、允许后返回统一来源，SQLite 重开保留模式及来源；off 不启用工具', async () => {
+  const url = 'https://8.8.8.8/hello'
+  let calls = 0
+  vi.stubGlobal('fetch', async () => {
+    calls++
+    return new Response('实际读取的网页正文', { headers: { 'content-type': 'text/plain' } })
+  })
   const dir = await mkdtemp(join(tmpdir(), 'aw-search-test-')),
     path = join(dir, 'db.sqlite')
   const env = await openEnvironment({
     AGENT_DATA_DIR: dir,
-    AGENT_SEARCH_PROVIDER: 'searxng',
-    AGENT_SEARXNG_URL: mock.settings.endpoint,
-    AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: 'ask' } }),
+    AGENT_PERMISSIONS: JSON.stringify({ tools: { web_fetch: 'ask' } }),
   })
   let store = new AppStore(path)
   const call = () =>
@@ -202,8 +133,8 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
               {
                 type: 'tool-call',
                 toolCallId: 'search1',
-                toolName: 'web_search',
-                input: JSON.stringify({ query: 'hello' }),
+                toolName: 'web_fetch',
+                input: JSON.stringify({ url }),
               },
               { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_calls' }, usage },
             ],
@@ -216,7 +147,7 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
     store.ensureSession('s', 'scope')
     let run = store.start('s', '查找', undefined, 'on')
     expect((await streamChat(store, run, call(), env, 64000, () => {})).status).toBe('awaiting')
-    expect(mock.calls()).toBe(0)
+    expect(calls).toBe(0)
     store.decide('s', store.pending(run.id)[0].id, false)
     run = store.claim('s')
     expect(
@@ -231,7 +162,7 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
         )
       ).status
     ).toBe('completed')
-    expect(mock.calls()).toBe(0)
+    expect(calls).toBe(0)
     run = store.start('s', '查找第二次', undefined, 'on')
     expect((await streamChat(store, run, call(), env, 64000, () => {})).status).toBe('awaiting')
     store.decide('s', store.pending(run.id)[0].id, true)
@@ -251,8 +182,8 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
         )
       ).status
     ).toBe('completed')
-    expect(mock.calls()).toBe(1)
-    expect(store.webSources('s').flatMap((x) => x.sources)).toContainEqual(reportedSource)
+    expect(calls).toBe(1)
+    expect(store.webSources('s').flatMap((x) => x.sources).map((x) => x.url)).toContain(url)
     run = store.start('s', '关闭搜索', undefined, 'off')
     const model = new MockLanguageModelV4({ doStream: async () => reply() })
     expect((await streamChat(store, run, model, env, 64000, () => {})).status).toBe('completed')
@@ -261,7 +192,7 @@ it('搜索审批拒绝零网络请求、允许后返回统一来源，SQLite 重
   } finally {
     store.close()
     await env.close()
-    await mock.close()
+    vi.unstubAllGlobals()
     await rm(dir, { recursive: true, force: true })
   }
 })
@@ -331,6 +262,101 @@ it('官方 native 搜索供给实际 SDK，ask/deny 不注册 provider 工具，
     }
   }
 })
+it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受消息、策略和模型约束', async () => {
+  const bodies: Record<string, unknown>[] = []
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    bodies.push(body)
+    const plan = body.messages.at(-1)?.role === 'user' && body.tools?.some(
+      (t: { function?: { name?: string } }) => t.function?.name === 'update_plan'
+    )
+    const deltas = plan
+      ? [
+          { role: 'assistant' },
+          { tool_calls: [{ index: 0, id: 'plan-fixture', type: 'function', function: {
+            name: 'update_plan', arguments: '{"items":[{"id":"p","title":"计划","status":"succeeded"}]}',
+          } }] },
+        ]
+      : [{ role: 'assistant', content: '实际响应' }]
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    for (const delta of deltas) res.write('data: ' + JSON.stringify({
+      id: 'dashscope-fixture', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash-1214',
+      choices: [{ index: 0, delta, finish_reason: null }],
+    }) + '\n\n')
+    res.write('data: ' + JSON.stringify({
+      id: 'dashscope-fixture', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash-1214',
+      choices: [{ index: 0, delta: {}, finish_reason: plan ? 'tool_calls' : 'stop' }],
+    }) + '\n\n')
+    res.end('data: [DONE]\n\n')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const config = {
+    provider: 'compatible' as const,
+    model: 'deepseek-v4.1-flash-1214',
+    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'fixture-only',
+    reasoning: { style: 'deepseek' as const, levels: ['none', 'high'] as ('none' | 'high')[] },
+  }
+  expect(supportsNativeSearch(config)).toBe(true)
+  expect(supportsNativeSearch({ ...config, baseURL: 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' })).toBe(true)
+  for (const invalid of [
+    { ...config, model: 'unlisted-model' },
+    { ...config, baseURL: 'https://dashscope.aliyuncs.com.example.org/compatible-mode/v1' },
+    { ...config, baseURL: 'https://api.deepseek.com/v1' },
+    { ...config, baseURL: 'http://dashscope.aliyuncs.com/compatible-mode/v1' },
+  ]) expect(supportsNativeSearch(invalid)).toBe(false)
+  const localModel = createModel({ ...config, baseURL: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1' })
+  try {
+    for (const entry of [
+      { mode: 'auto', policy: 'allow', expected: true },
+      { mode: 'auto', policy: 'allow', expected: false, urlOnly: true },
+      { mode: 'on', policy: 'allow', expected: true },
+      { mode: 'off', policy: 'allow', expected: false },
+      { mode: 'on', policy: 'ask', expected: false },
+      { mode: 'on', policy: 'deny', expected: false },
+      { mode: 'on', policy: 'allow', expected: false, provider: 'none' },
+      { mode: 'on', policy: 'allow', expected: false, preset: 'planning' },
+      { mode: 'on', policy: 'allow', expected: false, child: true },
+      { mode: 'on', policy: 'allow', expected: false, unlisted: true },
+    ] as const) {
+      bodies.length = 0
+      const dir = await mkdtemp(join(tmpdir(), 'aw-dashscope-'))
+      const env = await openEnvironment({
+        AGENT_DATA_DIR: dir,
+        AGENT_SEARCH_PROVIDER: 'provider' in entry ? entry.provider : 'native',
+        AGENT_PRESET: 'preset' in entry ? entry.preset : 'general',
+        AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: entry.policy } }),
+      })
+      const store = new AppStore()
+      try {
+        store.ensureSession('s', 'scope')
+        const run = store.start('s', 'urlOnly' in entry ? '请阅读 https://example.com/a' : '执行计划', undefined, entry.mode, { reasoning: 'high', chatMode: 'agent' })
+        const result = await streamChat(store, run, localModel, env, 64000, () => {}, undefined, {
+          modelConfig: 'unlisted' in entry ? { ...config, model: 'unlisted-model' } : config,
+          child: 'child' in entry,
+        })
+        expect(result.status).toBe('completed')
+        expect(bodies.length).toBeGreaterThan(0)
+        expect(bodies[0].enable_search).toBe(entry.expected ? true : undefined)
+        expect(bodies[0].search_options).toEqual(entry.expected ? { search_strategy: 'turbo', forced_search: entry.mode === 'on' } : undefined)
+        expect(bodies[0].thinking).toEqual({ type: 'enabled' })
+        expect(bodies.every((body) => !JSON.stringify(body.tools ?? []).includes('web_search'))).toBe(true)
+        expect(bodies.slice(1).every((body) => body.enable_search === undefined)).toBe(true)
+        expect(store.webSources('s')).toEqual([])
+      } finally {
+        store.close()
+        await env.close()
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
 it('glob 沿用工作区权限、敏感过滤及路径边界', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aw-glob-'))
   try {
@@ -598,56 +624,43 @@ it('官方 SDK 实际 text-end 引用持久化并按消息关联，不把检索�
   }
 })
 
-it('同一 Run 多轮独立搜索按实际到达顺序编号，持久化重开不新增网络调用', async () => {
-  const mock = await mockSearch()
+it('同一 Run 的原生 SDK 来源按到达顺序去重，持久化重开不新增网络调用', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aw-multi-search-'))
   const file = join(dir, 'db.sqlite')
-  const env = await openEnvironment({
-    AGENT_DATA_DIR: dir,
-    AGENT_SEARCH_PROVIDER: 'searxng',
-    AGENT_SEARXNG_URL: mock.settings.endpoint,
-  })
+  const env = await openEnvironment({ AGENT_DATA_DIR: dir, AGENT_SEARCH_PROVIDER: 'native' })
   let store = new AppStore(file)
-  const calls = ['first', 'second'].map((query, index) => ({
-    stream: simulateReadableStream({
-      chunks: [
-        {
-          type: 'tool-call' as const,
-          toolCallId: 'search-' + index,
-          toolName: 'web_search',
-          input: JSON.stringify({ query }),
-        },
-        {
-          type: 'finish' as const,
-          finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' },
-          usage,
-        },
-      ],
+  const another = { url: 'https://example.com/another', title: '另一来源' }
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          ...[reportedSource, another, reportedSource].map((x, i) => ({
+            type: 'source' as const, sourceType: 'url' as const, id: 'native-' + i, url: x.url, title: x.title,
+          })),
+          { type: 'text-start', id: 'txt' },
+          { type: 'text-delta', id: 'txt', delta: '原生搜索结果' },
+          { type: 'text-end', id: 'txt' },
+          finish,
+        ],
+      }),
     }),
-  }))
+  })
   try {
     store.ensureSession('s', 'scope')
-    const run = store.start('s', '多轮检索', undefined, 'auto')
+    const run = store.start('s', '原生检索', undefined, 'auto')
     const urls: string[] = []
-    const model = new MockLanguageModelV4({ doStream: [...calls, reply()] })
-    expect(
-      (
-        await streamChat(store, run, model, env, 64000, (part) => {
-          if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
-        })
-      ).status
-    ).toBe('completed')
-    expect(store.pending(run.id)).toHaveLength(0)
-    expect(mock.calls()).toBe(2)
-    expect(urls).toEqual([reportedSource.url, 'https://example.com/another'])
-    expect(model.doStreamCalls).toHaveLength(3)
+    expect((await streamChat(store, run, model, env, 64000, (part) => {
+      if (part.type === 'source' && part.sourceType === 'url') urls.push(part.url)
+    }, undefined, { modelConfig: { provider: 'openai-responses', model: 'gpt-5' } })).status).toBe('completed')
+    expect(urls).toEqual([reportedSource.url, another.url])
+    expect(model.doStreamCalls).toHaveLength(1)
     store.close()
     store = new AppStore(file)
     expect(store.webSources('s')[0].sources.map((item) => item.url)).toEqual(urls)
-    expect(mock.calls()).toBe(2)
+    expect(model.doStreamCalls).toHaveLength(1)
     const { numberedSources, withLiveSources } = await import('../apps/web/lib/search-sources.ts')
     const one = { role: 'sources', text: '来源', sources: [reportedSource] }
-    const two = { role: 'sources', text: '来源', sources: [{ url: urls[1], title: '第二来源' }] }
+    const two = { role: 'sources', text: '来源', sources: [another] }
     const answer = { role: 'assistant', text: '事实' }
     expect(withLiveSources([one, answer])[0].sources?.[0].url).toBe(urls[0])
     expect(withLiveSources([one, answer, two])[0].sources?.map((item) => item.url)).toEqual(urls)
@@ -655,7 +668,6 @@ it('同一 Run 多轮独立搜索按实际到达顺序编号，持久化重开�
   } finally {
     store.close()
     await env.close()
-    await mock.close()
     await rm(dir, { recursive: true, force: true })
   }
 })
@@ -744,13 +756,9 @@ it('同一 Run 内部续写标记不切断原回答与实际来源的历史关�
 })
 
 it('内置公网读取按真实定义默认允许，显式 ask/deny 与路径限制仍优先；未注册及仿冒工具不获得默认权限', async () => {
-  const mock = await mockSearch()
-  const env = await openEnvironment({
-    AGENT_SEARCH_PROVIDER: 'searxng',
-    AGENT_SEARXNG_URL: mock.settings.endpoint,
-  })
+  const env = await openEnvironment({})
   try {
-    for (const name of ['web_fetch', 'web_search']) {
+    for (const name of ['web_fetch']) {
       expect(permission(name, env.tools, {})).toBe('allow')
       expect(permission(name, env.tools, { tools: { '*': 'ask' } })).toBe('ask')
       expect(permission(name, env.tools, { tools: { [name]: 'deny' } })).toBe('deny')
@@ -761,8 +769,7 @@ it('内置公网读取按真实定义默认允许，显式 ask/deny 与路径限
       expect(permission(name, { [name]: tool({ inputSchema: z.object({}) }) }, {})).toBe('ask')
     }
     const deny = await openEnvironment({
-      AGENT_SEARCH_PROVIDER: 'searxng',
-      AGENT_SEARXNG_URL: mock.settings.endpoint,
+      AGENT_SEARCH_PROVIDER: 'native',
       AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: 'deny' } }),
     })
     const store = new AppStore()
@@ -770,16 +777,16 @@ it('内置公网读取按真实定义默认允许，显式 ask/deny 与路径限
       store.ensureSession('denied', 'scope')
       const run = store.start('denied', '检查工具', undefined, 'on')
       const model = new MockLanguageModelV4({ doStream: async () => reply() })
-      expect((await streamChat(store, run, model, deny, 64000, () => {})).status).toBe('completed')
+      expect((await streamChat(store, run, model, deny, 64000, () => {}, undefined, {
+        modelConfig: { provider: 'openai-responses', model: 'gpt-5' },
+      })).status).toBe('completed')
       expect(JSON.stringify(model.doStreamCalls[0].tools)).not.toContain('web_search')
-      expect(mock.calls()).toBe(0)
     } finally {
       store.close()
       await deny.close()
     }
   } finally {
     await env.close()
-    await mock.close()
   }
 })
 it('Auto 精确 URL 失败不产生审批，不抓猜测的路径或重复 URL，SSRF 私网同样拒绝', async () => {

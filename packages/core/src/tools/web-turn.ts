@@ -47,6 +47,9 @@ function suppliedUrls(run: ChatRun) {
     })
   )
 }
+export function hasSuppliedWebUrl(run: ChatRun) {
+  return suppliedUrls(run).size > 0
+}
 /** 用户给出明确链接时只读取原链接或本轮真实来源；不跟随模型自行猜测的路径。 */
 export function protectWebTurn(tools: ToolSet, store: AppStore, run: ChatRun): ToolSet {
   const definition = tools.web_fetch

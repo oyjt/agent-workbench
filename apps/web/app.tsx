@@ -1098,7 +1098,11 @@ function App() {
                     )}
                     <label
                       className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted"
-                      title="自动/开启：允许安全的公开网页读取与配置的检索；显式权限审批仍有效"
+                      title={
+                        listing?.search?.provider === 'native' && current?.model?.nativeSearch
+                          ? '自动/开启：模型原生搜索及安全网页读取；显式权限仍有效'
+                          : '当前未启用或未识别模型原生搜索能力；仍可安全读取公开网页'
+                      }
                     >
                       <Globe className="size-4 shrink-0" />
                       <select

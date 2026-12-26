@@ -7,7 +7,7 @@ import { parseHTML } from 'linkedom'
 import TurndownService from 'turndown'
 import { tool } from 'ai'
 import { z } from 'zod'
-import { boundedBody } from './web-search.ts'
+import { boundedBody } from './web-source.ts'
 import { markPublicWebRead, safeWebErrorText } from './public-web-read.ts'
 
 const maxBody = 1024 * 1024

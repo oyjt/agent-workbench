@@ -12,17 +12,17 @@ import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, compactContext, contextChars } from './context.ts'
 import { prepareContext, contextChange } from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
-import { permission } from '../policy/index.ts'
+import { permission, registeredPermission } from '../policy/index.ts'
 import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
-import { nativeSearchTool, modelReasoning } from '../providers/index.ts'
+import { nativeSearchTool, modelReasoning, dashScopeNativeSearch } from '../providers/index.ts'
 import type { Config } from '../config/index.ts'
-import { source } from '../tools/web-search.ts'
+import { source } from '../tools/web-source.ts'
 import { artifactTools } from '../tools/artifacts.ts'
 import { memorySearchTool } from '../storage/memory.ts'
 import { timedTools } from './tool-timing.ts'
-import { protectWebTurn } from '../tools/web-turn.ts'
+import { protectWebTurn, hasSuppliedWebUrl } from '../tools/web-turn.ts'
 
 type Opened = Awaited<ReturnType<typeof openEnvironment>>
 export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
@@ -142,22 +142,22 @@ export async function streamChat(
       delete selectedTools.web_search
       delete selectedTools.web_fetch
     }
-    // 官方 server-side 工具不会经过本地审批。只有用户显式选 native、且 policy 允许时注册。
-    if (
+    // 官方 server-side 搜索无法逐次拦截审批；显式授权及 allow 缺一不可。
+    const nativeAllowed =
       !options.child &&
       !continuing &&
       mode !== 'off' &&
+      (mode === 'on' || !hasSuppliedWebUrl(run)) &&
       env.harness?.search.provider === 'native' &&
       env.harness.preset.tools !== 'no-external' &&
-      options.modelConfig
-    ) {
-      const native = nativeSearchTool(options.modelConfig)
-      if (native) {
-        selectedTools.web_search = native
-        if (permission('web_search', selectedTools, env.policy) !== 'allow')
-          delete selectedTools.web_search
-      }
-    }
+      options.modelConfig &&
+      registeredPermission('web_search', env.policy, undefined, true) === 'allow'
+    const native = nativeAllowed ? nativeSearchTool(options.modelConfig!) : undefined
+    if (native) selectedTools.web_search = native
+    const dashScopeSearch = nativeAllowed && dashScopeNativeSearch(options.modelConfig)
+    // 百炼搜索参数只随本轮首次模型请求发送；工具循环/审批恢复不重复开启搜索。
+    const searchFirstCall = dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
+    const reasoning = modelReasoning(options.modelConfig, turn.reasoning)
     const guarded = guardedTools(
       timedTools(
         {
@@ -212,7 +212,7 @@ export async function streamChat(
                 text: '普通对话：只回答问题，不执行本地 Agent 任务。仅可按联网模式使用已注册的网络读取工具。',
               },
             ]),
-        ...(mode === 'on' && Object.hasOwn(tools, 'web_search')
+        ...(mode === 'on' && (Object.hasOwn(tools, 'web_search') || dashScopeSearch)
           ? [
               {
                 id: 'search-mode',
@@ -226,11 +226,26 @@ export async function streamChat(
       activeTools: discovery.active,
       maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
       maxOutputTokens: limits.output,
-      ...modelReasoning(options.modelConfig, turn.reasoning),
+      ...reasoning,
       prepareStep: ({ messages, stepNumber }) => {
+        const nativeOptions = searchFirstCall && stepNumber === 0
+          ? {
+              providerOptions: {
+                ...reasoning.providerOptions,
+                workbenchCompatible: {
+                  ...reasoning.providerOptions?.workbenchCompatible,
+                  enable_search: true,
+                  search_options: {
+                    search_strategy: 'turbo',
+                    forced_search: mode === 'on',
+                  },
+                },
+              },
+            }
+          : {}
         const over = contextChars(messages) > budget
         const pressure = overWindow() && lastCompactAt < stepNumber - 2
-        if (!over && !pressure) return {}
+        if (!over && !pressure) return nativeOptions
         if (pressure) lastCompactAt = stepNumber
         const compacted = compactContext(
           messages,
@@ -241,9 +256,9 @@ export async function streamChat(
         if (compacted !== messages) {
           lastCompactAt = stepNumber
           store.recordContextChange(run.session, contextChange(messages, compacted, 'step'))
-          return { messages: compacted }
+          return { ...nativeOptions, messages: compacted }
         }
-        return {}
+        return nativeOptions
       },
       onStepEnd: (event) => {
         const generated = event.response.messages
