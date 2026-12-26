@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
-import type { TaskCenterItem } from '@agent-workbench/protocol/run'
+import type { TaskCenterItem, TaskFilter } from '@agent-workbench/protocol/run'
 import { api, path, statusName } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
-
-const activeStatus = new Set(['running', 'awaiting', 'paused', 'reconcile'])
 
 export function WorkbenchCenter({
   current,
@@ -16,7 +14,7 @@ export function WorkbenchCenter({
 }: {
   current: Session | null
   busy: boolean
-  onSelect: (id: string) => void
+  onSelect: (id: string, approvalRun?: string) => void
   requested?: { kind: 'tasks' | 'memory'; seq: number }
 }) {
   const [dialog, setDialog] = useState<'tasks' | 'memory' | null>(null)
@@ -26,7 +24,10 @@ export function WorkbenchCenter({
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<MemoryItem>()
   const [confirming, setConfirming] = useState(false)
-  const [showAll, setShowAll] = useState(false)
+  const [taskStatus, setTaskStatus] = useState<TaskFilter['status']>('active')
+  const [taskKind, setTaskKind] = useState<TaskFilter['kind']>('all')
+  const [taskLoading, setTaskLoading] = useState(false)
+  const [taskUpdated, setTaskUpdated] = useState<number>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -35,19 +36,33 @@ export function WorkbenchCenter({
   useEffect(() => {
     const abort = new AbortController()
     if (dialog === 'tasks') {
-      const load = () =>
-        void api<TaskCenterItem[]>('/api/tasks', undefined, abort.signal)
-          .then((items) => {
-            if (!abort.signal.aborted) {
-              setTasks(items)
-              setError('')
-            }
-          })
-          .catch(() => {
-            if (!abort.signal.aborted) setError('无法读取任务')
-          })
-      load()
-      const timer = setInterval(load, 1800)
+      let inFlight = false
+      setTasks([])
+      setTaskUpdated(undefined)
+      setTaskLoading(true)
+      const load = async () => {
+        if (inFlight || abort.signal.aborted) return
+        inFlight = true
+        try {
+          const items = await api<TaskCenterItem[]>(
+            '/api/tasks?' + new URLSearchParams({ status: taskStatus, kind: taskKind }),
+            undefined,
+            abort.signal
+          )
+          if (!abort.signal.aborted) {
+            setTasks(items)
+            setError('')
+            setTaskUpdated(Date.now())
+          }
+        } catch {
+          if (!abort.signal.aborted) setError('任务更新失败；保留上次读取的数据')
+        } finally {
+          inFlight = false
+          if (!abort.signal.aborted) setTaskLoading(false)
+        }
+      }
+      void load()
+      const timer = setInterval(() => void load(), 1800)
       return () => {
         abort.abort()
         clearInterval(timer)
@@ -63,7 +78,6 @@ export function WorkbenchCenter({
         .then((items) => {
           if (!abort.signal.aborted) {
             setMemories(items)
-            setError('')
           }
         })
         .catch(() => {
@@ -71,7 +85,7 @@ export function WorkbenchCenter({
         })
     }
     return () => abort.abort()
-  }, [dialog, session, query, refresh])
+  }, [dialog, session, query, refresh, taskStatus, taskKind])
   function show(value: 'tasks' | 'memory') {
     setQuery('')
     setDraft('')
@@ -151,21 +165,26 @@ export function WorkbenchCenter({
           )}
           {dialog === 'tasks' ? (
             <>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant={showAll ? 'ghost' : 'secondary'}
-                  onClick={() => setShowAll(false)}
-                >
-                  进行中
-                </Button>
-                <Button
-                  size="sm"
-                  variant={showAll ? 'secondary' : 'ghost'}
-                  onClick={() => setShowAll(true)}
-                >
-                  全部任务
-                </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { value: 'active', label: '进行中' },
+                    { value: 'approval', label: '待审批' },
+                    { value: 'attention', label: '需关注' },
+                    { value: 'finished', label: '已结束' },
+                    { value: 'all', label: '全部任务' },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.value}
+                    size="sm"
+                    aria-pressed={taskStatus === item.value}
+                    variant={taskStatus === item.value ? 'secondary' : 'ghost'}
+                    onClick={() => setTaskStatus(item.value)}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
                 <Button
                   size="icon-sm"
                   variant="ghost"
@@ -176,30 +195,57 @@ export function WorkbenchCenter({
                   <RefreshCw size={15} />
                 </Button>
               </div>
+              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <label className="flex items-center gap-1">
+                  类型{' '}
+                  <select
+                    className="aw-field h-8 text-xs w-auto"
+                    aria-label="任务类型"
+                    value={taskKind}
+                    onChange={(e) => setTaskKind(e.target.value as TaskFilter['kind'])}
+                  >
+                    <option value="all">全部</option>
+                    <option value="run">会话运行</option>
+                    <option value="job">后台命令</option>
+                  </select>
+                </label>
+                <span className="ml-auto text-right">
+                  {taskLoading ? '正在读取…' : tasks.length + ' 项（最多 100 项）'}
+                  {taskUpdated ? ' · ' + new Date(taskUpdated).toLocaleTimeString('zh-CN') : ''}
+                </span>
+              </div>
               <div className="space-y-2">
-                {!tasks.filter((item) => showAll || activeStatus.has(item.status)).length && (
+                {!tasks.length && !taskLoading && (
                   <p className="py-5 text-center text-sm text-muted-foreground">暂无任务</p>
                 )}
-                {tasks
-                  .filter((item) => showAll || activeStatus.has(item.status))
-                  .map((item) => (
-                    <div
-                      key={item.kind + item.id}
-                      className="flex items-center gap-3 rounded-lg border p-3 text-sm"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium" title={item.title}>
-                          {item.title}
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {item.kind === 'job' ? '后台命令' : '会话运行'} ·{' '}
-                          {statusName(item.status)} ·{' '}
-                          {new Date(item.updatedAt).toLocaleString('zh-CN')}
-                          {item.pendingApprovals
-                            ? ' · 待审批 ' + item.pendingApprovals + ' 项'
-                            : ''}
-                        </p>
+                {tasks.map((item) => (
+                  <div
+                    key={item.kind + item.id}
+                    className="flex flex-wrap sm:flex-nowrap items-center gap-3 rounded-lg border p-3 text-sm"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium" title={item.title}>
+                        {item.title}
                       </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item.kind === 'job' ? '后台命令' : '会话运行'} · {statusName(item.status)}{' '}
+                        · {new Date(item.updatedAt).toLocaleString('zh-CN')}
+                        {item.pendingApprovals ? ' · 待审批 ' + item.pendingApprovals + ' 项' : ''}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1 flex-wrap">
+                      {item.pendingApprovals > 0 && (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setDialog(null)
+                            onSelect(item.session, item.run)
+                          }}
+                        >
+                          处理审批
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -212,7 +258,8 @@ export function WorkbenchCenter({
                         打开会话
                       </Button>
                     </div>
-                  ))}
+                  </div>
+                ))}
               </div>
             </>
           ) : (
@@ -290,7 +337,10 @@ export function WorkbenchCenter({
                   aria-label="搜索记忆"
                   className="aw-field mt-2"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setError('')
+                    setQuery(e.target.value)
+                  }}
                   maxLength={100}
                 />
               </label>

@@ -96,6 +96,7 @@ function App() {
     [hasArtifacts, setHasArtifacts] = useState(false),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
+    [approvalTarget, setApprovalTarget] = useState<{ session: string; run: string }>(),
     [controlBusy, setControlBusy] = useState(false),
     [chosenProfile, setChosenProfile] = useState(''),
     [chosenWorkspace, setChosenWorkspace] = useState(''),
@@ -311,9 +312,10 @@ function App() {
   const fail = (error: unknown) =>
     setNotice(error instanceof Error ? error.message : '操作失败，请检查本地服务')
   const select = useCallback(
-    async (id: string, searchLocator?: string) => {
+    async (id: string, searchLocator?: string, approvalRun?: string) => {
       if (busyRef.current || !confirmArtifact()) return
       artifactDirty.current = false
+      setApprovalTarget(undefined)
       const generation = ++selectionGeneration.current
       const old = currentRef.current?.id
       if (old && old !== id) {
@@ -346,7 +348,19 @@ function App() {
       historyPosition.current = undefined
       const cached = historyCache.current.get(id)
       const latest = latestWindow(session)
-      if (match?.matchIndex !== undefined) {
+      if (approvalRun) {
+        update(session)
+        setHistoryWindow(latest)
+        if (
+          !session.readOnly &&
+          !session.archived &&
+          session.state.id === approvalRun &&
+          session.state.status === 'awaiting' &&
+          session.state.approvals?.some((a) => a.decision === undefined)
+        )
+          setApprovalTarget({ session: id, run: approvalRun })
+        else setNotice('审批状态已变化或会话为只读，请查看当前会话。')
+      } else if (match?.matchIndex !== undefined) {
         historyPosition.current = { match: match.matchIndex }
         update(session)
         setHistoryWindow({ ...match, id })
@@ -831,6 +845,23 @@ function App() {
       ? (current.state.approvals ?? [])
       : []
   const pendingApprovals = displayedApprovals.some((approval) => approval.decision === undefined)
+  useEffect(() => {
+    if (!approvalTarget || current?.id !== approvalTarget.session) return
+    if (current.state.id !== approvalTarget.run || !pendingApprovals) {
+      setApprovalTarget(undefined)
+      setNotice('审批状态已变化，请查看当前会话。')
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      stopScroll()
+      const region = document.getElementById('approval')
+      region?.focus({ preventScroll: true })
+      region?.scrollIntoView({ block: 'nearest' })
+      setApprovalTarget(undefined)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [approvalTarget, current?.id, current?.state.id, pendingApprovals, stopScroll])
+
   const primaryAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'
@@ -1092,7 +1123,7 @@ function App() {
       <WorkbenchCenter
         current={current}
         busy={busy}
-        onSelect={(id) => void select(id).catch(fail)}
+        onSelect={(id, approvalRun) => void select(id, undefined, approvalRun).catch(fail)}
         requested={
           extension && extension.kind !== 'tools'
             ? { kind: extension.kind, seq: extension.seq }
@@ -1391,6 +1422,7 @@ function App() {
                   {displayedApprovals.length > 0 && (
                     <div
                       id="approval"
+                      tabIndex={-1}
                       aria-label="待处理的工具审批"
                       className="aw-trace space-y-1.5"
                     >

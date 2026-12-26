@@ -333,3 +333,57 @@ it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重放', async () => {
+  const store = new AppStore()
+  try {
+    for (const id of ['approval', 'paused', 'failed-job', 'completed'])
+      store.ensureSession(id, 'scope')
+    const pending = store.start('approval', '审批真实任务')
+    store.waiting(pending, pending.messages, [
+      {
+        id: 'approval-id',
+        toolCallId: 'approval-call',
+        tool: 'write',
+        input: { token: 'not-visible' },
+      },
+    ])
+    const paused = store.start('paused', '暂停任务')
+    store.pause(paused)
+    const running = store.start('failed-job', '失败命令任务')
+    const job = store.createJob(running, 'check')
+    store.finishJob(job, 'failed', { message: 'hidden-result' })
+    store.pause(running)
+    for (let i = 0; i < 105; i++) {
+      const completed = store.start('completed', '完成' + i)
+      store.complete(completed, completed.messages)
+    }
+    const app = new Hono()
+    app.onError((_, c) => c.json({ error: 'invalid' }, 400))
+    mountWorkbenchCenter(app, store, (id) => store.session(id))
+    const get = async (q: string) =>
+      (await (await app.request('/api/tasks?' + q)).json()) as ReturnType<typeof listTasks>
+    const approvals = await get('status=approval&kind=run')
+    expect(approvals).toEqual([
+      expect.objectContaining({ id: pending.id, status: 'awaiting', pendingApprovals: 1 }),
+    ])
+    expect(await get('status=approval&kind=job')).toEqual([])
+    expect(await get('status=attention&kind=job')).toEqual([
+      expect.objectContaining({ id: job, status: 'failed' }),
+    ])
+    expect(await get('status=attention&kind=run')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: paused.id, status: 'paused' })])
+    )
+    const finished = await get('status=finished&kind=run')
+    expect(finished).toHaveLength(100)
+    expect(finished.every((item) => item.status === 'completed')).toBe(true)
+    expect(JSON.stringify(await get('status=all&kind=all'))).not.toMatch(
+      /not-visible|hidden-result/
+    )
+    expect(store.state('approval').status).toBe('awaiting')
+    expect(store.state('paused').status).toBe('paused')
+    expect((await app.request('/api/tasks?status=fiction')).status).toBe(400)
+  } finally {
+    store.close()
+  }
+})

@@ -1071,11 +1071,19 @@ export class AppStore {
       this.event(String(row.run), 'job.' + status, { id })
     })
   }
-  jobs(session: string): JobSummary[] {
+  jobs(session: string, statuses?: readonly string[]): JobSummary[] {
     return this.transaction(() => {
+      if (statuses && !statuses.length) return []
+      const conditions = statuses
+        ? ' AND status IN (' + statuses.map(() => '?').join(',') + ')'
+        : ''
       const rows = this.db
-        .prepare('SELECT * FROM background_jobs WHERE session=? ORDER BY created DESC LIMIT 100')
-        .all(session)
+        .prepare(
+          'SELECT * FROM background_jobs WHERE session=?' +
+            conditions +
+            ' ORDER BY created DESC LIMIT 100'
+        )
+        .all(session, ...(statuses ?? []))
       return rows.map((row) => {
         const interrupted = row.status === 'running' && !alive(row.pid)
         if (interrupted) {
