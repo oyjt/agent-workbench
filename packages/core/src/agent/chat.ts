@@ -1,7 +1,7 @@
 import { cacheHistory } from './cache.ts'
 import { discoveryTools } from './deferred.ts'
 import { contextDelta } from './prompt.ts'
-import { tool, type LanguageModel, type TextStreamPart, type ToolSet } from 'ai'
+import { tool, type LanguageModel, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
 import { planSchema } from '@agent-workbench/protocol/run'
@@ -15,7 +15,7 @@ import { permission } from '../policy/index.ts'
 import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
-import { nativeSearchTool } from '../providers/index.ts'
+import { nativeSearchTool, modelReasoning } from '../providers/index.ts'
 import type { Config } from '../config/index.ts'
 import { source } from '../tools/web-search.ts'
 import { artifactTools } from '../tools/artifacts.ts'
@@ -69,6 +69,8 @@ export async function streamChat(
   const limits = options.limits ?? runLimits(env.harness?.env)
   const abort = new AbortController()
   let exhausted = false
+  let truncated = false
+  let finalCheckpoint: ModelMessage[] | undefined
   const active = AbortSignal.any([
     abort.signal,
     AbortSignal.timeout(options.child ? Math.min(60000, limits.timeout) : limits.timeout),
@@ -102,28 +104,38 @@ export async function streamChat(
         : config.trigger
     const overWindow = () =>
       lastInput !== null && config.window !== null && lastInput >= config.window * trigger
-    const extra: ToolSet = options.child
-      ? {}
-      : {
-          ...artifactTools(store, run),
-          search_memory: memorySearchTool(store, run.session),
-          ask_user: tool({
-            description:
-              '当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',
-            inputSchema: questionSchema,
-            execute: (_, o) => store.userAnswer(run.id, o.toolCallId),
-          }),
-          ...(permission('project_command', env.tools, env.policy) === 'deny'
-            ? {}
-            : (env.jobs?.tools(store, run) ?? {})),
-          ...(env.harness &&
-          env.harness.env.AGENT_SUBAGENTS !== 'off' &&
-          env.harness.preset.id !== 'planning'
-            ? { delegate: delegateTool(store, run, model, env, budget) }
-            : {}),
-        }
+    const turn = store.turnOptions(run.id)
+    const plain = turn.chatMode === 'chat'
+    const continuing = store.isContinuation(run.id)
+    const extra: ToolSet =
+      options.child || plain || continuing
+        ? {}
+        : {
+            ...artifactTools(store, run),
+            search_memory: memorySearchTool(store, run.session),
+            ask_user: tool({
+              description:
+                '当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',
+              inputSchema: questionSchema,
+              execute: (_, o) => store.userAnswer(run.id, o.toolCallId),
+            }),
+            ...(permission('project_command', env.tools, env.policy) === 'deny'
+              ? {}
+              : (env.jobs?.tools(store, run) ?? {})),
+            ...(env.harness &&
+            env.harness.env.AGENT_SUBAGENTS !== 'off' &&
+            env.harness.preset.id !== 'planning'
+              ? { delegate: delegateTool(store, run, model, env, budget) }
+              : {}),
+          }
     const mode = store.searchMode(run.id)
-    const selectedTools = { ...env.tools }
+    const selectedTools = continuing
+      ? {}
+      : plain
+        ? Object.fromEntries(
+            Object.entries(env.tools).filter(([name]) => ['web_search', 'web_fetch'].includes(name))
+          )
+        : { ...env.tools }
     if (mode === 'off') {
       delete selectedTools.web_search
       delete selectedTools.web_fetch
@@ -131,6 +143,7 @@ export async function streamChat(
     // 官方 server-side 工具不会经过本地审批。只有用户显式选 native、且 policy 允许时注册。
     if (
       !options.child &&
+      !continuing &&
       mode !== 'off' &&
       env.harness?.search.provider === 'native' &&
       env.harness.preset.tools !== 'no-external' &&
@@ -148,13 +161,17 @@ export async function streamChat(
         {
           ...selectedTools,
           ...extra,
-          read_context: contextArchiveTool(store, run.session),
-          update_plan: tool({
-            description:
-              '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
-            inputSchema: z.object({ items: planSchema }).strict(),
-            execute: ({ items }) => store.updatePlan(run.id, items),
-          }),
+          ...(!plain && !continuing
+            ? {
+                read_context: contextArchiveTool(store, run.session),
+                update_plan: tool({
+                  description:
+                    '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
+                  inputSchema: z.object({ items: planSchema }).strict(),
+                  execute: ({ items }) => store.updatePlan(run.id, items),
+                }),
+              }
+            : {}),
         },
         store,
         run
@@ -175,7 +192,24 @@ export async function streamChat(
     const agent = createAgent(model, tools, {
       policy: env.policy,
       sections: [
-        ...(env.harness?.sections ?? []),
+        ...(continuing
+          ? [
+              {
+                id: 'continue-answer',
+                order: 90,
+                text: '现在只续写已产生的回答，不重新执行工具或原任务。已完成工具结果均为历史。',
+              },
+            ]
+          : []),
+        ...(!plain
+          ? (env.harness?.sections ?? [])
+          : [
+              {
+                id: 'chat-mode',
+                order: 45,
+                text: '普通对话：只回答问题，不执行本地 Agent 任务。仅可按联网模式使用已注册的网络读取工具。',
+              },
+            ]),
         ...(mode === 'on' && Object.hasOwn(tools, 'web_search')
           ? [
               {
@@ -190,6 +224,7 @@ export async function streamChat(
       activeTools: discovery.active,
       maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
       maxOutputTokens: limits.output,
+      ...modelReasoning(options.modelConfig, turn.reasoning),
       prepareStep: ({ messages, stepNumber }) => {
         const over = contextChars(messages) > budget
         const pressure = overWindow() && lastCompactAt < stepNumber - 2
@@ -257,7 +292,32 @@ export async function streamChat(
     })
     const result = await agent.stream({ messages: initial, abortSignal: active })
     const requests: ApprovalRequest[] = []
+    let reasoningOrdinal = run.messages.reduce(
+      (sum, message) =>
+        sum +
+        (Array.isArray(message.content)
+          ? message.content.filter((part) => part.type === 'reasoning' && part.text).length
+          : 0),
+      0
+    )
+    const thinking = new Map<string, { start: number; text: string }>()
     for await (const part of result.stream) {
+      if (part.type === 'reasoning-start')
+        thinking.set(part.id, { start: performance.now(), text: '' })
+      if (part.type === 'reasoning-delta' && part.text && thinking.has(part.id))
+        thinking.get(part.id)!.text += part.text
+      if (part.type === 'reasoning-end') {
+        const value = thinking.get(part.id)
+        thinking.delete(part.id)
+        if (value?.text)
+          store.recordReasoningTiming(
+            run.id,
+            reasoningOrdinal++,
+            Math.max(0, Math.round(performance.now() - value.start)),
+            value.text
+          )
+      }
+
       if (part.type === 'tool-approval-request' && !part.isAutomatic)
         requests.push({
           id: part.approvalId,
@@ -307,11 +367,17 @@ export async function streamChat(
       store.waiting(run, messages, requests)
       return { status: 'awaiting' }
     }
-    if ((await result.finishReason) !== 'stop') throw Error('执行预算或模型未正常结束')
+    const finishReason = await result.finishReason
+    truncated = finishReason === 'length'
+    // SDK v7 的 responseMessages 包含恢复审批时先执行的工具结果，单步
+    // checkpoint 可能不含这些 initialResponseMessages。续写必须冻结完整可信结果，
+    // 否则加入续写用户消息会形成缺失工具结果的无效历史。
+    if (truncated) finalCheckpoint = messages
+    if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
     store.complete(run, messages)
     return { status: 'completed' }
   } catch (error) {
-    store.pause(run)
+    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint)
     if (store.state(run.session).status === 'reconcile')
       return {
         status: 'reconcile',
@@ -319,13 +385,15 @@ export async function streamChat(
       }
     return {
       status: 'paused',
-      message: exhausted
-        ? '已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。'
-        : error instanceof ContextLimitError
-          ? error.message
-          : active.aborted
-            ? '运行已取消或超时，可恢复或放弃。'
-            : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
+      message: truncated
+        ? '输出已达到模型本次长度限制，可继续生成。'
+        : exhausted
+          ? '已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。'
+          : error instanceof ContextLimitError
+            ? error.message
+            : active.aborted
+              ? '运行已取消或超时，可恢复或放弃。'
+              : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
     }
   } finally {
     try {

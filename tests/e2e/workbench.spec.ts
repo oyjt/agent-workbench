@@ -354,7 +354,10 @@ test('统一界面布局、桌面侧栏折叠、键盘搜索、附件拖放与�
   })
   await page.locator('#composer').dispatchEvent('drop', { dataTransfer: data })
   await expect(page.getByRole('button', { name: '移除附件 拖放.txt' })).toBeVisible()
-  await expect(page.getByRole('button', { name: '添加附件' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '输入工具菜单' })).toBeEnabled()
+  await page.getByRole('button', { name: '输入工具菜单' }).click()
+  await expect(page.getByRole('menuitem', { name: '添加附件' })).toBeEnabled()
+  await page.keyboard.press('Escape')
   // 使用浏览器原生 ClipboardEvent；通用 dispatchEvent 不保证携带 clipboardData。
   await input.evaluate((el) => {
     const transfer = new DataTransfer()

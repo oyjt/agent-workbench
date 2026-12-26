@@ -23,6 +23,7 @@ export async function sessionScope(
         config.provider,
         config.model,
         config.baseURL ?? '',
+        ...(config.reasoning ? [config.reasoning] : []),
         env.AGENT_PERMISSIONS ?? '',
         env.AGENT_WORKSPACE_SCOPE ?? 'default',
         env.AGENT_WORKSPACE ? resolve(env.AGENT_WORKSPACE) : '',

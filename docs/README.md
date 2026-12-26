@@ -3,6 +3,7 @@
 ## 产品与使用
 - [配置：模型、工作区、权限及环境变量](guides/configuration.md)
 - [CLI 与 Web 使用指南](guides/usage.md)
+- [Web 对话、推理、版本和续写](guides/chat-experience.md)
 - [会话产物](guides/artifacts.md)
 - [浏览器操作（Playwright MCP）](guides/browser.md)
 - [联网搜索与网页正文读取](guides/web-tools.md)
@@ -29,3 +30,7 @@
 - [早期 Harness 调研（历史研究）](research/harness-research.md)
 
 当前实现以 [README](../README.md)、[架构](architecture.md) 与实际源码为准。
+
+## 版本说明
+- [v0.7.0 Web 对话体验](releases/v0.7.0.md)
+- [v0.6.0](releases/v0.6.0.md)

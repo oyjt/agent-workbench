@@ -2,7 +2,7 @@
 
 本地优先的多模型通用 Agent 工作台。基于 Vercel AI SDK 7、TypeScript、Node.js、SQLite，统一 CLI 与 Web 的模型调用、工具执行、持久化和人工审批。
 
-> 当前开发版本 v0.6.0。面向受信任的本地工作环境，不默认开放公网。
+> 当前开发版本 v0.7.0。面向受信任的本地工作环境，不默认开放公网。
 
 ## 快速开始
 
@@ -78,6 +78,10 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 - [安全边界](docs/security.md) · [开发测试](docs/development/README.md)
 - [扩展开发](docs/development/extensions.md) · [Node.js 兼容性](docs/runtime/node-compatibility.md)
 - [Web 产品对标](docs/research/web-product-comparison.md) · [开发约定](AGENTS.md)
+
+### Web 对话体验
+
+侧栏的模型选择器按 Provider 分组，支持名称搜索与实际配置的图片、推理及上下文能力说明。新会话选择模型，既有模型与工作区配置保持冻结。Composer 可切换普通对话（不提供本地 Agent 工具，仅允许受策略约束的联网读取）和 Agent 模式；仅已声明推理能力的模型支持调整思考档位。推理卡片展示 Provider 实际发送的文本与流式耗时，签名及供应商内部元数据不会下发。最近一轮可在独立分支的回答版本之间切换；长度截断后继续同一 Run，不重放已完成副作用。详见 [Web 对话指南](docs/guides/chat-experience.md)。
 
 ### 联网搜索与网页读取
 

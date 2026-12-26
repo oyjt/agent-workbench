@@ -2,7 +2,8 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
-import type { LanguageModel, ToolSet } from 'ai'
+import type { LanguageModel, ToolSet, ToolLoopAgentSettings } from 'ai'
+import type { ReasoningEffort } from '@agent-workbench/protocol/api'
 import { configSchema, type Config } from '../config/index.ts'
 
 // 直接传入官方 provider 实例，避免字符串模型标识隐式走 AI Gateway。
@@ -47,4 +48,24 @@ export function nativeSearchTool(config: Config): ToolSet[string] | undefined {
     default:
       return undefined
   }
+}
+
+/** 只发送已由模型目录声明的档位，避免给不支持推理控制的模型附加参数。 */
+export function modelReasoning(
+  config: Config | undefined,
+  effort: ReasoningEffort | undefined
+): Pick<ToolLoopAgentSettings<never, ToolSet>, 'reasoning' | 'providerOptions'> {
+  if (effort === undefined) return {}
+  if (!config?.reasoning?.levels.includes(effort)) throw Error('当前模型不支持所选推理档位')
+  // DeepSeek V4 使用 thinking 对象；兼容 SDK 会将额外参数按原名传给 Chat Completions。
+  if (config.reasoning.style === 'deepseek')
+    return {
+      providerOptions: {
+        workbenchCompatible: {
+          thinking: { type: effort === 'none' ? 'disabled' : 'enabled' },
+          ...(effort === 'none' ? {} : { reasoningEffort: effort }),
+        },
+      },
+    }
+  return { reasoning: effort }
 }

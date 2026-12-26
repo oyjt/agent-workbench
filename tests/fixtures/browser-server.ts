@@ -17,6 +17,7 @@ await writeFile(
         provider: 'compatible',
         model: 'browser-mock',
         supportsImages: true,
+        reasoning: { style: 'deepseek', levels: ['none', 'high', 'max'] },
         baseURL: provider.url,
         apiKeyEnv: 'DUMMY_BROWSER_KEY',
       },

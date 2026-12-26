@@ -6,7 +6,8 @@ export const fixtureText = 'version=1\n'
 const fixtureHash = createHash('sha256').update(fixtureText).digest('hex')
 export async function startWebModel() {
   let requests = 0,
-    lastMessages: unknown[] = []
+    lastMessages: unknown[] = [],
+    lastBody: Record<string, unknown> = {}
   const server = createServer(async (req, res) => {
     if (req.url?.startsWith('/search?')) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
@@ -31,6 +32,7 @@ export async function startWebModel() {
     const body = JSON.parse(Buffer.concat(buffers).toString())
     requests++
     lastMessages = body.messages
+    lastBody = body
     const last = body.messages.at(-1)
     if (last?.role === 'user' && String(last.content).includes('并发请求'))
       await new Promise((r) => setTimeout(r, 600))
@@ -42,7 +44,10 @@ export async function startWebModel() {
     const wantsJob = last?.role === 'user' && String(last.content).includes('后台检查')
     const wantsArtifact = last?.role === 'user' && String(last.content).includes('生成文本产物')
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
-    const wantsTool = last?.role === 'user' && String(last.content).includes('工具')
+    const wantsTool =
+      last?.role === 'user' &&
+      String(last.content).includes('工具') &&
+      body.tools?.some((t: { function?: { name?: string } }) => t.function?.name === 'replace_text')
     const call = {
       index: 0,
       id: 'tool_' + requests,
@@ -89,34 +94,52 @@ export async function startWebModel() {
       },
     }
     const wantsMarkdown = last?.role === 'user' && String(last.content).includes('展示 Markdown')
-    const text = wantsMarkdown
-      ? [
-          '## Markdown 验证',
-          '**重点文字** 与中文。',
-          '',
-          '| 项目 | 状态 |',
-          '| --- | --- |',
-          '| 渲染 | 完成 |',
-          '',
-          '`inline`',
-          '',
-          '```typescript',
-          'const result = 42',
-          '```',
-          '',
-          '$x^2+y^2$',
-          '',
-          '```mermaid',
-          'graph TD',
-          'A[开始] --> B[完成]',
-          '```',
-          '',
-          '![远程图片](https://evil.example/pixel.png)',
-          '<img src="https://evil.example/raw.png" onerror="alert(1)">',
-        ].join('\n')
-      : last?.role === 'tool' && String(last.content).includes('方案 B')
-        ? '已选择：方案 B'
-        : '任务完成：已处理'
+    const wantsReasoning = last?.role === 'user' && String(last.content).includes('思考测试')
+    const wantsTruncated =
+      (last?.role === 'user' && String(last.content).includes('截断测试')) ||
+      (last?.role === 'tool' &&
+        body.messages.some(
+          (m: { role: string; content: unknown }) =>
+            m.role === 'user' && String(m.content).includes('工具截断测试')
+        ))
+    const wantsContinuation =
+      last?.role === 'user' && String(last.content).includes('[Workbench 续写]')
+    const wantsVersion = last?.role === 'user' && String(last.content).includes('回答版本测试')
+
+    const text = wantsContinuation
+      ? '后半部分已继续'
+      : wantsTruncated
+        ? '前半部分'
+        : wantsVersion
+          ? '回答版本 ' + requests
+          : wantsMarkdown
+            ? [
+                '## Markdown 验证',
+                '**重点文字** 与中文。',
+                '',
+                '| 项目 | 状态 |',
+                '| --- | --- |',
+                '| 渲染 | 完成 |',
+                '',
+                '`inline`',
+                '',
+                '```typescript',
+                'const result = 42',
+                '```',
+                '',
+                '$x^2+y^2$',
+                '',
+                '```mermaid',
+                'graph TD',
+                'A[开始] --> B[完成]',
+                '```',
+                '',
+                '![远程图片](https://evil.example/pixel.png)',
+                '<img src="https://evil.example/raw.png" onerror="alert(1)">',
+              ].join('\n')
+            : last?.role === 'tool' && String(last.content).includes('方案 B')
+              ? '已选择：方案 B'
+              : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
@@ -128,8 +151,11 @@ export async function startWebModel() {
             ]
           : [
               [{ role: 'assistant' }, null],
+              ...(wantsReasoning && body.thinking?.type === 'enabled'
+                ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
+                : []),
               ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
-              [{}, 'stop'],
+              [{}, wantsTruncated ? 'length' : 'stop'],
             ]
       for (const [delta, finish] of rounds)
         res.write(
@@ -189,6 +215,7 @@ export async function startWebModel() {
   return {
     url: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
     messages: () => lastMessages,
+    body: () => lastBody,
     async close() {
       server.closeAllConnections()
       await new Promise<void>((r) => server.close(() => r()))

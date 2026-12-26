@@ -1,5 +1,6 @@
 import { useRef } from 'react'
-import { FileText, Paperclip, X } from 'lucide-react'
+import { FileText, Paperclip, Plus, X } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
 import {
   maxAttachments,
   maxAttachmentBytes,
@@ -106,18 +107,38 @@ export function AttachmentPicker({
           e.target.value = ''
         }}
       />
-      <Button
-        variant="ghost"
-        type="button"
-        size="icon-sm"
-        className="aw-action"
-        aria-label="添加附件"
-        title="添加附件"
-        disabled={disabled}
-        onClick={() => input.current?.click()}
-      >
-        <Paperclip size={18} />
-      </Button>
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button
+            variant="ghost"
+            type="button"
+            size="icon-sm"
+            className="aw-action"
+            aria-label="输入工具菜单"
+            title="输入工具菜单"
+            disabled={disabled}
+          >
+            <Plus size={19} />
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            sideOffset={4}
+            align="start"
+            className="z-50 min-w-44 rounded-xl border bg-popover p-1 shadow-lg"
+          >
+            <DropdownMenu.Item
+              className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
+              onSelect={() => input.current?.click()}
+            >
+              <Paperclip size={16} /> 添加附件
+            </DropdownMenu.Item>
+            <div className="max-w-52 px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
+              文本、PDF、DOCX、XLSX{supportsImages ? '、图片' : ''}；也可拖放或粘贴文件
+            </div>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     </>
   )
 }
@@ -142,6 +163,13 @@ export function DraftAttachments({
           )}
           <span className="max-w-40 truncate" title={f.payload.name}>
             {f.payload.name}
+            <span className="block text-[11px] text-muted-foreground">
+              {f.preview.extracted
+                ? '已提取文字'
+                : documentMediaTypeForName(f.payload.name)
+                  ? '待发送后解析'
+                  : '已就绪'}
+            </span>
           </span>
           <button
             type="button"

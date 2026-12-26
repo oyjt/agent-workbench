@@ -23,7 +23,14 @@ import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore } from '@agent-workbench/core/storage/index'
 import { attachmentPayloadSchema, maxAttachments } from '@agent-workbench/protocol/attachments'
 import { prepareUserContent, inspectUserMessage } from '@agent-workbench/core/agent/attachments'
-import type { Entry, Transcript } from '@agent-workbench/protocol/api'
+import {
+  chatModeSchema,
+  reasoningEffortSchema,
+  type Entry,
+  type Transcript,
+} from '@agent-workbench/protocol/api'
+import { stableHash } from '@agent-workbench/core/agent/prompt'
+import { modelReasoning } from '@agent-workbench/core/providers/index'
 import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
 import { searchWeb } from '@agent-workbench/core/tools/web-search'
@@ -38,14 +45,20 @@ const inputSchema = z.discriminatedUnion('action', [
       text: z.string().trim().max(32_000),
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
       searchMode: searchModeSchema.optional(),
+      chatMode: chatModeSchema.default('agent'),
+      reasoning: reasoningEffortSchema.optional(),
     })
     .strict()
     .refine((v) => !!v.text || !!v.attachments?.length, '至少输入消息或附件'),
   z.object({ action: z.literal('resume') }).strict(),
 ])
 
-// 历史只从可信 SQLite 读取；不下发供应商元数据、密钥或推理内容。
-export function visibleHistory(messages: ModelMessage[]): Entry[] {
+// 历史只从 SQLite 读取；仅公开模型实际返回的文本推理，不下发签名或供应商元数据。
+export function visibleHistory(
+  messages: ModelMessage[],
+  timings = new Map<string, number>()
+): Entry[] {
+  let reasoningOrdinal = 0
   const entries: Entry[] = messages.flatMap((message, messageIndex) => {
     if (message.role === 'user' && Array.isArray(message.content)) {
       const { text, attachments } = inspectUserMessage(message)
@@ -57,7 +70,8 @@ export function visibleHistory(messages: ModelMessage[]): Entry[] {
             {
               role:
                 message.role === 'user' &&
-                message.content.startsWith('[Workbench 当前运行上下文数据')
+                (message.content.startsWith('[Workbench 当前运行上下文数据') ||
+                  message.content.startsWith('[Workbench 续写]'))
                   ? 'context'
                   : message.role,
               text: message.content,
@@ -67,11 +81,22 @@ export function visibleHistory(messages: ModelMessage[]): Entry[] {
         : []
     return message.content.flatMap((part) => {
       if (part.type === 'text') return [{ role: message.role, text: part.text, messageIndex }]
+      if (part.type === 'reasoning' && part.text)
+        return [
+          {
+            role: 'reasoning',
+            text: part.text,
+            messageIndex,
+            durationMs: timings.get(reasoningOrdinal++ + ':' + stableHash(part.text)),
+            reasoningState: 'done',
+          },
+        ]
       if (part.type === 'tool-call')
         return [
           {
             role: 'tool',
             text: '调用 ' + part.toolName,
+            toolState: 'input-available',
             input: part.input,
             callId: part.toolCallId,
           },
@@ -104,6 +129,11 @@ export function visibleHistory(messages: ModelMessage[]): Entry[] {
       if (call) {
         call.output = entry.output
         const result = entry.output as { type?: string } | null
+        call.toolState = result?.type?.startsWith('error')
+          ? 'output-error'
+          : result?.type === 'execution-denied'
+            ? 'output-denied'
+            : 'output-available'
         call.text =
           '工具 ' +
           entry.text.slice(3) +
@@ -121,11 +151,77 @@ export function visibleHistory(messages: ModelMessage[]): Entry[] {
   return merged
 }
 
+function actualUser(message: ModelMessage) {
+  return (
+    message.role === 'user' &&
+    !(
+      typeof message.content === 'string' &&
+      (message.content.startsWith('[Workbench 当前运行上下文数据') ||
+        message.content.startsWith('[Workbench 续写]'))
+    )
+  )
+}
+function questionIdentity(message: ModelMessage | undefined) {
+  if (message?.role !== 'user' || !actualUser(message)) return undefined
+  const { text, payloads } = inspectUserMessage(message)
+  return stableHash([text, payloads])
+}
+function responseVersions(store: AppStore, id: string) {
+  const history = store.history(id),
+    index = history.findLastIndex(actualUser)
+  const answered = (messages: ModelMessage[], from: number) =>
+    messages
+      .slice(from + 1)
+      .some(
+        (message) =>
+          message.role === 'assistant' &&
+          (typeof message.content === 'string'
+            ? !!message.content
+            : message.content.some((part) => part.type === 'text' && !!part.text))
+      )
+  if (index < 0 || !answered(history, index)) return
+  const question = questionIdentity(history[index])
+  const origin = { session: id, messageIndex: index }
+  const current = store.session(id)
+  if (
+    current.parentSession &&
+    current.parentMessage !== undefined &&
+    index === history.findIndex((message, i) => i >= current.parentMessage! && actualUser(message))
+  ) {
+    try {
+      const parent = store.history(current.parentSession)
+      if (questionIdentity(parent[current.parentMessage]) === question) {
+        origin.session = current.parentSession
+        origin.messageIndex = current.parentMessage
+      }
+    } catch {
+      /* 原分支被独立删除后仍可继续使用当前会话 */
+    }
+  }
+  const sessions = [
+    origin.session,
+    ...store.replyBranches(origin.session, origin.messageIndex),
+  ].filter((session, i) => {
+    if (i === 0) return true
+    const messages = store.history(session)
+    const userIndex = messages.findIndex(
+      (message, j) => j >= origin.messageIndex && actualUser(message)
+    )
+    return (
+      userIndex >= 0 &&
+      questionIdentity(messages[userIndex]) === question &&
+      answered(messages, userIndex)
+    )
+  })
+  return sessions.length > 1 && sessions.includes(id) ? { sessions, origin } : undefined
+}
+
 export async function mountChat(app: Hono, store: AppStore = openStore()) {
   let catalog = await ExecutionCatalog.build(process.env)
   let harnessInfo = catalog.harnessConfig()
   const environments = new Map<string, Promise<Environment>>()
   let closing = false
+  const stopRequested = new Set<string>()
   const starting = new Map<string, Promise<void>>(),
     running = new Map<string, AbortController>(),
     settling = new Map<string, Promise<void>>()
@@ -178,7 +274,29 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
         : []
     const sources = store.webSources(id)
-    const history = visibleHistory(messages)
+    const history = visibleHistory(messages, store.reasoningTimings(id))
+    for (const entry of history) {
+      if (entry.role !== 'tool' || entry.toolState !== 'input-available') continue
+      const approval =
+        'approvals' in state
+          ? state.approvals?.find((a) => a.toolCallId === entry.callId)
+          : undefined
+      entry.toolState = approval
+        ? approval.decision === undefined
+          ? 'approval-requested'
+          : 'approval-responded'
+        : state.status === 'running'
+          ? 'input-available'
+          : 'interrupted'
+      const label = approval
+        ? approval.decision === undefined
+          ? '等待审批'
+          : '审批已记录'
+        : state.status === 'running'
+          ? '执行中'
+          : '结果待核实'
+      entry.text = '工具 ' + entry.text.slice(3) + ' · ' + label
+    }
     // 来源仅来自真实工具/provider 事件，不把模型生成的 URL 当作已核验来源。
     for (const group of sources.toReversed()) {
       const position = history.findIndex(
@@ -201,6 +319,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       readOnly,
       resumeTools,
       history,
+      responseVersions:
+        state.status === 'idle' || readOnly ? responseVersions(store, id) : undefined,
       usage: store.usage(id),
       runs,
       plan: runs[0]?.plan ?? [],
@@ -506,6 +626,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   app.post('/api/sessions/:id/stop', (c) => {
     const id = check(c.req.param('id'))
+    if (starting.has(id)) stopRequested.add(id)
     running.get(id)?.abort()
     return c.json(detail(id))
   })
@@ -524,6 +645,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     )
     try {
       const profile = profileFor(id)!
+      if (body.action === 'send') modelReasoning(profile.profile.config, body.reasoning)
       const env = await environment(id, profile)
       if (
         (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==
@@ -540,13 +662,15 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
                 body.attachments ?? [],
                 profile.profile.supportsImages === true
               ),
-              await contextForTurn(store, id, env),
-              body.searchMode ?? catalog.search.mode
+              body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+              body.searchMode ?? catalog.search.mode,
+              { chatMode: body.chatMode, reasoning: body.reasoning }
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
       const abort = new AbortController()
       running.set(id, abort)
+      if (stopRequested.delete(id)) abort.abort()
       let detached = false
       const stream = new ReadableStream<TextStreamPart<ToolSet>>({
         start(controller) {
@@ -554,7 +678,15 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           const emit = (part: TextStreamPart<ToolSet>) => {
             if (!detached)
               try {
-                controller.enqueue(part)
+                // SDK 的签名、加密思考内容留在 server；只传 reasoning 文本事件。
+                if (part.type === 'reasoning-file') return
+                if (
+                  part.type === 'reasoning-start' ||
+                  part.type === 'reasoning-end' ||
+                  part.type === 'reasoning-delta'
+                )
+                  controller.enqueue({ ...part, providerMetadata: undefined })
+                else controller.enqueue(part)
               } catch {
                 detached = true
               }
@@ -593,7 +725,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         stream: toUIMessageStream({
           stream,
           tools: env.tools,
-          sendReasoning: false,
+          sendReasoning: true,
           sendSources: true,
           onError: () => '运行中断，请查看会话状态',
         }),
@@ -602,6 +734,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       })
     } finally {
       starting.delete(id)
+      stopRequested.delete(id)
       ready()
     }
   })
