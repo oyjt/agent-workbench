@@ -126,3 +126,8 @@ MIT License。
 配置持久化到数据目录 `presets.json`，不写入密钥；修改预设后旧会话绑定不匹配则仅可读。
 模型分支继承原预设，不重放审批或工具。服务启动时按工作区最多检查四种预设的真实工具指纹，
 非默认组合初始化后立即关闭，执行时再打开；显式名单无 MCP 工具则不打开 MCP。
+
+
+### Agent Evaluation
+
+`pnpm eval` 运行无付费的确定性 SDK/真实本地协议和故障恢复评测，输出逐场景真实执行指标。真实模型评测需用户明确同意可能计费并选择已保存模型配置：`pnpm eval:live --confirm-paid --profile <ID>`，默认不进入 CI。仅发送合成测试材料，不访问用户真实工作区；额外原生搜索需显式 `--native-search` 且已有授权。见 [评测基线与范围](docs/research/agent-evaluation-v10.md)。
