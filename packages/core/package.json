@@ -45,6 +45,7 @@
     "./agent/prompt": "./src/agent/prompt.ts",
     "./config/index": "./src/config/index.ts",
     "./config/search": "./src/config/search.ts",
+    "./config/managed-tools": "./src/config/managed-tools.ts",
     "./config/workspaces": "./src/config/workspaces.ts",
     "./extensions/index": "./src/extensions/index.ts",
     "./mcp/index": "./src/mcp/index.ts",

@@ -71,7 +71,8 @@ await writeFile(
   })
 )
 const skills = join(dir, 'skills'),
-  mcpConfig = join(dir, 'mcp.json')
+  mcpConfig = join(dir, 'mcp.json'),
+  mcpInstall = join(dir, 'mcp-install.json')
 await mkdir(join(skills, 'browser-skill'), { recursive: true })
 await mkdir(join(skills, 'invalid-skill'), { recursive: true })
 await mkdir(join(skills, 'document-generation'), { recursive: true })
@@ -90,6 +91,21 @@ await writeFile(
     servers: [
       {
         name: 'fixture',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
+        env: {},
+      },
+    ],
+  })
+)
+// 管理安装候选仅来自此本地可信清单；未暂存/重启前不会启动。
+await writeFile(
+  mcpInstall,
+  JSON.stringify({
+    servers: [
+      {
+        name: 'managed-fixture',
         transport: 'stdio',
         command: process.execPath,
         args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
@@ -120,6 +136,7 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     }),
     AGENT_SEARCH_PROVIDER: 'native',
     AGENT_MCP_CONFIG: mcpConfig,
+    AGENT_MCP_INSTALL_FILE: mcpInstall,
     AGENT_SKILLS_DIR: skills,
     AGENT_EXTENSIONS: '',
     AGENT_TRUST_LOCAL_EXTENSIONS: '',

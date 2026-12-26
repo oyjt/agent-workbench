@@ -19,6 +19,7 @@ import {
   allowsTool,
   type PresetId,
 } from '@agent-workbench/core/presets/index'
+import type { ManagedRuntime } from '@agent-workbench/core/config/managed-tools'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
@@ -89,7 +90,8 @@ export class ExecutionCatalog {
   static async build(
     env: NodeJS.ProcessEnv,
     models = loadProfiles(env),
-    workspaces = loadWorkspaces(env)
+    workspaces = loadWorkspaces(env),
+    active?: ManagedRuntime
   ) {
     const catalog = new ExecutionCatalog(models, workspaces, env)
     try {
@@ -102,7 +104,7 @@ export class ExecutionCatalog {
             { ...env, AGENT_PRESET: preset, AGENT_PRESETS_JSON: JSON.stringify(catalog.presets) },
             workspace
           )
-          const initial = await openEnvironment(profileEnvironment(base, defaultModel))
+          const initial = await openEnvironment(profileEnvironment(base, defaultModel), active)
           catalog.prototypes.set(key(defaultModel.id, workspace.id, preset), initial)
           const toolTypes = Object.fromEntries(
             Object.entries(initial.tools).map(([name, definition]) => [name, definition.type])

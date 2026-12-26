@@ -18,6 +18,7 @@ import {
   loadPresetSettings,
   resolvePreset,
 } from '@agent-workbench/core/presets/index'
+import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat, contextForTurn } from '@agent-workbench/core/agent/chat'
 import { runLimits } from '@agent-workbench/core/agent/limits'
@@ -84,7 +85,15 @@ async function main() {
     config = profile.config,
     model = createModel(config),
     budget = contextBudget(runtimeEnv.AGENT_CONTEXT_CHARS)
-  let environment = await openEnvironment(runtimeEnv)
+  const installations = await ManagedInstallations.open(runtimeEnv)
+  let environment: Awaited<ReturnType<typeof openEnvironment>>
+  try {
+    environment = await openEnvironment(runtimeEnv, installations.active)
+  } catch (error) {
+    if (!installations.disableActive()) throw error
+    environment = await openEnvironment(runtimeEnv, installations.active)
+  }
+  if (installations.activationIssue) console.warn(installations.activationIssue)
   const store = openStore()
   let session = values.session || process.env.AGENT_SESSION || 'default'
   let scope = await sessionScope(config, environment.tools, runtimeEnv, environment.harness?.scope)
@@ -297,7 +306,7 @@ async function main() {
             continue
           }
           await environment.close()
-          environment = await openEnvironment(runtimeEnv)
+          environment = await openEnvironment(runtimeEnv, installations.active)
           scope = await sessionScope(
             config,
             environment.tools,

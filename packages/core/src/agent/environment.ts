@@ -9,7 +9,8 @@ import {
 import { stableHash } from './prompt.ts'
 import type { ToolSet } from 'ai'
 import { builtinTools } from '../tools/builtin.ts'
-import { discoverSkills } from '../skills/index.ts'
+import { ManagedInstallations, type ManagedRuntime } from '../config/managed-tools.ts'
+import { discoverSkills, managedSkills } from '../skills/index.ts'
 import { openMcp } from '../mcp/index.ts'
 import { readPolicy, permission, registeredPermission, pathPermission } from '../policy/index.ts'
 import { Workspace, workspaceConfig } from '../workspace/index.ts'
@@ -19,7 +20,11 @@ import { loadSearchSettings } from '../config/search.ts'
 import { webFetchTool } from '../tools/web-fetch.ts'
 import { globalRules } from '../workspace/rules.ts'
 
-export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
+export async function openEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+  active?: ManagedRuntime
+) {
+  active ??= (await ManagedInstallations.open(env)).active
   env = { ...env, AGENT_PRESETS_JSON: JSON.stringify(loadPresetSettings(env)) }
   runLimits(env)
   const customization = configuredPreset(env)
@@ -55,8 +60,18 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
     const dirs = restrictedPaths
       ? []
       : [...(env.AGENT_SKILLS_DIR ? [env.AGENT_SKILLS_DIR] : []), ...extensions.skillDirectories]
-    if (dirs.length) {
+    if (dirs.length || (!restrictedPaths && active.skills.length)) {
       discovered = await Promise.all(dirs.map(discoverSkills))
+      if (!restrictedPaths && active.skills.length) {
+        const installed = managedSkills(active.skills)
+        if (
+          installed.metadata.some((skill) =>
+            discovered.some((source) => source.validation.some((s) => s.name === skill.name))
+          )
+        )
+          throw Error('受管技能与外部目录名称冲突')
+        discovered.push(installed)
+      }
       const skills = discovered
         .flatMap((s) => s.metadata)
         .filter((s) => !customization.skills || customization.skills.includes(s.name))
@@ -86,11 +101,11 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
     }
     if (
       !restrictedPaths &&
-      env.AGENT_MCP_CONFIG &&
+      (env.AGENT_MCP_CONFIG || active.mcp.length) &&
       preset.tools !== 'no-external' &&
       (!customization.tools || customization.tools.some((n) => n.startsWith('mcp_')))
     ) {
-      mcp = await openMcp(env.AGENT_MCP_CONFIG)
+      mcp = await openMcp(env.AGENT_MCP_CONFIG, active.mcp)
       Object.assign(tools, mcp.tools)
     }
     for (const [name, definition] of Object.entries(extensions.tools)) {
@@ -174,6 +189,12 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         tools: server.tools.filter((t) => Object.hasOwn(tools, t.name)),
       }))
       .filter((server) => !customization.tools || server.tools.length)
+    const skillFingerprints = Object.hasOwn(tools, 'load_skill')
+      ? discovered
+          .flatMap((s) => s.fingerprints)
+          .filter((s) => !customization.skills || customization.skills.includes(s.name))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : []
     const harness = {
       preset,
       search,
@@ -186,6 +207,8 @@ export async function openEnvironment(env: NodeJS.ProcessEnv = process.env) {
         sections,
         search,
         ...(Object.keys(customization).length ? [customization] : []),
+        ...(active.fingerprint ? ['managed:' + active.fingerprint] : []),
+        ...(skillFingerprints.length ? [skillFingerprints] : []),
       ]),
       env,
       workspaceBrowser: workspace

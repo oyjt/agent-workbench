@@ -1,0 +1,328 @@
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { access, lstat, mkdir, open, realpath, readdir, unlink } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { z } from 'zod'
+import { dataDirectory, writeCatalog } from './catalog-file.ts'
+import { parseMcpConfig, readMcpConfig, type McpDefinition } from '../mcp/index.ts'
+import { parseSkillText } from '../skills/index.ts'
+import { readBoundedText } from '../tools/safe-files.ts'
+import { stableHash } from '../agent/prompt.ts'
+import type {
+  InstallationChange,
+  InstallationEntry,
+  InstallationState,
+  SkillInstallPreview,
+} from '@agent-workbench/protocol/search'
+
+const hash = z.string().regex(/^[a-f0-9]{64}$/)
+const name = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
+const base = { name, digest: hash }
+const record = z
+  .object({
+    version: z.literal(1),
+    mcp: z.array(z.object(base).strict()).max(8),
+    skills: z.array(z.object({ ...base, content: z.string().min(1).max(32_000) }).strict()).max(8),
+  })
+  .strict()
+  .refine(
+    (v) =>
+      new Set(v.mcp.map((x) => x.name)).size === v.mcp.length &&
+      new Set(v.skills.map((x) => x.name)).size === v.skills.length
+  )
+type Catalog = z.infer<typeof record>
+const empty = (): Catalog => ({ version: 1, mcp: [], skills: [] })
+const maxBytes = 512 * 1024
+const mcpDigest = (value: McpDefinition) => stableHash(value)
+const credential =
+  /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[A-Z0-9]{16})\b|(?:api[ _-]?key|password|secret|token|密码|密钥)[\s"']*[:=：]\s*["']?[^\s"']{3,}|https?:\/\/[^\s/@:]+:[^\s/@]+@)/i
+const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
+// 用户配置的数据目录可位于系统路径别名（macOS /tmp 等）；锁定实际目录，受管文件本身仍拒绝链接。
+async function canonicalDirectory(path: string): Promise<string> {
+  try {
+    return await realpath(path)
+  } catch (error) {
+    if (!missing(error) || dirname(path) === path) throw error
+    return join(await canonicalDirectory(dirname(path)), basename(path))
+  }
+}
+
+export type ManagedRuntime = { mcp: McpDefinition[]; skills: string[]; fingerprint?: string }
+function validateSkill(content: string) {
+  if (credential.test(content)) throw Error('技能正文疑似包含敏感凭据')
+  return parseSkillText(content)
+}
+function validateCatalog(value: unknown) {
+  const result = record.parse(value)
+  for (const skill of result.skills) {
+    const parsed = validateSkill(skill.content)
+    if (parsed.name !== skill.name || parsed.digest !== skill.digest)
+      throw Error('受管技能内容指纹不符')
+  }
+  return result
+}
+/** 可信安装清单只从管理员显式设置的本地正常文件读取；不接受客户端路径。 */
+async function loadManifest(env: NodeJS.ProcessEnv): Promise<McpDefinition[]> {
+  if (!env.AGENT_MCP_INSTALL_FILE) return []
+  const requested = resolve(env.AGENT_MCP_INSTALL_FILE)
+  const root = await realpath(dirname(requested))
+  const path = join(root, basename(requested))
+  const definitions = parseMcpConfig(JSON.parse(await readBoundedText(root, path, 64_000))).servers
+  for (const item of definitions) {
+    if (
+      item.transport === 'stdio' &&
+      (!isAbsolute(item.command) ||
+        /^(?:npx|npm|pnpm|pnpx|yarn|bunx|uvx|pipx|pip|git|curl|wget|sh|bash|zsh|fish|cmd|powershell|pwsh|wsl|env|sudo|doas|xargs|busybox|timeout|nice|nohup|su|script)(?:\.exe|\.cmd)?$/i.test(
+          basename(item.command)
+        ) ||
+        item.args.some((arg) => /^(?:-e|-c|-p|--eval(?:=|$)|--print(?:=|$))/i.test(arg)))
+    )
+      throw Error('受管 stdio 仅接受可信清单中的已安装绝对路径程序，不支持安装器、Shell 或内联脚本')
+  }
+  for (const item of definitions)
+    if (item.transport === 'stdio') {
+      const actual = await realpath(item.command)
+      if (actual !== resolve(item.command) || !(await lstat(actual)).isFile())
+        throw Error('受管 stdio 必须使用实际已安装可执行文件路径')
+      await access(actual, constants.X_OK)
+    }
+  return definitions
+}
+async function externalMcpNames(env: NodeJS.ProcessEnv) {
+  return env.AGENT_MCP_CONFIG
+    ? (await readMcpConfig(env.AGENT_MCP_CONFIG)).config.servers.map((s) => s.name)
+    : []
+}
+async function externalSkillNames(env: NodeJS.ProcessEnv) {
+  return env.AGENT_SKILLS_DIR ? await readdir(await realpath(env.AGENT_SKILLS_DIR)) : []
+}
+const mcSource = 'AGENT_MCP_INSTALL_FILE · 本地可信清单'
+
+export class ManagedInstallations {
+  private readonly env: NodeJS.ProcessEnv
+  private readonly root: string
+  private runtime: ManagedRuntime
+  private activeCatalog: Catalog
+  private activationError?: string
+  private constructor(
+    env: NodeJS.ProcessEnv,
+    root: string,
+    active: ManagedRuntime,
+    activeCatalog: Catalog,
+    activationError?: string
+  ) {
+    this.env = env
+    this.root = root
+    this.runtime = active
+    this.activeCatalog = activeCatalog
+    this.activationError = activationError
+  }
+  get active() {
+    return this.runtime
+  }
+  get activationIssue() {
+    return this.activationError
+  }
+  /** 启动阶段发现连接或扩展冲突时，关闭部分环境后仅允许一次外部配置回退。 */
+  disableActive() {
+    if (!this.runtime.fingerprint) return false
+    this.runtime = { mcp: [], skills: [] }
+    this.activeCatalog = empty()
+    this.activationError = '受管集合启动失败，本次仅启用原外部配置；请核对、卸载或重新确认后重启'
+    return true
+  }
+  static async open(env: NodeJS.ProcessEnv = process.env) {
+    const root = await canonicalDirectory(resolve(dataDirectory(env))),
+      initial = await ManagedInstallations.read(root)
+    let active: ManagedRuntime = { mcp: [], skills: [] },
+      activeCatalog = empty(),
+      activationError: string | undefined
+    try {
+      if (initial.mcp.length || initial.skills.length) {
+        const manifest = initial.mcp.length ? await loadManifest(env) : []
+        const extMcp = initial.mcp.length ? await externalMcpNames(env) : [],
+          extSkill = initial.skills.length ? await externalSkillNames(env) : []
+        const definitions = initial.mcp.map((item) => {
+          const def = manifest.find((x) => x.name === item.name)
+          if (!def || mcpDigest(def) !== item.digest || extMcp.includes(item.name))
+            throw Error('受管 MCP 来源已变化或名称冲突')
+          return def
+        })
+        if (
+          definitions.length + extMcp.length > 8 ||
+          initial.skills.some((item) => extSkill.includes(item.name))
+        )
+          throw Error('受管工具与外部配置冲突')
+        active = {
+          mcp: definitions,
+          skills: initial.skills.map((s) => s.content),
+          fingerprint: stableHash(initial),
+        }
+        activeCatalog = initial
+      }
+    } catch {
+      // 无法验证任一待激活项时，整个受管集合拒绝启动；外部配置仍不受影响。
+      activationError =
+        '受管安装来源已变化或名称冲突；本次未激活受管集合，请核对清单后重新安装或卸载'
+    }
+    return new ManagedInstallations({ ...env }, root, active, activeCatalog, activationError)
+  }
+  private static async assertRoot(root: string, create = false) {
+    if (create) await mkdir(root, { recursive: true, mode: 0o700 })
+    try {
+      const info = await lstat(root)
+      if (!info.isDirectory() || info.isSymbolicLink() || (await realpath(root)) !== root)
+        throw Error('受管安装目录不安全')
+    } catch (error) {
+      if (!create && missing(error)) return false
+      throw error
+    }
+    return true
+  }
+  private static async read(root: string): Promise<Catalog> {
+    if (!(await this.assertRoot(root))) return empty()
+    const path = join(root, 'managed-tools.json')
+    try {
+      return validateCatalog(JSON.parse(await readBoundedText(root, path, maxBytes)))
+    } catch (error) {
+      if (missing(error)) return empty()
+      throw error
+    }
+  }
+  previewSkill(content: string): SkillInstallPreview {
+    const parsed = validateSkill(content)
+    return {
+      kind: 'skill',
+      name: parsed.name,
+      digest: parsed.digest,
+      description: parsed.description,
+      source: 'SKILL.md',
+      active: false,
+      installed: false,
+      content,
+    }
+  }
+  async state(): Promise<InstallationState> {
+    const pending = await ManagedInstallations.read(this.root)
+    let manifest: McpDefinition[] = [],
+      manifestError: string | undefined
+    try {
+      manifest = await loadManifest(this.env)
+    } catch {
+      manifestError = '可信 MCP 清单不可读取或校验失败'
+    }
+    const entry = (
+      item: { name: string; digest: string },
+      kind: 'mcp' | 'skill',
+      installed: boolean,
+      active: boolean
+    ): InstallationEntry => {
+      const def =
+        kind === 'mcp'
+          ? manifest.find((s) => s.name === item.name && mcpDigest(s) === item.digest)
+          : undefined
+      const skill =
+        kind === 'skill'
+          ? [...pending.skills, ...this.activeCatalog.skills].find(
+              (s) => s.name === item.name && s.digest === item.digest
+            )
+          : undefined
+      return {
+        kind,
+        name: item.name,
+        digest: item.digest,
+        source: kind === 'mcp' ? mcSource : 'SKILL.md',
+        active,
+        installed,
+        ...(def
+          ? {
+              transport: def.transport,
+              ...(def.transport === 'http' ? { endpoint: new URL(def.url).hostname } : {}),
+            }
+          : {}),
+        ...(skill ? { description: validateSkill(skill.content).description } : {}),
+      }
+    }
+    const entries = (kind: 'mcp' | 'skill') => {
+      const key = kind === 'mcp' ? 'mcp' : 'skills'
+      const all = new Map(
+        [...this.activeCatalog[key], ...pending[key]].map((x) => [x.name + ':' + x.digest, x])
+      )
+      return [...all.values()].map((item) =>
+        entry(
+          item,
+          kind,
+          pending[key].some((v) => v.name === item.name && v.digest === item.digest),
+          this.activeCatalog[key].some((v) => v.name === item.name && v.digest === item.digest)
+        )
+      )
+    }
+    return {
+      revision: stableHash(pending),
+      restartRequired: stableHash(pending) !== stableHash(this.activeCatalog),
+      manifestConfigured: !!this.env.AGENT_MCP_INSTALL_FILE,
+      activationError: this.activationError,
+      manifestError,
+      mcp: entries('mcp'),
+      skills: entries('skill'),
+      candidates: manifest
+        .filter((def) => !pending.mcp.some((x) => x.name === def.name))
+        .map((def) =>
+          entry(
+            { name: def.name, digest: mcpDigest(def) },
+            'mcp',
+            false,
+            this.activeCatalog.mcp.some((x) => x.name === def.name && x.digest === mcpDigest(def))
+          )
+        ),
+    }
+  }
+  async change(input: InstallationChange) {
+    await ManagedInstallations.assertRoot(this.root, true)
+    const lock = join(this.root, 'managed-tools.lock')
+    const handle = await open(lock, 'wx', 0o600)
+    try {
+      const pending = await ManagedInstallations.read(this.root)
+      if (stableHash(pending) !== input.revision) throw Error('受管安装清单已变化，请重新预览')
+      const target = input.kind === 'mcp' ? pending.mcp : pending.skills
+      if (input.action === 'uninstall') {
+        if (!target.some((v) => v.name === input.name && v.digest === input.digest))
+          throw Error('只可卸载已确认的受管条目')
+        if (input.kind === 'mcp') pending.mcp = pending.mcp.filter((v) => v.name !== input.name)
+        else pending.skills = pending.skills.filter((v) => v.name !== input.name)
+      } else {
+        if (target.some((v) => v.name === input.name)) throw Error('拒绝覆盖现有安装')
+        if (input.kind === 'mcp') {
+          const manifest = await loadManifest(this.env),
+            external = await externalMcpNames(this.env)
+          const def = manifest.find((v) => v.name === input.name)
+          if (
+            !def ||
+            mcpDigest(def) !== input.digest ||
+            external.includes(input.name) ||
+            pending.mcp.length + external.length >= 8
+          )
+            throw Error('MCP 可信来源、名称或容量校验失败')
+          pending.mcp.push({ name: input.name, digest: input.digest })
+        } else {
+          const preview = this.previewSkill(input.content)
+          if (
+            preview.name !== input.name ||
+            preview.digest !== input.digest ||
+            (await externalSkillNames(this.env)).includes(input.name)
+          )
+            throw Error('技能内容指纹或名称冲突')
+          pending.skills.push({ name: input.name, digest: input.digest, content: input.content })
+        }
+      }
+      validateCatalog(pending)
+      if (Buffer.byteLength(JSON.stringify(pending, null, 2) + '\n') > maxBytes)
+        throw Error('受管清单过大')
+      await ManagedInstallations.assertRoot(this.root)
+      writeCatalog(join(this.root, 'managed-tools.json'), pending)
+    } finally {
+      await handle.close()
+      await unlink(lock)
+    }
+    return this.state()
+  }
+}

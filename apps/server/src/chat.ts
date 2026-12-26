@@ -10,6 +10,8 @@ import {
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
+import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
+import { installationChangeSchema } from '@agent-workbench/protocol/search'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { streamChat, contextForTurn, type Environment } from '@agent-workbench/core/agent/chat'
 import { parseProfiles, publicProfile, saveModelSettings } from '@agent-workbench/core/config/index'
@@ -270,7 +272,15 @@ function responseVersions(store: AppStore, id: string) {
 }
 
 export async function mountChat(app: Hono, store: AppStore = openStore()) {
-  let catalog = await ExecutionCatalog.build(process.env)
+  const installations = await ManagedInstallations.open(process.env)
+  let catalog: ExecutionCatalog
+  try {
+    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+  } catch (error) {
+    if (!installations.disableActive()) throw error
+    // 部分连接由 ExecutionCatalog.build/openEnvironment 关闭；不再重试受管服务。
+    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+  }
   let harnessInfo = catalog.harnessConfig()
   const environments = new Map<string, Promise<Environment>>()
   let closing = false
@@ -312,10 +322,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const env = catalog.take(profile)
       environments.set(
         id,
-        (env ? Promise.resolve(env) : openEnvironment(profile.env)).catch((error) => {
-          environments.delete(id)
-          throw error
-        })
+        (env ? Promise.resolve(env) : openEnvironment(profile.env, installations.active)).catch(
+          (error) => {
+            environments.delete(id)
+            throw error
+          }
+        )
       )
     }
     return await environments.get(id)!
@@ -508,6 +520,33 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   const managementSelection = (session?: string) =>
     (session ? profileFor(idSchema.parse(session)) : catalog.select())?.management
+  app.get('/api/tools/installations', async (c) => c.json(await installations.state()))
+  app.post('/api/tools/installations/skills/preview', async (c) => {
+    const { content } = z
+      .object({ content: z.string().min(1).max(32_000) })
+      .strict()
+      .parse(await c.req.json())
+    return c.json(installations.previewSkill(content))
+  })
+  app.post('/api/tools/installations/change', async (c) => {
+    const input = installationChangeSchema.parse(await c.req.json())
+    if (closing || configuring || diagnostic || starting.size || running.size)
+      return c.json({ error: '请先结束当前操作再暂存安装变更' }, 409)
+    try {
+      if (input.action === 'install' && input.kind === 'skill') {
+        const known = catalog
+          .select()
+          ?.management?.skills.some((skill) => skill.name === input.name)
+        const installed = (await installations.state()).skills.some(
+          (skill) => skill.name === input.name && skill.active
+        )
+        if (known && !installed) throw Error('技能名称与已注册外部技能冲突')
+      }
+      return c.json(await installations.change(input))
+    } catch {
+      return c.json({ error: '安装清单、来源版本、权限或名称校验失败，请重新预览' }, 409)
+    }
+  })
   app.get('/api/tools/management', (c) => {
     const details = managementSelection(c.req.query('session'))
     return c.json({ mcp: details?.mcp ?? [], skills: details?.skills ?? [] })
@@ -615,7 +654,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           AGENT_PRESETS_JSON: JSON.stringify(presets),
         },
         models,
-        workspaces
+        workspaces,
+        installations.active
       )
       try {
         if (closing) throw Error('服务正在关闭')
