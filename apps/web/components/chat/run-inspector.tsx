@@ -39,15 +39,23 @@ function TimelineRow({ event }: { event: RunEvent }) {
               {new Date(event.createdAt).toLocaleTimeString('zh-CN')}
             </time>
           </div>
-          <div className="text-xs text-muted-foreground break-all">
-            {item.detail && <span>{item.detail} · </span>}
-            {item.duration !== undefined && (
-              <span>{item.duration === null ? '耗时未知' : item.duration + ' ms'} · </span>
-            )}
-            <span>{event.type}</span>
-          </div>
+          {(item.detail || item.duration !== undefined) && (
+            <div className="text-xs text-muted-foreground break-words">
+              {item.detail && (
+                <span>
+                  {item.detail}
+                  {item.duration !== undefined ? ' · ' : ''}
+                </span>
+              )}
+              {item.duration !== undefined && (
+                <span>
+                  {item.duration === null ? '耗时未知' : Math.round(item.duration) + ' ms'}
+                </span>
+              )}
+            </div>
+          )}
         </summary>
-        {expanded && <CodeOutput value={event.data} />}
+        {expanded && <CodeOutput value={event.data} title={event.type} />}
       </details>
     </li>
   )

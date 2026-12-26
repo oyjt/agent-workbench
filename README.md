@@ -2,7 +2,7 @@
 
 本地优先的多模型通用 Agent 工作台。基于 Vercel AI SDK 7、TypeScript、Node.js、SQLite，统一 CLI 与 Web 的模型调用、工具执行、持久化和人工审批。
 
-> 当前开发版本 v0.8.0。面向受信任的本地工作环境，不默认开放公网。
+> 当前开发版本 v0.9.0。面向受信任的本地工作环境，不默认开放公网。
 
 ## 快速开始
 
@@ -14,7 +14,7 @@ pnpm web
 # 浏览器访问 http://127.0.0.1:3210
 ```
 
-右上角「设置」配置模型与工作区，无模型时也可打开设置。模型支持 OpenAI Chat、OpenAI Responses、Anthropic、Google 和 OpenAI Compatible；服务端自动读取 `.env`，API Key 只以环境变量名引用，不返回浏览器，也不写入模型目录。单次模型输出默认 32768 Tokens；可在模型设置覆盖，或选择 SDK / 供应商默认。原有累计运行预算独立生效。
+左下角「设置」配置模型与工作区，无模型时也可打开设置。模型支持 OpenAI Chat、OpenAI Responses、Anthropic、Google 和 OpenAI Compatible；服务端自动读取 `.env`，API Key 只以环境变量名引用，不返回浏览器，也不写入模型目录。单次模型输出默认 32768 Tokens；可在模型设置覆盖，或选择 SDK / 供应商默认。原有累计运行预算独立生效。
 
 ```bash
 cp .env.example .env
@@ -28,12 +28,14 @@ pnpm chat --help
 ## 功能
 
 - **对话界面**：统一双栏布局、可折叠侧栏、独立配色和明暗模式、流式 Markdown、单条回复 Markdown 下载、代码复制下载、KaTeX 公式、Mermaid、中文排版、安全图片策略。
+- **真实文件变更**：内置创建/修改工具审批前显示 SHA 绑定的拟议 Diff，实际写入核实后才显示已验证变更；过期批准失效，非原生 Shell/MCP 操作不伪造差异。
 - **会话产物**：Agent 创建的文本文件可预览、编辑、下载，基于会话隔离和版本保护。[使用指南](docs/guides/artifacts.md)
 - **会话管理**：标题及正文搜索（Cmd/Ctrl+K）、日期分组、置顶、重命名、归档、删除、纯文本导入导出、独立消息分支与重新生成。历史操作不自动重放。
 - **模型与项目**：多 Provider 配置、多个明确选定的工作区、动态生效的本地设置；支持 UTF-8/CSV、PDF、DOCX、XLSX 文本提取和模型明确支持的图片（选择、拖放或粘贴）。
 - **Agent**：官方 ToolLoopAgent、Skills、MCP、动态计划、结构化人工提问、受限子 Agent 与后台固定命令、执行详情及 Token 用量。
 - **联网**：模型供应商原生搜索、安全网页读取、实际来源及服务端权限。[指南](docs/guides/web-tools.md)
 - **记忆与任务**：用户显式管理同配置 FTS5 记忆，跨会话任务中心，模型与实际本地工具耗时。
+- **执行观测与长会话**：真实 Run 时间线、Token 与上下文三个标签；Composer 环表示单次请求本地估算（与供应商计量分离）。Web 初始 50 条可视历史，游标前翻、按需大工具结果、搜索旧消息定位；完整 Agent 历史不受影响。
 - **可靠性**：SQLite 权威历史、Run 检查点、幂等调用账本、审批后继续或人工核实，模型资源预算与并发上限。
 - **安全**：默认普通聊天或只读文件工具；写入及外部工具审批，资源级路径和命令权限，Linux 可选 Bubblewrap；隔离自检失败不回退宿主执行。
 
@@ -68,7 +70,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 
 生产式本地启动：先运行 `pnpm build`，再运行 `pnpm start`（无需重复构建）。
 
-测试使用本地 Mock HTTP、临时项目与真实 SQLite，不要求模型密钥或付费调用。新数据默认存放于 `.workbench/v8`；旧版本数据库不迁移或清空，请使用新的数据目录。
+测试使用本地 Mock HTTP、临时项目与真实 SQLite，不要求模型密钥或付费调用。新数据默认存放于 `.workbench/v8`；不自动迁移、预备份、清空或更改默认目录；若显式旧目录格式不兼容，请用户选择新的 AGENT_DATA_DIR，旧文件保持原样。
 
 ## 文档
 
@@ -81,7 +83,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 
 ### Web 对话体验
 
-侧栏的模型选择器按 Provider 分组，支持名称搜索与实际配置的图片、推理及上下文能力说明。新会话选择模型，既有模型与工作区配置保持冻结。Composer 可切换普通对话（不提供本地 Agent 工具，仅允许受策略约束的联网读取）和 Agent 模式；仅已声明推理能力的模型支持调整思考档位。推理卡片展示 Provider 实际发送的文本与流式耗时，签名及供应商内部元数据不会下发。最近一轮可在独立分支的回答版本之间切换；长度截断后继续同一 Run，不重放已完成副作用。详见 [Web 对话指南](docs/guides/chat-experience.md)。
+新会话 Composer 的模型选择器按 Provider 分组，支持名称搜索与实际配置的图片、推理及上下文能力说明。新会话选择模型；既有会话标题下点击模型，确认后创建独立兼容分支，原会话配置与运行账本保持冻结。Composer 可切换普通对话（不提供本地 Agent 工具，仅允许受策略约束的联网读取）和 Agent 模式；仅已声明推理能力的模型支持调整思考档位。推理卡片展示 Provider 实际发送的文本与流式耗时，签名及供应商内部元数据不会下发。最近一轮可在独立分支的回答版本之间切换；长度截断后继续同一 Run，不重放已完成副作用。详见 [Web 对话指南](docs/guides/chat-experience.md)。
 
 ### 联网搜索与网页读取
 
@@ -97,3 +99,7 @@ pnpm benchmark    # 可选；缓存策略变更时运行
 不引入 mini-workflow、RAG、Deep Research 或 Agent Teams；真实搜索 SLA、模型费用与 provider 原生工具耗时以实际返回为准。
 
 MIT License。
+
+## v0.9.0 验收
+
+详见 [P0 验收报告](docs/research/v09-p0-acceptance.md) 与 [长会话实测](docs/research/history-performance-v09.md)。官方 SDK、运行权限、数据库原始历史及现有单会话导入导出保持。未实施 P1 或发布 Release。
