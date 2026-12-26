@@ -79,3 +79,56 @@ it('旧版文件明确拒绝，原数据库不迁移或清空', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('真实会话分支关系保留路径、0 索引、已归档和删除父会话，不读取消息；有环及上限终止', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('root', 'scope', 'profile', 'workspace')
+    const run = store.start('root', '私密原始内容')
+    store.complete(run, [...run.messages, { role: 'assistant', content: '完成' }])
+    store.updateSession('root', { title: '独立标题' })
+    store.forkSession('root', 'edit', 0)
+    store.forkSession('root', 'full')
+    store.forkSession('edit', 'nested')
+    store.updateSession('full', { archived: true })
+    const tree = store.sessionLineage('nested')
+    expect(tree).toMatchObject({
+      requested: 'nested',
+      root: 'root',
+      top: 'root',
+      cycle: false,
+      truncated: false,
+    })
+    expect(tree.nodes.find((n) => n.id === 'edit')).toMatchObject({
+      parentSession: 'root',
+      parentMessage: 0,
+    })
+    expect(tree.nodes.find((n) => n.id === 'full')).toMatchObject({
+      archived: true,
+      parentSession: 'root',
+    })
+    expect(tree.nodes.map((n) => n.id).sort()).toEqual(['edit', 'full', 'nested', 'root'])
+    expect(JSON.stringify(tree)).not.toContain('私密原始内容')
+    expect(store.listRuns('nested')).toHaveLength(0)
+    for (let i = 0; i < 110; i++) store.forkSession('root', 'wide-' + i)
+    const bounded = store.sessionLineage('nested')
+    expect(bounded.nodes).toHaveLength(100)
+    expect(bounded.truncated).toBe(true)
+    expect(bounded.nodes.map((n) => n.id)).toEqual(
+      expect.arrayContaining(['root', 'edit', 'nested'])
+    )
+    store.deleteSession('root')
+    const orphan = store.sessionLineage('nested')
+    expect(orphan).toMatchObject({ missingParent: 'root', top: 'edit', truncated: true })
+    expect(orphan.root).toBeUndefined()
+    expect(orphan.nodes.some((n) => n.id === 'root')).toBe(false)
+    expect(orphan.nodes.some((n) => n.id === 'full')).toBe(true)
+    store.db.prepare('UPDATE sessions SET parent_session=? WHERE id=?').run('nested', 'edit')
+    const corrupt = store.sessionLineage('nested')
+    expect(corrupt.cycle).toBe(true)
+    expect(corrupt.nodes).toHaveLength(2)
+    expect(() => store.sessionLineage('missing')).toThrow('会话不存在')
+  } finally {
+    store.close()
+  }
+})

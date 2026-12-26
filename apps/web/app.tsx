@@ -8,6 +8,7 @@ import {
   ArrowDown,
   ArrowUp,
   ListTree,
+  GitBranch,
   ListTodo,
   Files,
   Square,
@@ -38,6 +39,7 @@ import {
   type WorkspaceFilePreview,
 } from '@agent-workbench/protocol/attachments'
 import { SessionSidebar, SessionMenu } from './components/chat/session-sidebar.tsx'
+import { SessionLineageDialog } from './components/chat/session-lineage.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
@@ -159,6 +161,7 @@ function App() {
     changeQueue((items) =>
       items.map((item) => (item.session === id ? { ...item, auto: false } : item))
     )
+  const [lineageSession, setLineageSession] = useState<string>()
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -837,10 +840,14 @@ function App() {
   }
   async function sessionAction(
     session: Listing['sessions'][number],
-    action: 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md',
+    action: 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md' | 'lineage',
     title?: string
   ) {
     try {
+      if (action === 'lineage') {
+        setLineageSession(session.id)
+        return
+      }
       if (action === 'fork') {
         await forkSession(session.id)
         return
@@ -1544,6 +1551,21 @@ function App() {
         session={current?.id}
         request={extension?.kind === 'tools' ? extension.seq : undefined}
       />
+      <SessionLineageDialog
+        session={lineageSession}
+        current={current?.id}
+        busy={busy || creating || attachmentBusy || approvalBusy || controlBusy}
+        onClose={() => setLineageSession(undefined)}
+        onNavigate={async (id) => {
+          try {
+            await select(id)
+            return currentRef.current?.id === id
+          } catch (error) {
+            fail(error)
+            return false
+          }
+        }}
+      />
       <main className="flex min-w-0 flex-1 flex-col">
         <header className={'aw-header ' + (empty ? 'border-transparent' : '')}>
           <div className="flex min-w-0 items-center gap-2">
@@ -1602,6 +1624,19 @@ function App() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
+            {current && (!empty || current.parentSession) && (
+              <Button
+                size="icon-sm"
+                className="aw-action"
+                variant="ghost"
+                aria-label="会话分支历史"
+                title="会话分支历史"
+                disabled={busy || creating || attachmentBusy || approvalBusy || controlBusy}
+                onClick={() => setLineageSession(current.id)}
+              >
+                <GitBranch size={16} />
+              </Button>
+            )}
             {!!current?.plan?.length && (
               <Button
                 aria-label="任务计划"

@@ -18,6 +18,7 @@ export function initializeSchema(db: DatabaseSync) {
         parent_session TEXT,parent_message INTEGER,messages TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL,updated INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_list ON sessions(archived,pinned DESC,updated DESC);
+      CREATE INDEX IF NOT EXISTS session_lineage ON sessions(parent_session,created,id);
       CREATE TABLE IF NOT EXISTS session_presets(
         session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, preset TEXT NOT NULL
       );

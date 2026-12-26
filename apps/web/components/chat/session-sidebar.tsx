@@ -26,7 +26,7 @@ import {
 } from '../ui/dialog.tsx'
 
 type SessionRow = Listing['sessions'][number]
-type Action = 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md'
+type Action = 'rename' | 'pin' | 'archive' | 'fork' | 'delete' | 'export' | 'export-md' | 'lineage'
 interface Props {
   listing: Listing | null
   current: Session | null
@@ -308,6 +308,13 @@ export function SessionMenu({
             >
               <Archive size={15} />
               {session.archived ? '取消归档' : '归档'}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={itemClass}
+              onSelect={() => selectAction(session, 'lineage')}
+            >
+              <GitBranch size={15} />
+              分支历史
             </DropdownMenu.Item>
             <DropdownMenu.Item
               className={itemClass}

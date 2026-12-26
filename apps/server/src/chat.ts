@@ -766,6 +766,33 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     const id = idSchema.parse(c.req.param('id'))
     return c.json(detail(id, !profileFor(id), c.req.query('view') === 'page'))
   })
+  app.get('/api/sessions/:id/lineage', (c) => {
+    const result = store.sessionLineage(idSchema.parse(c.req.param('id')))
+    return c.json({
+      ...result,
+      nodes: result.nodes.map((row) => {
+        const profile = profileForRow(row)
+        // 仅当前绑定配置一致时提供模型标签；不推测已经变更的配置。
+        return {
+          id: row.id,
+          title: row.title,
+          parentSession: row.parentSession,
+          parentMessage: row.parentMessage,
+          archived: row.archived,
+          created: row.created,
+          readOnly: !profile || row.archived,
+          profile: row.profile,
+          ...(profile
+            ? {
+                model: profile.profile.config.model,
+                modelLabel: profile.profile.label,
+                provider: profile.profile.config.provider,
+              }
+            : {}),
+        }
+      }),
+    })
+  })
   app.get('/api/sessions/:id/history', (c) => {
     const id = idSchema.parse(c.req.param('id'))
     const query = z

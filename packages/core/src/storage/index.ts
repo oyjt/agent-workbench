@@ -402,6 +402,74 @@ export class AppStore {
     })
     return this.session(target)
   }
+  /** 优先保留请求会话及祖先路径，再广度遍历真实后代；不读取历史消息。 */
+  sessionLineage(requested: string) {
+    const cap = 100
+    const columns =
+      'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset'
+    const one = this.db.prepare('SELECT ' + columns + ' FROM sessions WHERE id=?')
+    const children = this.db.prepare(
+      'SELECT ' + columns + ' FROM sessions WHERE parent_session=? ORDER BY created,id LIMIT ?'
+    )
+    const first = one.get(sessionIdSchema.parse(requested))
+    if (!first) throw Error('会话不存在')
+    const nodes = new Map([[requested, sessionMetadata(first)]])
+    const ancestors = [requested]
+    let top = requested,
+      root: string | undefined,
+      missingParent: string | undefined,
+      cycle = false,
+      truncated = false
+    while (true) {
+      const parent = nodes.get(top)!.parentSession
+      if (!parent) {
+        root = top
+        break
+      }
+      if (nodes.has(parent)) {
+        cycle = true
+        break
+      }
+      if (nodes.size >= cap) {
+        truncated = true
+        break
+      }
+      const row = one.get(parent)
+      if (!row) {
+        missingParent = parent
+        break
+      }
+      nodes.set(parent, sessionMetadata(row))
+      top = parent
+      ancestors.push(parent)
+    }
+    // 路径优先，避免根的宽分支挤掉当前会话。
+    const queue = ancestors.reverse()
+    if (missingParent) queue.unshift(missingParent) // 保留缺失父会话的真实幸存同辈，不伪造父节点
+    for (let i = 0; i < queue.length; i++) {
+      for (const row of children.all(queue[i]!, cap + 1)) {
+        const child = sessionMetadata(row)
+        if (nodes.has(child.id)) continue
+        if (nodes.size >= cap) {
+          truncated = true
+          break
+        }
+        nodes.set(child.id, child)
+        queue.push(child.id)
+      }
+      if (nodes.size >= cap) {
+        // 即使恰好达上限，也要检查是否还有未纳入的真实关系。
+        if (
+          queue
+            .slice(i + 1)
+            .some((id) => children.all(id, cap + 1).some((row) => !nodes.has(String(row.id))))
+        )
+          truncated = true
+        break
+      }
+    }
+    return { requested, root, top, missingParent, cycle, truncated, nodes: [...nodes.values()] }
+  }
   replyBranches(source: string, before: number) {
     return this.db
       .prepare(

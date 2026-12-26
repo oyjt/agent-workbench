@@ -155,6 +155,29 @@ export type SessionMeta = {
   workspace?: string
   preset?: PresetId
 }
+/** 与原始会话历史分离的有限关系视图；不返回权限哈希、聊天内容或执行账本。 */
+export type SessionBranchNode = {
+  id: string
+  title: string
+  parentSession?: string
+  parentMessage?: number
+  created: number
+  archived: boolean
+  readOnly: boolean
+  profile?: string
+  model?: string
+  modelLabel?: string
+  provider?: PublicProfile['provider']
+}
+export type SessionLineage = {
+  requested: string
+  root?: string
+  top: string
+  missingParent?: string
+  cycle: boolean
+  truncated: boolean
+  nodes: SessionBranchNode[]
+}
 export type Transcript = {
   version: 1
   title: string
