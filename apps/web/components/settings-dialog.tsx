@@ -320,6 +320,34 @@ export function SettingsDialog({
                         }
                       />
                     </Field>
+                    <Field label="最大输出 Token（单次请求）">
+                      <input
+                        type="number"
+                        min={64}
+                        max={1000000}
+                        className={inputClass}
+                        placeholder="继承全局（默认 32768）"
+                        disabled={profile.maxOutputTokens === null}
+                        value={profile.maxOutputTokens ?? ''}
+                        onChange={(e) =>
+                          patchModel(index, {
+                            maxOutputTokens: e.target.value ? Number(e.target.value) : undefined,
+                          })
+                        }
+                      />
+                    </Field>
+                    <label className="flex items-center gap-2 self-center text-sm">
+                      <input
+                        type="checkbox"
+                        checked={profile.maxOutputTokens === null}
+                        onChange={(e) =>
+                          patchModel(index, {
+                            maxOutputTokens: e.target.checked ? null : undefined,
+                          })
+                        }
+                      />
+                      使用 SDK / 供应商默认输出上限
+                    </label>
                     <label className="flex items-center gap-2 self-center text-sm">
                       <input
                         type="checkbox"

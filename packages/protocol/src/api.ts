@@ -115,6 +115,7 @@ export type ModelSetting = {
   baseURL?: string
   apiKeyEnv?: string
   contextWindow?: number
+  maxOutputTokens?: number | null
   supportsImages?: boolean
   reasoning?: ReasoningCapability
 }

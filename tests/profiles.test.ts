@@ -12,6 +12,7 @@ import {
   publicProfile,
   resolveProfile,
   profileEnvironment,
+  modelSettings,
 } from '@agent-workbench/core/config/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { contextForTurn } from '@agent-workbench/core/agent/chat'
@@ -34,8 +35,15 @@ it('模型目录仅接受环境变量凭据；配置及项目规则不会扩大�
           baseURL: 'http://127.0.0.1:1234/v1',
           apiKeyEnv: 'TEST_KEY',
           contextWindow: 16000,
+          maxOutputTokens: 65536,
         },
-        { id: 'b', provider: 'google', model: 'gemini', apiKeyEnv: 'MISSING_KEY' },
+        {
+          id: 'b',
+          provider: 'google',
+          model: 'gemini',
+          apiKeyEnv: 'MISSING_KEY',
+          maxOutputTokens: null,
+        },
       ],
     }
     await writeFile(file, JSON.stringify(data))
@@ -48,6 +56,20 @@ it('模型目录仅接受环境变量凭据；配置及项目规则不会扩大�
     )
     expect(() => resolveProfile(env, 'b')).toThrow('缺少')
     expect(profileEnvironment(env, a).AGENT_CONTEXT_WINDOW).toBe('16000')
+    expect(
+      profileEnvironment({ ...env, AGENT_MAX_OUTPUT_TOKENS: '8192' }, a).AGENT_MAX_OUTPUT_TOKENS
+    ).toBe('65536')
+    expect(profileEnvironment(env, catalog.profiles[1]!).AGENT_MAX_OUTPUT_TOKENS).toBe('auto')
+    expect(modelSettings(catalog).profiles.map((profile) => profile.maxOutputTokens)).toEqual([
+      65536,
+      null,
+    ])
+    expect(
+      profileEnvironment(
+        { ...env, AGENT_MAX_OUTPUT_TOKENS: '8192' },
+        { ...a, maxOutputTokens: undefined }
+      ).AGENT_MAX_OUTPUT_TOKENS
+    ).toBe('8192')
     await writeFile(
       file,
       JSON.stringify({ ...data, profiles: [{ ...data.profiles[0], apiKey: 'not-allowed' }] })
