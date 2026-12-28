@@ -15,7 +15,8 @@ import {
   registeredPermission,
   type Policy,
 } from '../policy/index.ts'
-import type { CommandIsolation } from './isolation.ts'
+import { assertIsolatedProject, type CommandIsolation } from './isolation.ts'
+import { probeBubblewrap } from './isolation-probe.ts'
 import { runProjectProcess } from './process.ts'
 import {
   discoverProjectTests,
@@ -163,14 +164,19 @@ export class Workspace {
     )
       throw Error('请选择具体项目目录，不允许系统根目录或整个用户主目录')
     if (Object.keys(commands).length && isolation === 'bubblewrap') {
+      const capability = await probeBubblewrap()
+      if (capability.startup !== 'verified')
+        throw Error('Bubblewrap 隔离自检失败；禁止回退宿主命令')
+      await assertIsolatedProject(root)
       const probe = await runProjectProcess(
         root,
-        ['/usr/bin/true'],
+        ['/usr/bin/test', '-d', '/workspace'],
         undefined,
         5000,
         'bubblewrap'
       ).catch(() => null)
-      if (!probe || probe.exitCode !== 0) throw Error('Bubblewrap 隔离自检失败；禁止回退宿主命令')
+      if (!probe || probe.exitCode !== 0)
+        throw Error('Bubblewrap 工作区绑定自检失败；禁止回退宿主命令')
     }
     return new Workspace(root, mode, commands, policy, isolation, inspectionTools)
   }
@@ -501,6 +507,7 @@ export class Workspace {
     if (activeProjectCommands >= maxProjectCommands) throw Error('项目命令执行并发已满')
     activeProjectCommands++
     try {
+      if (this.isolation === 'bubblewrap') await assertIsolatedProject(this.root, signal)
       const metadata = await discoverProjectTests(this)
       const before = await testGitFingerprint(this, signal)
       signal?.throwIfAborted()

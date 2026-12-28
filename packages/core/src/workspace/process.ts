@@ -9,7 +9,8 @@ export async function runProjectProcess(
   argv: readonly string[],
   signal?: AbortSignal,
   timeout = 60_000,
-  isolation: CommandIsolation = 'trusted'
+  isolation: CommandIsolation = 'trusted',
+  syntheticProbe = false
 ) {
   if (process.platform === 'win32') throw Error('尚未验证 Windows 进程树终止，禁止启动工作区命令')
   if (!argv.length) throw Error('命令未配置')
@@ -42,13 +43,18 @@ export async function runProjectProcess(
           GIT_TERMINAL_PROMPT: '0',
           GIT_OPTIONAL_LOCKS: '0',
           GIT_NO_LAZY_FETCH: '1',
+          // 仅固定隔离自检注入合成标记以验证 --clearenv，不允许项目设置或任意环境。
+          ...(isolation === 'bubblewrap' && syntheticProbe
+            ? { AW_ISOLATION_TEST_SECRET: 'synthetic-env-only' }
+            : {}),
         },
       })
       let out: Buffer = Buffer.alloc(0),
         err: Buffer = Buffer.alloc(0),
         truncated = false,
         stopped = false,
-        settled = false
+        settled = false,
+        settleTimer: ReturnType<typeof setTimeout> | undefined
       const limit = 64 * 1024
       const collect = (chunk: Buffer, before: Buffer) => {
         const available = limit - before.length
@@ -61,13 +67,30 @@ export async function runProjectProcess(
         try {
           if (child.pid) process.kill(-child.pid, 'SIGKILL')
         } catch {
+          /* 组已退出或无权限；仍尝试终止本次直接子进程。 */
+        }
+        try {
+          child.kill('SIGKILL')
+        } catch {
           /* 已退出 */
         }
+        // 非隔离宿主进程可能逃离进程组并保留管道；不得无限等待 close。
+        settleTimer = setTimeout(() => {
+          if (settled) return
+          settled = true
+          child.stdout.destroy()
+          child.stderr.destroy()
+          child.unref()
+          clean()
+          reject(Error('命令已终止；实际外部副作用需核实'))
+        }, 500)
       }
       const timer = setTimeout(kill, timeout)
       signal?.addEventListener('abort', kill, { once: true })
+      if (signal?.aborted) kill()
       const clean = () => {
         clearTimeout(timer)
+        clearTimeout(settleTimer)
         signal?.removeEventListener('abort', kill)
       }
       child.stdout.on('data', (data: Buffer) => {

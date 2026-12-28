@@ -38,10 +38,26 @@ jobs:
       - name: Runtime and SQLite version
         run: node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(':memory:'); console.log(process.version, db.prepare('SELECT sqlite_version() AS sqlite').get()); db.close()"
       - run: pnpm install --frozen-lockfile
-      - name: Bubblewrap capability (Linux)
-        if: matrix.node == '24.x'
-        run: command -v bwrap || sudo apt-get install -y bubblewrap || echo "Bubblewrap unavailable; fail-closed test remains enabled"
+      - name: Bubblewrap availability (Linux, read-only)
+        run: |
+          if [ -x /usr/bin/bwrap ] || [ -x /bin/bwrap ]; then
+            echo "Fixed system Bubblewrap path present; tests verify ownership, version and actual capabilities before launch"
+          else
+            echo "Bubblewrap not provisioned; fail-closed test remains enabled (no installation)"
+          fi
       - run: pnpm check
+        env:
+          AW_ISOLATION_MATRIX_FILE: ${{ runner.temp }}/awb-isolation-matrix.json
+      - name: Report actual isolation capability matrix
+        if: always()
+        run: |
+          for report in "$RUNNER_TEMP/awb-isolation-matrix.json" "$RUNNER_TEMP/awb-isolation-matrix.json.filesystem.json"; do
+            if [ -f "$report" ]; then
+              cat "$report"
+            else
+              echo "Isolation probe report not produced for this job; do not infer verified capabilities"
+            fi
+          done
       - name: Install Chromium
         if: matrix.node == '24.x' || matrix.node == '22.18.0'
         run: |

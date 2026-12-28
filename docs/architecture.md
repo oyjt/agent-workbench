@@ -79,3 +79,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ### 项目测试（v1.1 P0-D）
 
 `workspace/project-tests.ts` 仅发现实际项目脚本名和登记命令对应关系，并解析真实进程的有界结果；执行沿用 Workspace 固定 argv、Policy、SDK 审批和原有副作用账本。 `storage/project-tests.ts` 按 Run 只读投影原审批、effect、耗时数据；A 验收仅读取该 Run 的真实执行结果并拒绝已知失效证据。利用 C 的有限 Git 快照指纹关联结果，不声称验证了所有源码或外部操作。详见 [P0-D](research/v11-d-tests.md)。
+
+### 命令隔离（v1.1 P0-F）
+
+`workspace/isolation.ts` 明确关键 namespace、禁用嵌套 userns、核对可信二进制与项目绑定边界；`workspace/isolation-probe.ts` 使用真实临时合成文件、环境与 namespace 自检，失败即拒绝。项目命令仍沿用原固定 argv、批准、效果账本与全局进程内槽位；普通宿主进程组超时不证明完整逃逸防护。平台实测结果及不支持项见 [P0-F 隔离能力矩阵](research/v11-f-isolation.md)。
