@@ -114,7 +114,7 @@ it('SSRF 拒绝 IPv4/IPv6、编码、私网 DNS 及非 HTTP URL；仅允许公�
     })
   ).rejects.toThrow('非公网')
   expect(hops).toBe(1)
-  const result = extractPage(
+  const result = await extractPage(
     '<html><head><title>示例</title></head><body><article><h1>标题</h1><p>这里是公开文章正文，详细描述一项功能的设计及实现。</p><a href="/reference">参考链接</a><script>evil()</script><img src="https://tracker.example/1"></article></body></html>',
     'https://example.com/',
     'text/html'
@@ -952,3 +952,103 @@ it('Auto 精确 URL 失败不产生审批，不抓猜测的路径或重复 URL�
     await env.close()
   }
 })
+
+it('真实隔离 HTML Worker 保留正文、实体、相对链接及畸形 HTML 的正常提取，不执行网页代码', async () => {
+  const response = await fetchWeb('https://example.com/path/article', undefined, {
+    resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetcher: async () =>
+      new Response(
+        '<html><head><title>中文 &amp; English</title></head><body><article><h1>实际正文</h1>' +
+          '<p>测试正文 &lt;安全&gt; &#x1F600;，包含正常的 HTML 内容与实体，作为真实解析器兼容性验证。' +
+          '<p><a href="../ref?q=a&amp;b=c">相对链接</a><a href="javascript:alert(1)">无效链接</a>' +
+          '<a href="https://user:password@example.com/">凭据链接</a>' +
+          '<script>throw Error("不应执行")</script><iframe src="https://tracker.example/">不应读取</iframe>' +
+          '<svg><text>不应呈现SVG内容</text></svg><img src="https://tracker.example/a"></article></body></html>',
+        { headers: { 'content-type': 'text/html' } }
+      ),
+  })
+  expect(response).toMatchObject({
+    url: 'https://example.com/path/article',
+    untrusted: true,
+    truncated: false,
+  })
+  expect(response.title).toContain('中文 & English')
+  expect(response.content).toContain('测试正文')
+  expect(response.content).toContain('😀')
+  expect(response.content).toContain('https://example.com/ref?q=a&b=c')
+  expect(response.content).not.toMatch(
+    /javascript:|user:password|不应执行|tracker\.example|不应呈现SVG内容/
+  )
+})
+
+it('HTML 结构过深或节点过多时拒绝，之后仍可正常读取；纯文本截取不占解析线程', async () => {
+  const fixture = (body: string, contentType = 'text/html') => ({
+    resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetcher: async () => new Response(body, { headers: { 'content-type': contentType } }),
+  })
+  const url = 'https://example.com/article'
+  const deep =
+    '<html><body>' + '<div>'.repeat(300) + '正常正文' + '</div>'.repeat(300) + '</body></html>'
+  await expect(fetchWeb(url, undefined, fixture(deep))).rejects.toThrow('网页结构超过安全解析限制')
+  const wide = '<html><body>' + '<span>文本</span>'.repeat(12000) + '</body></html>'
+  await expect(fetchWeb(url, undefined, fixture(wide))).rejects.toThrow('网页结构超过安全解析限制')
+  await expect(
+    fetchWeb(url, undefined, fixture('<html><body><p>正常内容</p></body></html>'))
+  ).resolves.toMatchObject({ content: '正常内容' })
+  await expect(fetchWeb(url, undefined, fixture('普通文本', 'text/plain'))).resolves.toMatchObject({
+    content: '普通文本',
+  })
+})
+
+it('真实 HTML Worker 受并发限制，取消、超时后实际退出并释放槽位，主线程仍能响应', async () => {
+  const url = 'https://example.com/article'
+  const body =
+    '<html><body><article>' +
+    Array.from(
+      { length: 75 },
+      (_, i) =>
+        '<div>'.repeat(70) +
+        '<p>正常文段编号' +
+        i +
+        '，描述普通文档内容。</p>' +
+        '</div>'.repeat(70)
+    ).join('') +
+    '</article></body></html>'
+  const fixture = (text = body, kind = 'text/html') => ({
+    resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetcher: async () => new Response(text, { headers: { 'content-type': kind } }),
+  })
+  // 两个同步启动的真实 Worker 占据全部并发槽，不需要依赖机器的调度速度。
+  const ctlA = new AbortController(),
+    ctlB = new AbortController()
+  const first = extractPage(body, url, 'text/html', ctlA.signal).catch((error: unknown) => error)
+  const second = extractPage(body, url, 'text/html', ctlB.signal).catch((error: unknown) => error)
+  try {
+    await expect(fetchWeb(url, undefined, fixture())).rejects.toThrow('网页解析正在繁忙')
+    await expect(
+      fetchWeb(url, undefined, fixture('其他请求可响应', 'text/plain'))
+    ).resolves.toMatchObject({ content: '其他请求可响应' })
+    await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  } finally {
+    ctlA.abort()
+    ctlB.abort()
+    // 等待实际 Worker 终止（不是只拒绝 Promise）。
+    expect(await first).toMatchObject({ message: '网页读取已取消或超时' })
+    expect(await second).toMatchObject({ message: '网页读取已取消或超时' })
+  }
+  const ctl = new AbortController()
+  const cancelled = fetchWeb(url, ctl.signal, fixture()).catch((error: unknown) => error)
+  setTimeout(() => ctl.abort(), 60)
+  expect(await cancelled).toMatchObject({ message: '网页读取已取消' })
+  // 真实 timer + 真实 Worker；缩短本地测试 deadline，不 mock worker/timer。
+  await expect(fetchWeb(url, undefined, { ...fixture(), parseTimeoutMs: 10 })).rejects.toThrow(
+    '网页解析超时'
+  )
+  const normal = '<html><body><p>恢复成功</p></body></html>'
+  await expect(
+    Promise.all([
+      fetchWeb(url, undefined, fixture(normal)),
+      fetchWeb(url, undefined, fixture(normal)),
+    ])
+  ).resolves.toMatchObject([{ content: '恢复成功' }, { content: '恢复成功' }])
+}, 15000)

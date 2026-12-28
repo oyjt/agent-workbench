@@ -2,6 +2,10 @@ packages:
   - 'apps/*'
   - 'packages/*'
 
+# 仅更新 linkedom 的解析器子依赖，移除受影响的 domutils 3.x。
+overrides:
+  linkedom@0.18.15>htmlparser2: 12.0.0
+
 allowBuilds:
   '@parcel/watcher': false
   esbuild: true
