@@ -197,3 +197,7 @@ v1.1 P0-D：项目测试发现仅读取真实 package.json；执行仍必须使�
 首屏及翻页由 SQLite 的会话、展示视图和顺序复合键直接读取最多 50 条；大工具输出只在明确查看时读取，搜索定位和附件仍保持原有真实消息语义。原始 ModelMessage、运行检查点、审批和副作用账本不改，展示索引仅在权威写事务中维护。此版本数据库格式为 2，不迁移或清空旧数据库：原 v1 目录仍原样保留；如需运行新版本，请明确选择新的 `AGENT_DATA_DIR`（例如 `AGENT_DATA_DIR=.workbench/v11 pnpm start`）。详见 [SQLite 历史优化与实测报告](docs/research/v11-e-history.md)。
 
 v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。
+
+### v1.1.0 P0 验收
+
+[完整验收报告](docs/research/v11-acceptance.md) 汇总 A–G 的实际源码、真实测试、四规模 SQLite/Chromium 性能实测及操作系统能力边界。本版本新增可靠任务验收、安全恢复、只读 Git 审查、受控项目测试及 SQLite 真实范围分页；未增加独立真实模型评测、第二 Agent Loop 或旧数据迁移。未发布 Release。

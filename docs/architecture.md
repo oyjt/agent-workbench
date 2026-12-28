@@ -83,3 +83,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ### 命令隔离（v1.1 P0-F）
 
 `workspace/isolation.ts` 明确关键 namespace、禁用嵌套 userns、核对可信二进制与项目绑定边界；`workspace/isolation-probe.ts` 使用真实临时合成文件、环境与 namespace 自检，失败即拒绝。项目命令仍沿用原固定 argv、批准、效果账本与全局进程内槽位；普通宿主进程组超时不证明完整逃逸防护。平台实测结果及不支持项见 [P0-F 隔离能力矩阵](research/v11-f-isolation.md)。
+
+### SQLite 真实范围历史读取（v1.1 P0-E）
+
+复用原可见历史投影，以 `(session, view, ordinal)` 作为实际 SQLite 范围键；committed 和 active 展示视图独立，原 ModelMessage 仍为权威。权威写事务中维护索引，原生敏感写入参数不进入索引，大型工具结果单独按内容绑定引用读取；推理/来源事件按真实序号与当前 Run 范围局部更新，不能证明边界只在写事务严格重算。UI 页面最多读取 50 个索引范围项，搜索、附件、定位、滚动及版本关联保持旧语义，不在 GET 中完整解码权威历史。实际性能、写入与空间代价、格式 2 旧库拒绝详见 [E 历史性能](research/v11-e-history.md)。
