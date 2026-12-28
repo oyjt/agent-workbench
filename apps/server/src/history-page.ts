@@ -1,22 +1,9 @@
-import { createHash } from 'node:crypto'
+import { historyToken as token } from '@agent-workbench/core/storage/history-projection'
 import { messageSearchLocator, searchRanges } from '@agent-workbench/core/storage/index'
 import type { Entry, HistoryPage, HistoryPageInfo } from '@agent-workbench/protocol/api'
 
 export const historyPageSize = 50
 const eagerOutputBytes = 4096
-function token(session: string, index: number, entry: Entry, output = false) {
-  const identity = [
-    session,
-    index,
-    entry.role,
-    entry.messageIndex,
-    entry.callId,
-    entry.toolName,
-    entry.callId ? undefined : entry.text,
-    output ? entry.output : undefined,
-  ]
-  return index + '.' + createHash('sha256').update(JSON.stringify(identity)).digest('hex')
-}
 function verifiedIndex(session: string, history: Entry[], value: string, output = false) {
   if (!/^\d{1,10}\.[0-9a-f]{64}$/.test(value)) throw Error('历史游标无效')
   const index = Number(value.split('.')[0])

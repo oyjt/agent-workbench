@@ -7,7 +7,14 @@ import {
 } from '@agent-workbench/protocol/search'
 import type { ModelBinding } from './scope.ts'
 import { assertPortableHistory } from './switch-history.ts'
-import { sessionSearchMatch } from './session-search.ts'
+import {
+  committedView,
+  deleteHistoryView,
+  registerHistorySearch,
+  replaceHistoryView,
+  writeRunBounds,
+} from './history-index.ts'
+import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
 export { messageSearchLocator, searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
 import {
@@ -29,6 +36,7 @@ import type { RequestContextEstimate } from '@agent-workbench/protocol/context'
 import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
+import { refreshReasoningTiming, refreshHistorySources } from './history-event-refresh.ts'
 import { initializeSchema } from './schema.ts'
 import { projectTests } from './project-tests.ts'
 import { toolTimings } from '../agent/tool-timing.ts'
@@ -140,6 +148,7 @@ export class AppStore {
     this.db = new DatabaseSync(path)
     if (!existed) chmodSync(path, 0o600)
     initializeSchema(this.db)
+    registerHistorySearch(this.db)
   }
   close() {
     this.db.close()
@@ -154,6 +163,27 @@ export class AppStore {
       this.db.exec('ROLLBACK')
       throw e
     }
+  }
+  /** 权威事务内维护展示索引；使用与原始 SQLite 读取完全一致的消息解码规范。 */
+  private updateHistoryView(session: string, view: string, messages: ModelMessage[]) {
+    const canonical = decodeMessages(JSON.stringify(messages))
+    if (view !== committedView) writeRunBounds(this.db, view, canonical)
+    replaceHistoryView(
+      this.db,
+      session,
+      view,
+      canonical,
+      this.reasoningTimings(session),
+      this.webSources(session)
+    )
+  }
+  /** 仅在写入真实来源/引用/推理事件时刷新当前检查点；GET 不调用。 */
+  private updateActiveHistory(run: string) {
+    const row = this.db
+      .prepare("SELECT session,messages FROM chat_runs WHERE id=? AND status='running'")
+      .get(run)
+    if (!row) throw Error('运行展示索引已失效')
+    this.updateHistoryView(String(row.session), run, decodeMessages(row.messages))
   }
   ensureSession(
     id: string,
@@ -182,6 +212,7 @@ export class AppStore {
       if (inserted.changes === 1) {
         if (binding) this.saveModelBinding(id, binding)
         if (preset) this.savePreset(id, preset)
+        this.updateHistoryView(id, committedView, [])
       } else if (this.session(id).preset && this.session(id).preset !== preset)
         throw Error('会话预设已变化')
     })
@@ -216,7 +247,7 @@ export class AppStore {
       !source.archived &&
       !!source.workspace &&
       !!source.profile &&
-      !this.activeRow(session) &&
+      !this.activeHeader(session) &&
       !this.db
         .prepare("SELECT 1 FROM background_jobs WHERE session=? AND status='running' LIMIT 1")
         .get(session) &&
@@ -276,6 +307,7 @@ export class AppStore {
         )
       this.saveModelBinding(target, destination.binding)
       if (destination.preset) this.savePreset(target, destination.preset)
+      this.updateHistoryView(target, committedView, history)
     })
     return this.session(target)
   }
@@ -298,20 +330,39 @@ export class AppStore {
     const target = query.trim()
     const columns =
       'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset'
+    // 相关子查询在 SQLite 内按已提交可见正文的有序索引定位首个真实匹配；
+    // 标题/正文保持字面 Unicode 规则，单条 SQL 有序返回最多 200 会话，不读取原始 JSON。
+    const selectMatch = target
+      ? ',e.global_search_text AS history_search_text,e.search_role AS history_search_role,e.raw_index AS history_search_raw'
+      : ''
+    const joinHistory = target
+      ? ` LEFT JOIN history_entries e ON e.session=sessions.id AND e.view='committed' AND e.ordinal=(
+      SELECT ordinal FROM history_entries WHERE session=sessions.id AND view='committed' AND global_search_text IS NOT NULL
+      AND history_match(global_search_text,?)=1 ORDER BY ordinal LIMIT 1)`
+      : ''
+    const filter = target ? ' AND (e.ordinal IS NOT NULL OR history_match(title,?)=1)' : ''
     const rows = this.db
       .prepare(
         'SELECT ' +
           columns +
-          (target ? ',messages' : '') +
-          ' FROM sessions WHERE archived=? ORDER BY pinned DESC,updated DESC,id' +
-          (target ? '' : ' LIMIT 200')
+          selectMatch +
+          ' FROM sessions' +
+          joinHistory +
+          ' WHERE archived=?' +
+          filter +
+          ' ORDER BY pinned DESC,updated DESC,id LIMIT 200'
       )
-      .iterate(archived ? 1 : 0)
+      .iterate(...(target ? [target, archived ? 1 : 0, target] : [archived ? 1 : 0]))
     const results: (SessionMeta & { compatible: boolean; searchMatch?: SessionSearchMatch })[] = []
     for (const row of rows) {
       const metadata = sessionMetadata(row)
+      const role = row.history_search_role
+      const matching: SearchableEntry | undefined =
+        (role === 'user' || role === 'assistant') && typeof row.history_search_text === 'string'
+          ? { role, text: row.history_search_text, messageIndex: Number(row.history_search_raw) }
+          : undefined
       const searchMatch = target
-        ? sessionSearchMatch(metadata.id, metadata.title, decodeMessages(row.messages), target)
+        ? searchEntryMatch(metadata.id, metadata.title, matching, target)
         : undefined
       if (target && !searchMatch) continue
       const { scope: stored, ...session } = metadata
@@ -406,6 +457,7 @@ export class AppStore {
       const binding = this.modelBinding(source) ?? verifiedBinding
       if (binding) this.saveModelBinding(target, binding)
       if (session.preset) this.savePreset(target, session.preset)
+      this.updateHistoryView(target, committedView, messages)
     })
     return this.session(target)
   }
@@ -520,6 +572,7 @@ export class AppStore {
         )
       if (binding) this.saveModelBinding(id, binding)
       if (preset) this.savePreset(id, preset)
+      this.updateHistoryView(id, committedView, messages)
     })
   }
   history(id: string) {
@@ -566,20 +619,29 @@ export class AppStore {
       )
       .get(session)
   }
+  /** UI 状态不读取活动 Run 的完整 ModelMessage JSON。 */
+  activeHeader(session: string) {
+    return this.db
+      .prepare(
+        "SELECT id,status,pid FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')"
+      )
+      .get(session)
+  }
   contextHash(session: string) {
     const row = this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session)
     return row ? String(row.hash) : undefined
   }
   state(session: string) {
-    const row = this.activeRow(session)
+    const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
-    const run = decode(row)
-    const status = run.status === 'running' && !isProcessAlive(row.pid) ? 'paused' : run.status
+    const storedStatus = z.enum(statuses).parse(row.status)
+    const status = storedStatus === 'running' && !isProcessAlive(row.pid) ? 'paused' : storedStatus
+    const id = String(row.id)
     return {
       status,
-      id: run.id,
-      approvals: this.pending(run.id),
-      truncated: status === 'paused' && this.truncated(run.id),
+      id,
+      approvals: this.pending(id),
+      truncated: status === 'paused' && this.truncated(id),
     }
   }
   start(
@@ -648,6 +710,7 @@ export class AppStore {
       })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
+      this.updateHistoryView(session, id, messages)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
   }
@@ -722,6 +785,7 @@ export class AppStore {
         outcome: 'resumed',
       } satisfies RecoveryObservation)
       this.event(run.id, 'run.resumed', continuation ? { continuation: true } : {})
+      this.updateHistoryView(session, run.id, messages)
       return { ...run, status: 'running', messages }
     })
   }
@@ -759,7 +823,9 @@ export class AppStore {
   recordReasoningTiming(run: string, ordinal: number, durationMs: number, text: string) {
     this.transaction(() => {
       this.own(run)
-      this.event(run, 'reasoning.timing', { ordinal, durationMs, hash: stableHash(text) })
+      const hash = stableHash(text)
+      this.event(run, 'reasoning.timing', { ordinal, durationMs, hash })
+      refreshReasoningTiming(this.db, run, ordinal, hash, durationMs)
     })
   }
   reasoningTimings(session: string): Map<string, number> {
@@ -782,6 +848,7 @@ export class AppStore {
       const sources = this.webRunSources(run)
       if (sources.length >= 60 || sources.some((item) => item.url === source.url)) return false
       this.event(run, 'web.source', source)
+      this.refreshWebHistory(run, 'source')
       return true
     })
   }
@@ -816,7 +883,18 @@ export class AppStore {
         textHash: stableHash(text),
         urls: [...new Set(urls)].slice(0, 60),
       })
+      this.refreshWebHistory(run, 'citation')
     })
+  }
+  private refreshWebHistory(run: string, kind: 'source' | 'citation') {
+    if (kind === 'citation' && !this.webRunSources(run).length) return
+    const row = this.db
+      .prepare("SELECT session FROM chat_runs WHERE id=? AND status='running'")
+      .get(run)
+    if (!row) throw Error('运行展示索引已失效')
+    const session = String(row.session)
+    if (!refreshHistorySources(this.db, session, run, this.webSources(session), kind))
+      this.updateActiveHistory(run)
   }
   /** 来源与实际引用是响应事件，与模型上下文分别持久化。 */
   webSources(session: string): {
@@ -828,7 +906,7 @@ export class AppStore {
   }[] {
     const rows = this.db
       .prepare(
-        "SELECT r.id,r.messages FROM chat_runs r WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
+        "SELECT r.id,b.after_user,b.after_message FROM chat_runs r JOIN history_run_bounds b ON b.run=r.id WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
       )
       .all(session)
     return rows.flatMap((row) => {
@@ -841,19 +919,11 @@ export class AppStore {
             .object({ textHash: z.string(), urls: z.array(z.string()) })
             .parse(JSON.parse(String(event.data)))
         )
-      const messages = decodeMessages(row.messages)
       return sources.length
         ? [
             {
-              afterUser: messages.findLastIndex(
-                (message) =>
-                  message.role === 'user' &&
-                  !(
-                    typeof message.content === 'string' &&
-                    message.content.startsWith('[Workbench 续写]')
-                  )
-              ),
-              afterMessage: messages.length - 1,
+              afterUser: Number(row.after_user),
+              afterMessage: Number(row.after_message),
               sources,
               citations,
             },
@@ -930,6 +1000,7 @@ export class AppStore {
       this.event(run.id, 'run.awaiting', {
         approvals: requests.map((a) => ({ id: a.id, tool: a.tool, callId: a.toolCallId })),
       })
+      this.updateHistoryView(run.session, run.id, messages)
     })
   }
   pending(run: string): Approval[] {
@@ -1026,6 +1097,9 @@ export class AppStore {
         )
         .run(JSON.stringify(messages), run.id)
       this.event(run.id, 'run.completed', {})
+      writeRunBounds(this.db, run.id, decodeMessages(JSON.stringify(messages)))
+      this.updateHistoryView(run.session, committedView, messages)
+      deleteHistoryView(this.db, run.session, run.id)
     })
   }
   pause(
@@ -1066,6 +1140,7 @@ export class AppStore {
         } satisfies RecoveryObservation)
       else if (recovery) this.event(run.id, 'recovery.observed', recovery)
       this.event(run.id, 'run.' + state, reason ? { reason } : {})
+      if (finalCheckpoint) this.updateHistoryView(run.session, run.id, finalCheckpoint)
     })
   }
   abandon(session: string) {
@@ -1080,6 +1155,7 @@ export class AppStore {
         .prepare("UPDATE chat_runs SET status='abandoned',owner=NULL,pid=NULL WHERE id=?")
         .run(String(row.id))
       this.event(String(row.id), 'run.abandoned', {})
+      deleteHistoryView(this.db, session, String(row.id))
     })
   }
   /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
@@ -1095,6 +1171,7 @@ export class AppStore {
         attempt: run.attempts,
         messages: parsed.length,
       })
+      this.updateHistoryView(run.session, run.id, parsed)
     })
   }
   // 已完成副作用但没有可信消息链：不能让模型重新生成另一 toolCallId 再执行。

@@ -7,9 +7,9 @@ export function initializeSchema(db: DatabaseSync) {
     const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
     if (
       db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get() &&
-      version !== 1
+      version !== 2
     ) {
-      throw Error('数据目录使用旧版数据库，请选择新数据目录；旧文件未修改')
+      throw Error('数据目录使用旧版数据库，请显式设置 AGENT_DATA_DIR 选择新数据目录；旧文件未修改')
     }
     db.exec(`
       CREATE TABLE IF NOT EXISTS sessions(
@@ -18,6 +18,35 @@ export function initializeSchema(db: DatabaseSync) {
         parent_session TEXT,parent_message INTEGER,messages TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL,updated INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_list ON sessions(archived,pinned DESC,updated DESC);
+      -- 派生展示索引，不是模型历史或运行账本。与权威消息在同一事务更新。
+      CREATE TABLE IF NOT EXISTS history_views(
+        session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, view TEXT NOT NULL,
+        total INTEGER NOT NULL,last_answer INTEGER NOT NULL,last_user INTEGER,last_assistant_raw INTEGER NOT NULL,
+        has_attachments INTEGER NOT NULL, PRIMARY KEY(session,view)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS history_entries(
+        session TEXT NOT NULL,view TEXT NOT NULL,ordinal INTEGER NOT NULL,entry_json TEXT NOT NULL,
+        attachments_json TEXT,search_text TEXT,global_search_text TEXT,search_role TEXT,raw_index INTEGER,
+        locator TEXT,cursor TEXT NOT NULL,row_hash TEXT NOT NULL,reasoning_key TEXT,
+        PRIMARY KEY(session,view,ordinal),FOREIGN KEY(session,view) REFERENCES history_views(session,view) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS history_locators ON history_entries(session,view,locator,ordinal);
+      CREATE INDEX IF NOT EXISTS history_reasoning_keys ON history_entries(view,reasoning_key) WHERE reasoning_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS history_raw_positions ON history_entries(session,view,raw_index,ordinal) WHERE raw_index IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS history_attachments ON history_entries(session,view,ordinal) WHERE attachments_json IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS history_search ON history_entries(session,view,ordinal) WHERE search_text IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS history_global_search ON history_entries(session,view,ordinal) WHERE global_search_text IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS history_outputs(
+        session TEXT NOT NULL,view TEXT NOT NULL,ordinal INTEGER NOT NULL,output_json TEXT NOT NULL,output_ref TEXT NOT NULL,
+        PRIMARY KEY(session,view,ordinal),FOREIGN KEY(session,view,ordinal) REFERENCES history_entries(session,view,ordinal) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS history_user_keys(
+        session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,raw_index INTEGER NOT NULL,question_hash TEXT NOT NULL,
+        PRIMARY KEY(session,raw_index)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS history_run_bounds(
+        run TEXT PRIMARY KEY REFERENCES chat_runs(id) ON DELETE CASCADE,after_user INTEGER NOT NULL,after_message INTEGER NOT NULL
+      ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS session_lineage ON sessions(parent_session,created,id);
       CREATE TABLE IF NOT EXISTS session_presets(
         session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, preset TEXT NOT NULL
@@ -90,7 +119,7 @@ export function initializeSchema(db: DatabaseSync) {
         PRIMARY KEY(run,call_id)
       );
     `)
-    db.exec('PRAGMA user_version=1; COMMIT')
+    db.exec('PRAGMA user_version=2; COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
     db.close()

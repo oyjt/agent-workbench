@@ -114,10 +114,14 @@ it('分页读取、追加稳定游标、跨会话拒绝与原始权威历史不�
         content: '唯一消息 ' + i,
       })),
     ]
-    store.db
-      .prepare('UPDATE sessions SET messages=? WHERE id=?')
-      .run(JSON.stringify(raw), session.id)
-    store.db.prepare('UPDATE sessions SET messages=? WHERE id=?').run(JSON.stringify(raw), other.id)
+    const initial = raw[0]
+    if (initial.role !== 'user') throw Error('fixture 必须以用户输入开始')
+    const seed = (id: string) => {
+      const run = store.start(id, initial.content)
+      store.complete(run, [...run.messages, ...raw.slice(1)])
+    }
+    seed(session.id)
+    seed(other.id)
     const get = async <T>(suffix: string) => (await (await request(url + suffix)).json()) as T
     const latest = await get<Session>('?view=page')
     expect(latest.history).toHaveLength(50)
@@ -152,9 +156,8 @@ it('分页读取、追加稳定游标、跨会话拒绝与原始权威历史不�
     const full = await get<Session>('')
     expect(full.history).toHaveLength(115)
     // 追加不改变已提交前缀位置；游标范围和工具结果保持稳定。
-    store.db
-      .prepare('UPDATE sessions SET messages=? WHERE id=?')
-      .run(JSON.stringify([...raw, { role: 'user', content: '并发追加' }]), session.id)
+    const appended = store.start(session.id, '并发追加')
+    store.complete(appended, appended.messages)
     expect((await get<HistoryPage>('/history?before=' + before)).entries).toEqual(earlier.entries)
     expect((await get<HistoryPage>('/history?after=' + earlier.next)).entries.at(-1)?.text).toBe(
       '唯一消息 109'

@@ -192,3 +192,6 @@ HTML/SVG 在「文件与产物」面板仅展示白名单静态结构，内嵌�
 v1.1 P0-C：文件面板可审查实际 Git 暂存/工作区变更、历史快照和原生工具归因；Git 只读，未知来源不冒充 Agent 实际修改。详见 [Git 集成](docs/research/v11-c-git.md)。
 
 v1.1 P0-D：项目测试发现仅读取真实 package.json；执行仍必须使用用户已登记的固定命令并审批。实际退出码、耗时、输出、诊断和有限 Git 观测留在 Run，进入运行详情查看。详见 [项目测试自动化](docs/research/v11-d-tests.md)。
+
+### SQLite 历史范围读取（v1.1 P0-E）
+首屏及翻页由 SQLite 的会话、展示视图和顺序复合键直接读取最多 50 条；大工具输出只在明确查看时读取，搜索定位和附件仍保持原有真实消息语义。原始 ModelMessage、运行检查点、审批和副作用账本不改，展示索引仅在权威写事务中维护。此版本数据库格式为 2，不迁移或清空旧数据库：原 v1 目录仍原样保留；如需运行新版本，请明确选择新的 `AGENT_DATA_DIR`（例如 `AGENT_DATA_DIR=.workbench/v11 pnpm start`）。详见 [SQLite 历史优化与实测报告](docs/research/v11-e-history.md)。

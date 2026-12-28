@@ -6,7 +6,6 @@ import { z } from 'zod'
 import {
   createUIMessageStreamResponse,
   toUIMessageStream,
-  type ModelMessage,
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
@@ -47,17 +46,25 @@ import {
   presetIdSchema,
   presetSettingsSchema,
   reasoningEffortSchema,
-  type Entry,
   type Transcript,
 } from '@agent-workbench/protocol/api'
-import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { modelReasoning } from '@agent-workbench/core/providers/index'
 import { searchModeSchema, searchSettingsSchema } from '@agent-workbench/protocol/search'
 import { saveSearchSettings } from '@agent-workbench/core/config/search'
 import { sessionScope, modelSelectionKey } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
-import { associateSources } from './search-history.ts'
-import { historyPage, historyOutput } from './history-page.ts'
+import { visibleHistory, applyHistoryState } from '@agent-workbench/core/storage/history-projection'
+export { visibleHistory } from '@agent-workbench/core/storage/history-projection'
+import {
+  committedView,
+  indexedHistoryPage,
+  indexedHistoryOutput,
+  indexedHistoryAttachments,
+  indexedFullHistory,
+  historyQuestion,
+  firstHistoryQuestionAt,
+  historyAnsweredAfter,
+} from '@agent-workbench/core/storage/history-index'
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const inputSchema = z.discriminatedUnion('action', [
@@ -94,179 +101,20 @@ const inputSchema = z.discriminatedUnion('action', [
 ])
 
 // 历史只从 SQLite 读取；仅公开模型实际返回的文本推理，不下发签名或供应商元数据。
-export function visibleHistory(
-  messages: ModelMessage[],
-  timings = new Map<string, number>()
-): Entry[] {
-  let reasoningOrdinal = 0
-  const approvalCalls = new Map<string, string>()
-  const entries: Entry[] = messages.flatMap((message, messageIndex) => {
-    if (message.role === 'user' && Array.isArray(message.content)) {
-      const { text, attachments } = inspectUserMessage(message)
-      return [{ role: 'user', text, attachments, messageIndex }]
-    }
-    if (typeof message.content === 'string')
-      return message.role === 'user' || (message.role === 'assistant' && message.content.trim())
-        ? [
-            {
-              role:
-                message.role === 'user' &&
-                (message.content.startsWith('[Workbench 当前运行上下文数据') ||
-                  message.content.startsWith('[Workbench 续写]'))
-                  ? 'context'
-                  : message.role,
-              text: message.content,
-              messageIndex,
-            },
-          ]
-        : []
-    return message.content.flatMap((part): Entry[] => {
-      if (part.type === 'text')
-        return part.text.trim() ? [{ role: message.role, text: part.text, messageIndex }] : []
-      if (part.type === 'reasoning' && part.text)
-        return [
-          {
-            role: 'reasoning',
-            text: part.text,
-            messageIndex,
-            durationMs: timings.get(reasoningOrdinal++ + ':' + stableHash(part.text)),
-            reasoningState: 'done',
-          },
-        ]
-      if (part.type === 'tool-call')
-        return [
-          {
-            role: 'tool',
-            text: '调用 ' + part.toolName,
-            toolName: part.toolName,
-            toolState: 'input-available',
-            input: part.input,
-            callId: part.toolCallId,
-          },
-        ]
-      if (part.type === 'tool-result')
-        return [
-          {
-            role: 'tool',
-            text: '结果 ' + part.toolName,
-            toolName: part.toolName,
-            output: part.output,
-            callId: part.toolCallId,
-          },
-        ]
-      if (part.type === 'tool-approval-request') {
-        approvalCalls.set(part.approvalId, part.toolCallId)
-        return []
-      }
-      if (part.type === 'tool-approval-response') {
-        const callId = approvalCalls.get(part.approvalId)
-        return callId
-          ? [
-              {
-                role: 'tool',
-                text: '审批',
-                callId,
-                toolState: part.approved ? 'approval-responded' : 'output-denied',
-              },
-            ]
-          : []
-      }
-      return []
-    })
-  })
-  const merged: Entry[] = [],
-    calls = new Map<string, Entry>()
-  for (const entry of entries) {
-    if (entry.role === 'user') calls.clear()
-    if (entry.role === 'tool' && entry.callId && entry.text.startsWith('调用 ')) {
-      calls.set(entry.callId, entry)
-      merged.push(entry)
-      continue
-    }
-    if (entry.role === 'tool' && entry.callId && entry.text === '审批') {
-      const call = calls.get(entry.callId)
-      if (call) {
-        call.toolState = entry.toolState
-        call.text =
-          '工具 ' +
-          call.toolName +
-          ' · ' +
-          (entry.toolState === 'output-denied' ? '已拒绝' : '审批已记录')
-      }
-      continue
-    }
-    if (entry.role === 'tool' && entry.callId && entry.text.startsWith('结果 ')) {
-      const call = calls.get(entry.callId)
-      if (call) {
-        call.output = entry.output
-        const result = entry.output as { type?: string } | null
-        call.toolState = result?.type?.startsWith('error')
-          ? 'output-error'
-          : result?.type === 'execution-denied'
-            ? 'output-denied'
-            : 'output-available'
-        call.text =
-          '工具 ' +
-          entry.text.slice(3) +
-          ' · ' +
-          (result?.type?.startsWith('error')
-            ? '失败'
-            : result?.type === 'execution-denied'
-              ? '已拒绝'
-              : '已完成')
-        continue
-      }
-    }
-    merged.push(entry)
-  }
-  return merged
-}
-
-function actualUser(message: ModelMessage) {
-  return (
-    message.role === 'user' &&
-    !(
-      typeof message.content === 'string' &&
-      (message.content.startsWith('[Workbench 当前运行上下文数据') ||
-        message.content.startsWith('[Workbench 续写]'))
-    )
-  )
-}
-function questionIdentity(message: ModelMessage | undefined) {
-  if (message?.role !== 'user' || !actualUser(message)) return undefined
-  const { text, payloads } = inspectUserMessage(message)
-  return stableHash([text, payloads])
-}
 function responseVersions(store: AppStore, id: string) {
-  const history = store.history(id),
-    index = history.findLastIndex(actualUser)
-  const answered = (messages: ModelMessage[], from: number) =>
-    messages
-      .slice(from + 1)
-      .some(
-        (message) =>
-          message.role === 'assistant' &&
-          (typeof message.content === 'string'
-            ? !!message.content
-            : message.content.some((part) => part.type === 'text' && !!part.text))
-      )
-  if (index < 0 || !answered(history, index)) return
-  const question = questionIdentity(history[index])
-  const origin = { session: id, messageIndex: index }
+  const currentQuestion = historyQuestion(store.db, id)
+  if (!currentQuestion || !historyAnsweredAfter(store.db, id, currentQuestion.index)) return
+  const origin = { session: id, messageIndex: currentQuestion.index }
   const current = store.session(id)
   if (
     current.parentSession &&
     current.parentMessage !== undefined &&
-    index === history.findIndex((message, i) => i >= current.parentMessage! && actualUser(message))
+    currentQuestion.index === firstHistoryQuestionAt(store.db, id, current.parentMessage)?.index
   ) {
-    try {
-      const parent = store.history(current.parentSession)
-      if (questionIdentity(parent[current.parentMessage]) === question) {
-        origin.session = current.parentSession
-        origin.messageIndex = current.parentMessage
-      }
-    } catch {
-      /* 原分支被独立删除后仍可继续使用当前会话 */
+    const parent = historyQuestion(store.db, current.parentSession, current.parentMessage)
+    if (parent?.hash === currentQuestion.hash) {
+      origin.session = current.parentSession
+      origin.messageIndex = current.parentMessage
     }
   }
   const sessions = [
@@ -274,14 +122,11 @@ function responseVersions(store: AppStore, id: string) {
     ...store.replyBranches(origin.session, origin.messageIndex),
   ].filter((session, i) => {
     if (i === 0) return true
-    const messages = store.history(session)
-    const userIndex = messages.findIndex(
-      (message, j) => j >= origin.messageIndex && actualUser(message)
-    )
+    const question = firstHistoryQuestionAt(store.db, session, origin.messageIndex)
     return (
-      userIndex >= 0 &&
-      questionIdentity(messages[userIndex]) === question &&
-      answered(messages, userIndex)
+      !!question &&
+      question.hash === currentQuestion.hash &&
+      historyAnsweredAfter(store.db, session, question.index)
     )
   })
   return sessions.length > 1 && sessions.includes(id) ? { sessions, origin } : undefined
@@ -352,53 +197,25 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (!profileFor(id)) throw Error('会话配置已变化，仅允许读取')
     return id
   }
-  function projectedHistory(id: string, readOnly: boolean) {
+  /** 只读状态头和真实对应展示视图；不加载活动/已提交累计 ModelMessage。 */
+  function historyContext(id: string, readOnly: boolean) {
     store.session(id)
+    const row = store.activeHeader(id)
     const state = readOnly ? { status: 'readonly' as const } : store.state(id)
-    const messages = store.sessionMessages(id)
-    const history = associateSources(
-      visibleHistory(messages, store.reasoningTimings(id)),
-      store.webSources(id)
-    )
-    for (const entry of history) {
-      // 历史分支不复制审批账本，不能用原始写入参数替代已核实的文件变更。
-      // 真实路径与差异仅由绑定审批的 FileChange 展示。
-      if (entry.toolName === 'replace_text' || entry.toolName === 'create_file')
-        entry.input = undefined
-      if (entry.role !== 'tool' || entry.toolState !== 'input-available') continue
-      const approval =
-        'approvals' in state
-          ? state.approvals?.find((a) => a.toolCallId === entry.callId)
-          : undefined
-      entry.toolState = approval
-        ? approval.decision === undefined
-          ? 'approval-requested'
-          : 'approval-responded'
-        : state.status === 'running'
-          ? 'input-available'
-          : 'interrupted'
-      const label = approval
-        ? approval.decision === undefined
-          ? '等待审批'
-          : '审批已记录'
-        : state.status === 'running'
-          ? '执行中'
-          : '结果待核实'
-      entry.text = '工具 ' + entry.text.slice(3) + ' · ' + label
-    }
-    return { history, state }
+    return { row, state, view: row ? String(row.id) : committedView }
   }
   function detail(id: string, readOnly = false, paged = false) {
-    const { history, state } = projectedHistory(id, readOnly)
-    const row = store.activeRow(id)
+    const { row, state, view } = historyContext(id, readOnly)
     const resumeTools =
       row && !readOnly
         ? store
             .decidedApprovals(String(row.id))
             .map((a) => ({ ...a, dynamic: profileFor(id)?.toolTypes[a.tool] === 'dynamic' }))
         : []
-    const page = paged ? historyPage(id, history) : undefined
+    const page = paged ? indexedHistoryPage(store.db, id, view) : undefined
     const { entries: pageEntries, ...pageInfo } = page ?? { entries: undefined }
+    const history = pageEntries ?? indexedFullHistory(store.db, id, view)
+    applyHistoryState(history, state)
     const runs = store.listRuns(id),
       entry = profileFor(id),
       { scope: _, ...metadata } = store.session(id)
@@ -425,7 +242,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       readOnly,
       canSwitchModel: store.canSwitchModel(id) && !starting.has(id) && !running.has(id),
       resumeTools,
-      history: pageEntries ?? history,
+      history,
       historyPage: page ? pageInfo : undefined,
       responseVersions:
         state.status === 'idle' || readOnly ? responseVersions(store, id) : undefined,
@@ -842,19 +659,21 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       .strict()
       .refine((v) => [v.before, v.after, v.q, v.locate].filter((x) => x !== undefined).length <= 1)
       .parse(c.req.query())
-    const { history } = projectedHistory(id, !profileFor(id))
-    return c.json(historyPage(id, history, query))
+    const { view, state } = historyContext(id, !profileFor(id))
+    const page = indexedHistoryPage(store.db, id, view, query)
+    applyHistoryState(page.entries, state)
+    return c.json(page)
   })
   app.get('/api/sessions/:id/history-output', (c) => {
     const id = idSchema.parse(c.req.param('id'))
     const ref = z.string().max(80).parse(c.req.query('ref'))
-    return c.json(historyOutput(id, projectedHistory(id, !profileFor(id)).history, ref))
+    const { view } = historyContext(id, !profileFor(id))
+    return c.json(indexedHistoryOutput(store.db, id, view, ref))
   })
   app.get('/api/sessions/:id/history-attachments', (c) => {
     const id = idSchema.parse(c.req.param('id'))
-    return c.json(
-      projectedHistory(id, !profileFor(id)).history.flatMap((entry) => entry.attachments ?? [])
-    )
+    const { view } = historyContext(id, !profileFor(id))
+    return c.json(indexedHistoryAttachments(store.db, id, view))
   })
   app.post('/api/sessions/:id/metadata', async (c) => {
     const id = idSchema.parse(c.req.param('id'))

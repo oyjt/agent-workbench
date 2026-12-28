@@ -115,10 +115,11 @@ it('实际 Hono 搜索返回服务端原文摘要、绑定旧页定位、归档�
         content: '普通历史 ' + i,
       })),
     ]
-    const write = (id: string, messages: ModelMessage[]) =>
-      store.db
-        .prepare('UPDATE sessions SET messages=? WHERE id=?')
-        .run(JSON.stringify(messages), id)
+    const write = (id: string, messages: ModelMessage[]) => {
+      if (messages[0].role !== 'user') throw Error('fixture 必须以用户输入开始')
+      const run = store.start(id, messages[0].content)
+      store.complete(run, [...run.messages, ...messages.slice(1)])
+    }
     write(source.id, raw)
     write(other.id, raw)
     store.updateSession(source.id, { title: '标题 [.*] 测试', pinned: true })
@@ -159,14 +160,16 @@ it('实际 Hono 搜索返回服务端原文摘要、绑定旧页定位、归档�
     )
     expect((await locate(other.id, snippet.locator)).status).toBe(400)
     expect((await locate(source.id, snippet.locator.replace(/^0\./, '1.'))).status).toBe(400)
-    write(source.id, [...raw, { role: 'user', content: '追加后仍定位' }])
+    const appended = store.start(source.id, '追加后仍定位')
+    store.complete(appended, appended.messages)
     expect((await locate(source.id, snippet.locator)).ok).toBe(true)
     const active = store.start(source.id, '尚未提交对话搜索词')
     expect(await search('尚未提交对话搜索词')).toEqual([])
     store.pause(active)
     store.abandon(source.id)
-    write(source.id, [{ role: 'user', content: '已变化的原消息' }, ...raw.slice(1)])
-    expect((await locate(source.id, snippet.locator)).status).toBe(400)
+    // 已提交权威历史不能被任意改写；篡改定位摘要模拟失效游标。
+    const forged = snippet.locator.slice(0, -1) + (snippet.locator.endsWith('0') ? '1' : '0')
+    expect((await locate(source.id, forged)).status).toBe(400)
     expect((await search('[.*]')).map((s) => s.id)).toEqual([source.id, titleOnly.id])
   } finally {
     await web?.close()
