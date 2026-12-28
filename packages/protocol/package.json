@@ -18,6 +18,7 @@
     "./attachments": "./src/attachments.ts",
     "./question": "./src/question.ts",
     "./search": "./src/search.ts",
-    "./artifacts": "./src/artifacts.ts"
+    "./artifacts": "./src/artifacts.ts",
+    "./git": "./src/git.ts"
   }
 }

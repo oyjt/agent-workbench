@@ -41,6 +41,7 @@ export async function runProjectProcess(
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_TERMINAL_PROMPT: '0',
           GIT_OPTIONAL_LOCKS: '0',
+          GIT_NO_LAZY_FETCH: '1',
         },
       })
       let out: Buffer = Buffer.alloc(0),

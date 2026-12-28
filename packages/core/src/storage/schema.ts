@@ -40,6 +40,10 @@ export function initializeSchema(db: DatabaseSync) {
         input_hash TEXT NOT NULL,proposal TEXT,invalidated INTEGER NOT NULL DEFAULT 0,applied INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(run,call_id),FOREIGN KEY(run,approval_id) REFERENCES chat_approvals(run,id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS run_git_reviews(
+        run TEXT PRIMARY KEY REFERENCES chat_runs(id) ON DELETE CASCADE,
+        baseline TEXT NOT NULL,latest TEXT,status TEXT NOT NULL,pending_jobs INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS model_calls(
         run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,call_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,
         started INTEGER NOT NULL,tool_count INTEGER NOT NULL,status TEXT NOT NULL,usage TEXT,tool_manifest TEXT,tool_delta TEXT,PRIMARY KEY(run,attempt,call_id)

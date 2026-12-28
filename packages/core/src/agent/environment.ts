@@ -125,6 +125,9 @@ export async function openEnvironment(
             'glob_files',
             'git_status',
             'git_diff',
+            'git_log',
+            'git_branch',
+            'git_show',
             'read_project_rules',
           ].includes(name)
         )
@@ -213,6 +216,15 @@ export async function openEnvironment(
       env,
       workspaceBrowser: workspace
         ? {
+            git: async () => {
+              if (
+                ['git_status', 'git_diff', 'read_file'].some(
+                  (name) => permission(name, tools, policy) !== 'allow'
+                )
+              )
+                throw Error('Git 审查没有直接读取权限')
+              return workspace.gitService.capture(undefined, true)
+            },
             list: async (directory?: string) => {
               if (
                 permission('list_files', tools, policy, { directory }) !== 'allow' ||

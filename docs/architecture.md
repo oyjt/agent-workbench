@@ -71,3 +71,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ### 安全恢复（v1.1 P0-B）
 
 复用 `AppStore.claim/pause` 的所有权、审批和副作用账本。`agent/recovery.ts` 将 SDK 的可验证错误映射为结构化恢复观察事件，不保存供应商原始错误与凭据。仅首次且无任何外部操作/审批/子任务/原生供应商工具的 Run 在实际 HTTP 429 明确拒绝时，可在同一次官方 SDK 模型调用内部领取一次有限重试；已打开流、服务端错误、未知结果或恢复中的 Run 不自动重试。记录实际被拒请求为用量未知，不虚构 0 Token。SSOT 仍是原 Run；详见 [P0-B 实施说明](research/v11-b-recovery.md)。
+
+## v1.1 P0-C Git 审查
+
+`workspace/git.ts` 仅固定 Git 只读命令和本地真实文本 Diff，受原有 Workspace 路径、工具权限、Git 元数据及输出限制；不提供任意 Shell/argv 或工作树写入。`storage/git.ts` 按 Run 写入首次基线及结束观测，归因仅由已完成原生文件工具与前后指纹证明，不能推断命令、MCP 或其他外部操作作者。CLI 和 Web 由同一 streamChat 生命周期捕获，恢复不覆盖原始基线。详见 [P0-C](research/v11-c-git.md)。

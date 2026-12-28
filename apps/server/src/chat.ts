@@ -25,6 +25,7 @@ import { diagnoseModel } from './model-diagnostics.ts'
 import { runLimits } from '@agent-workbench/core/agent/limits'
 import { ExecutionCatalog } from './execution-catalog.ts'
 import { createModel, supportsNativeSearch } from '@agent-workbench/core/providers/index'
+import { gitReviewCount, gitReview } from '@agent-workbench/core/storage/git'
 import { mountWorkbenchCenter } from './workbench-center.ts'
 import { AppStore, openStore, QueuedTurnConflict } from '@agent-workbench/core/storage/index'
 import {
@@ -433,6 +434,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       plan: runs[0]?.plan ?? [],
       jobs: store.jobs(id),
       fileChangeCount: store.fileChangeCount(id),
+      gitReviewCount: gitReviewCount(store, id),
     }
   }
   mountArtifacts(
@@ -452,6 +454,23 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (!(await profile.verifyScope?.()) || browseWorkspace(id) !== profile)
       throw Error('执行环境配置已变化')
   }
+  app.get('/api/sessions/:id/git/review', (c) => {
+    const id = idSchema.parse(c.req.param('id')),
+      run = idSchema.optional().parse(c.req.query('run'))
+    return c.json(gitReview(store, id, run))
+  })
+  app.get('/api/sessions/:id/workspace/git', async (c) => {
+    try {
+      const id = idSchema.parse(c.req.param('id')),
+        profile = browseWorkspace(id)
+      await verifyBrowse(id, profile)
+      const snapshot = await profile.workspaceBrowser!.git()
+      await verifyBrowse(id, profile)
+      return c.json(snapshot)
+    } catch {
+      return c.json({ error: 'Git 审查不可用或权限受限' }, 403)
+    }
+  })
   app.get('/api/sessions/:id/workspace/files', async (c) => {
     try {
       const id = idSchema.parse(c.req.param('id'))

@@ -17,9 +17,9 @@ const MAX_DIFF_BYTES = 32 * 1024
 const MAX_CELLS = 1_000_000
 const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? []
 /** 真实逐行 LCS 差异；以完整文件作为一个 hunk，超预算只返回可核实的元数据。 */
-export function unifiedFileDiff(path: string, before: string | null, after: string) {
+export function unifiedFileDiff(path: string, before: string | null, after: string | null) {
   const a = lines(before ?? ''),
-    b = lines(after)
+    b = lines(after ?? '')
   if (before === after) return { added: 0, removed: 0, diff: '' }
   if ((a.length + 1) * (b.length + 1) > MAX_CELLS) return { added: null, removed: null, diff: null }
   const width = b.length + 1
@@ -56,8 +56,8 @@ export function unifiedFileDiff(path: string, before: string | null, after: stri
   const patch =
     '--- ' +
     (before === null ? '/dev/null' : 'a/' + path) +
-    '\n+++ b/' +
-    path +
+    '\n+++ ' +
+    (after === null ? '/dev/null' : 'b/' + path) +
     '\n@@ -' +
     (a.length ? '1' : '0') +
     ',' +

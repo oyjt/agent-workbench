@@ -299,6 +299,7 @@ export type Session = SessionMeta & {
   runs?: RunSummary[]
   jobs?: JobSummary[]
   fileChangeCount?: number
+  gitReviewCount?: number
 }
 /** 原始 UTF-16 文本边界，仅作为安全文本高亮，不解释 HTML。 */
 export type SearchRange = { start: number; end: number }

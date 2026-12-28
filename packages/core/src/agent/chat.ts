@@ -10,6 +10,7 @@ import { verifyConditions } from './verification.ts'
 import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
+import { captureGitBaseline, captureGitLatest } from '../storage/git.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, contextChars } from './context.ts'
@@ -89,8 +90,20 @@ export async function streamChat(
     AbortSignal.timeout(options.child ? Math.min(60000, limits.timeout) : limits.timeout),
     ...(signal ? [signal] : []),
   ])
+  const useGit =
+    !options.child &&
+    store.turnOptions(run.id).chatMode === 'agent' &&
+    env.verificationWorkspace &&
+    ['git_status', 'git_diff', 'read_file'].every(
+      (name) =>
+        permission(name, env.tools, env.policy) === 'allow' &&
+        (!allowedTools || allowedTools.includes(name))
+    )
+      ? env.verificationWorkspace.gitService
+      : undefined
   try {
     store.attempt(run)
+    if (useGit) await captureGitBaseline(store, run, useGit, active).catch(() => {})
     let consumed = store
       .modelCalls(run.session)
       .filter((c) => c.run === run.id && c.usage)
@@ -589,5 +602,6 @@ export async function streamChat(
     } catch {
       /* hook 错误不改变已经持久化的运行结果 */
     }
+    if (useGit) await captureGitLatest(store, run, useGit).catch(() => {})
   }
 }
