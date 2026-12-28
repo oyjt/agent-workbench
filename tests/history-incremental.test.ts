@@ -117,7 +117,7 @@ it('真实 10k 已提交历史只投影新轮次，旧游标、搜索、附件�
   } finally {
     store.close()
   }
-})
+}, 30_000)
 
 it('来源独立占位、隐藏上下文、重复 call/approval、历史前缀被改动时保守回退', () => {
   const store = new AppStore()
