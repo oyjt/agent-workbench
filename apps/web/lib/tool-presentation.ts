@@ -12,6 +12,7 @@ const labels: Record<string, string> = {
   git_status: '检查 Git 状态',
   git_diff: '查看 Git 变更',
   project_command: '执行项目命令',
+  project_tests: '发现项目测试',
   start_job: '启动后台命令',
   cancel_job: '停止后台命令',
   job_status: '查询后台命令',

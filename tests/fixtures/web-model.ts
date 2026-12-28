@@ -96,6 +96,12 @@ export async function startWebModel() {
     lastMessages = body.messages
     lastBody = body
     const last = body.messages.at(-1)
+    if (last?.role === 'user' && String(last.content).includes('恢复限流测试')) {
+      res
+        .writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' })
+        .end(JSON.stringify({ error: { message: 'fixture rate limit', type: 'rate_limit' } }))
+      return
+    }
     if (
       !body.stream &&
       body.tools?.some(
@@ -247,6 +253,12 @@ export async function startWebModel() {
       }
     }
     const wantsArtifactUpdate = !!currentArtifact
+    const wantsProjectTest =
+      last?.role === 'user' &&
+      String(last.content).includes('执行真实项目测试') &&
+      body.tools?.some(
+        (t: { function?: { name?: string } }) => t.function?.name === 'project_command'
+      )
     const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
     const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsHistoryRead =
@@ -262,74 +274,91 @@ export async function startWebModel() {
       id: 'tool_' + requests,
       type: 'function',
       function: {
-        name: wantsDocumentSkill
-          ? 'load_skill'
-          : wantsDocument
-            ? 'artifact_generate_document'
-            : wantsHistoryRead
-              ? 'read_file'
-              : wantsFetch
-                ? 'web_fetch'
-                : wantsQuestion
-                  ? 'ask_user'
-                  : wantsJob
-                    ? 'start_job'
-                    : wantsPlan
-                      ? 'update_plan'
-                      : wantsArtifactReadForUpdate
-                        ? 'artifact_read'
-                        : wantsArtifactUpdate
-                          ? 'artifact_update'
-                          : wantsArtifact
-                            ? 'artifact_create'
-                            : wantsCreateFile
-                              ? 'create_file'
-                              : 'replace_text',
-        arguments: JSON.stringify(
-          wantsDocumentSkill
-            ? { name: 'document-generation' }
+        name: wantsProjectTest
+          ? 'project_command'
+          : wantsDocumentSkill
+            ? 'load_skill'
             : wantsDocument
-              ? documentInput
+              ? 'artifact_generate_document'
               : wantsHistoryRead
-                ? { path: 'history-large.txt' }
+                ? 'read_file'
                 : wantsFetch
-                  ? { url: 'http://127.0.0.1/fetch-test' }
+                  ? 'web_fetch'
                   : wantsQuestion
-                    ? {
-                        question: '请选择实施方案',
-                        options: ['方案 A', '方案 B'],
-                        allowCustom: false,
-                      }
+                    ? 'ask_user'
                     : wantsJob
-                      ? { name: 'check' }
+                      ? 'start_job'
                       : wantsPlan
-                        ? {
-                            items: [
-                              { id: 'read', title: '阅读需求', status: 'succeeded' },
-                              { id: 'verify', title: '检查结果', status: 'pending' },
-                            ],
-                          }
+                        ? 'update_plan'
                         : wantsArtifactReadForUpdate
-                          ? { id: referencedId }
+                          ? 'artifact_read'
                           : wantsArtifactUpdate
-                            ? {
-                                id: currentArtifact!.id,
-                                expectedVersion: currentArtifact!.version,
-                                content: '# 经人工审批的更新',
-                              }
+                            ? 'artifact_update'
                             : wantsArtifact
-                              ? artifactFixture
+                              ? 'artifact_create'
                               : wantsCreateFile
+                                ? 'create_file'
+                                : 'replace_text',
+        arguments: JSON.stringify(
+          wantsProjectTest
+            ? { name: 'test' }
+            : wantsDocumentSkill
+              ? { name: 'document-generation' }
+              : wantsDocument
+                ? documentInput
+                : wantsHistoryRead
+                  ? { path: 'history-large.txt' }
+                  : wantsFetch
+                    ? { url: 'http://127.0.0.1/fetch-test' }
+                    : wantsQuestion
+                      ? {
+                          question: '请选择实施方案',
+                          options: ['方案 A', '方案 B'],
+                          allowCustom: false,
+                        }
+                      : wantsJob
+                        ? { name: 'check' }
+                        : wantsPlan
+                          ? {
+                              items: [
+                                { id: 'read', title: '阅读需求', status: 'succeeded' },
+                                { id: 'verify', title: '检查结果', status: 'pending' },
+                              ],
+                              ...(String(last?.content).includes('验收执行计划')
                                 ? {
-                                    path: 'file-diff-fixture-' + requests + '.txt',
-                                    text: 'first line\nsecond line\n',
+                                    acceptance: [
+                                      {
+                                        id: 'physical',
+                                        title: '样例文件真实存在',
+                                        kind: 'file_exists',
+                                        path: 'sample.txt',
+                                      },
+                                    ],
+                                    verify: ['physical'],
                                   }
-                                : {
-                                    path: 'sample.txt',
-                                    expectedSha: fixtureHash,
-                                    oldText: 'version=1',
-                                    newText: 'version=2',
-                                  }
+                                : {}),
+                            }
+                          : wantsArtifactReadForUpdate
+                            ? { id: referencedId }
+                            : wantsArtifactUpdate
+                              ? {
+                                  id: currentArtifact!.id,
+                                  expectedVersion: currentArtifact!.version,
+                                  content: '# 经人工审批的更新',
+                                }
+                              : wantsArtifact
+                                ? artifactFixture
+                                : wantsCreateFile
+                                  ? {
+                                      path: 'file-diff-fixture-' + requests + '.txt',
+                                      text: 'first line\nsecond line\n',
+                                    }
+                                  : {
+                                      path: 'sample.txt',
+                                      expectedSha: fixtureHash,
+                                      oldText: 'version=1',
+                                      newText: 'version=2',
+                                    }
         ),
       },
     }
@@ -391,6 +420,7 @@ export async function startWebModel() {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const rounds =
+        wantsProjectTest ||
         wantsDocumentSkill ||
         wantsDocument ||
         wantsHistoryRead ||

@@ -60,7 +60,7 @@ Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic
 {"id":"coding","label":"开发项目","root":"/path/to/project","mode":"edit","trustCommands":true,"isolation":"bubblewrap","commands":{"test":["node","--test"]}}
 ```
 
-Linux Bubblewrap 自检失败会拒绝启动命令，不会降级执行。只有明确受信任的项目才能选择 `isolation: "trusted"`，此模式没有 OS 隔离。
+Linux Bubblewrap 要求可信管理员所有、非 setuid 的上游 0.12.0+ 系统二进制，固定合成文件、环境及 namespace 真实自检失败会拒绝启动命令，不会降级执行。工作区含硬链接、特殊文件或嵌套挂载时保守拒绝；请使用用户明确选择的独立项目目录。只有明确受信任的项目才能选择 `isolation: "trusted"`，此模式没有 OS 隔离。
 
 ## 权限策略
 
@@ -82,7 +82,7 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_WORKSPACES_FILE / AGENT_WORKSPACE_ID | 工作区目录及默认工作区 |
 | AGENT_WORKSPACE / AGENT_WORKSPACE_MODE | 单工作区模式 |
 | AGENT_WORKSPACE_COMMANDS / AGENT_TRUST_WORKSPACE_COMMANDS / AGENT_COMMAND_ISOLATION | 固定命令、信任与隔离 |
-| AGENT_DATA_DIR / AGENT_SESSION | 数据目录和 CLI 会话 |
+| AGENT_DATA_DIR / AGENT_SESSION | 数据目录和 CLI 会话；v1.1 格式 2 需要显式选择新目录，不迁移旧库 |
 | AGENT_PERMISSIONS / AGENT_PRESET | 权限与角色预设 |
 | AGENT_SKILLS_DIR / AGENT_MCP_CONFIG / AGENT_RULES_FILE | Skills、可信 MCP 与全局规则 |
 | AGENT_MAX_STEPS / AGENT_RUN_TIMEOUT_MS / AGENT_MAX_OUTPUT_TOKENS / AGENT_RUN_MAX_TOKENS | 运行资源上限 |

@@ -7,7 +7,14 @@ import {
 } from '@agent-workbench/protocol/search'
 import type { ModelBinding } from './scope.ts'
 import { assertPortableHistory } from './switch-history.ts'
-import { sessionSearchMatch } from './session-search.ts'
+import {
+  committedView,
+  deleteHistoryView,
+  registerHistorySearch,
+  replaceHistoryView,
+  writeRunBounds,
+} from './history-index.ts'
+import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
 export { messageSearchLocator, searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
 import {
@@ -29,7 +36,9 @@ import type { RequestContextEstimate } from '@agent-workbench/protocol/context'
 import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
+import { refreshReasoningTiming, refreshHistorySources } from './history-event-refresh.ts'
 import { initializeSchema } from './schema.ts'
+import { projectTests } from './project-tests.ts'
 import { toolTimings } from '../agent/tool-timing.ts'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -43,6 +52,12 @@ import {
 import { z } from 'zod'
 import {
   planSchema,
+  verificationConditionsSchema,
+  verificationConditionSchema,
+  type VerificationSummary,
+  type VerificationStatus,
+  type RecoveryObservation,
+  type RecoveryRecord,
   type PlanItem,
   type RunSummary,
   type RunEvent,
@@ -133,6 +148,7 @@ export class AppStore {
     this.db = new DatabaseSync(path)
     if (!existed) chmodSync(path, 0o600)
     initializeSchema(this.db)
+    registerHistorySearch(this.db)
   }
   close() {
     this.db.close()
@@ -147,6 +163,27 @@ export class AppStore {
       this.db.exec('ROLLBACK')
       throw e
     }
+  }
+  /** 权威事务内维护展示索引；使用与原始 SQLite 读取完全一致的消息解码规范。 */
+  private updateHistoryView(session: string, view: string, messages: ModelMessage[]) {
+    const canonical = decodeMessages(JSON.stringify(messages))
+    if (view !== committedView) writeRunBounds(this.db, view, canonical)
+    replaceHistoryView(
+      this.db,
+      session,
+      view,
+      canonical,
+      this.reasoningTimings(session),
+      this.webSources(session)
+    )
+  }
+  /** 仅在写入真实来源/引用/推理事件时刷新当前检查点；GET 不调用。 */
+  private updateActiveHistory(run: string) {
+    const row = this.db
+      .prepare("SELECT session,messages FROM chat_runs WHERE id=? AND status='running'")
+      .get(run)
+    if (!row) throw Error('运行展示索引已失效')
+    this.updateHistoryView(String(row.session), run, decodeMessages(row.messages))
   }
   ensureSession(
     id: string,
@@ -175,6 +212,7 @@ export class AppStore {
       if (inserted.changes === 1) {
         if (binding) this.saveModelBinding(id, binding)
         if (preset) this.savePreset(id, preset)
+        this.updateHistoryView(id, committedView, [])
       } else if (this.session(id).preset && this.session(id).preset !== preset)
         throw Error('会话预设已变化')
     })
@@ -209,7 +247,7 @@ export class AppStore {
       !source.archived &&
       !!source.workspace &&
       !!source.profile &&
-      !this.activeRow(session) &&
+      !this.activeHeader(session) &&
       !this.db
         .prepare("SELECT 1 FROM background_jobs WHERE session=? AND status='running' LIMIT 1")
         .get(session) &&
@@ -269,6 +307,7 @@ export class AppStore {
         )
       this.saveModelBinding(target, destination.binding)
       if (destination.preset) this.savePreset(target, destination.preset)
+      this.updateHistoryView(target, committedView, history)
     })
     return this.session(target)
   }
@@ -291,20 +330,39 @@ export class AppStore {
     const target = query.trim()
     const columns =
       'id,scope,profile,workspace,title,pinned,archived,parent_session,parent_message,created,updated,(SELECT preset FROM session_presets WHERE session=sessions.id) AS preset'
+    // 相关子查询在 SQLite 内按已提交可见正文的有序索引定位首个真实匹配；
+    // 标题/正文保持字面 Unicode 规则，单条 SQL 有序返回最多 200 会话，不读取原始 JSON。
+    const selectMatch = target
+      ? ',e.global_search_text AS history_search_text,e.search_role AS history_search_role,e.raw_index AS history_search_raw'
+      : ''
+    const joinHistory = target
+      ? ` LEFT JOIN history_entries e ON e.session=sessions.id AND e.view='committed' AND e.ordinal=(
+      SELECT ordinal FROM history_entries WHERE session=sessions.id AND view='committed' AND global_search_text IS NOT NULL
+      AND history_match(global_search_text,?)=1 ORDER BY ordinal LIMIT 1)`
+      : ''
+    const filter = target ? ' AND (e.ordinal IS NOT NULL OR history_match(title,?)=1)' : ''
     const rows = this.db
       .prepare(
         'SELECT ' +
           columns +
-          (target ? ',messages' : '') +
-          ' FROM sessions WHERE archived=? ORDER BY pinned DESC,updated DESC,id' +
-          (target ? '' : ' LIMIT 200')
+          selectMatch +
+          ' FROM sessions' +
+          joinHistory +
+          ' WHERE archived=?' +
+          filter +
+          ' ORDER BY pinned DESC,updated DESC,id LIMIT 200'
       )
-      .iterate(archived ? 1 : 0)
+      .iterate(...(target ? [target, archived ? 1 : 0, target] : [archived ? 1 : 0]))
     const results: (SessionMeta & { compatible: boolean; searchMatch?: SessionSearchMatch })[] = []
     for (const row of rows) {
       const metadata = sessionMetadata(row)
+      const role = row.history_search_role
+      const matching: SearchableEntry | undefined =
+        (role === 'user' || role === 'assistant') && typeof row.history_search_text === 'string'
+          ? { role, text: row.history_search_text, messageIndex: Number(row.history_search_raw) }
+          : undefined
       const searchMatch = target
-        ? sessionSearchMatch(metadata.id, metadata.title, decodeMessages(row.messages), target)
+        ? searchEntryMatch(metadata.id, metadata.title, matching, target)
         : undefined
       if (target && !searchMatch) continue
       const { scope: stored, ...session } = metadata
@@ -399,6 +457,7 @@ export class AppStore {
       const binding = this.modelBinding(source) ?? verifiedBinding
       if (binding) this.saveModelBinding(target, binding)
       if (session.preset) this.savePreset(target, session.preset)
+      this.updateHistoryView(target, committedView, messages)
     })
     return this.session(target)
   }
@@ -513,6 +572,7 @@ export class AppStore {
         )
       if (binding) this.saveModelBinding(id, binding)
       if (preset) this.savePreset(id, preset)
+      this.updateHistoryView(id, committedView, messages)
     })
   }
   history(id: string) {
@@ -559,20 +619,29 @@ export class AppStore {
       )
       .get(session)
   }
+  /** UI 状态不读取活动 Run 的完整 ModelMessage JSON。 */
+  activeHeader(session: string) {
+    return this.db
+      .prepare(
+        "SELECT id,status,pid FROM chat_runs WHERE session=? AND status IN ('running','awaiting','paused','reconcile')"
+      )
+      .get(session)
+  }
   contextHash(session: string) {
     const row = this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session)
     return row ? String(row.hash) : undefined
   }
   state(session: string) {
-    const row = this.activeRow(session)
+    const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
-    const run = decode(row)
-    const status = run.status === 'running' && !isProcessAlive(row.pid) ? 'paused' : run.status
+    const storedStatus = z.enum(statuses).parse(row.status)
+    const status = storedStatus === 'running' && !isProcessAlive(row.pid) ? 'paused' : storedStatus
+    const id = String(row.id)
     return {
       status,
-      id: run.id,
-      approvals: this.pending(run.id),
-      truncated: status === 'paused' && this.truncated(run.id),
+      id,
+      approvals: this.pending(id),
+      truncated: status === 'paused' && this.truncated(id),
     }
   }
   start(
@@ -600,7 +669,8 @@ export class AppStore {
         if (
           latest?.id !== expectedCompletedRun ||
           latest.status !== 'completed' ||
-          this.pending(expectedCompletedRun).length
+          this.pending(expectedCompletedRun).length ||
+          !['unconfigured', 'passed'].includes(this.verification(expectedCompletedRun).status)
         )
           throw new QueuedTurnConflict('前一轮安全完成状态已变化，请核实后手动发送')
       }
@@ -640,6 +710,7 @@ export class AppStore {
       })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
+      this.updateHistoryView(session, id, messages)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
   }
@@ -649,6 +720,12 @@ export class AppStore {
       if (!row) throw Error('没有待恢复任务')
       if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('当前会话正在运行')
       const run = decode(row)
+      if (run.status === 'running')
+        this.event(run.id, 'recovery.observed', {
+          cause: 'process_exit',
+          strategy: 'resume',
+          outcome: 'reported',
+        } satisfies RecoveryObservation)
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(run.id)
@@ -660,6 +737,11 @@ export class AppStore {
         this.db
           .prepare("UPDATE chat_runs SET status='reconcile',owner=NULL,pid=NULL WHERE id=?")
           .run(run.id)
+        this.event(run.id, 'recovery.observed', {
+          cause: this.hasUnknown(run.id) ? 'unknown_effect' : 'checkpoint_incomplete',
+          strategy: 'reconcile',
+          outcome: 'blocked',
+        } satisfies RecoveryObservation)
         this.event(run.id, 'run.reconcile', { reason: 'uncertain-effect-or-checkpoint' })
         return { ...run, status: 'reconcile' }
       }
@@ -693,7 +775,17 @@ export class AppStore {
       this.db
         .prepare("UPDATE chat_runs SET status='running',messages=?,owner=?,pid=? WHERE id=?")
         .run(JSON.stringify(messages), this.owner, process.pid, run.id)
+      this.event(run.id, 'recovery.observed', {
+        cause: approvals.length
+          ? 'approval'
+          : run.status === 'running'
+            ? 'process_exit'
+            : 'unknown',
+        strategy: 'resume',
+        outcome: 'resumed',
+      } satisfies RecoveryObservation)
       this.event(run.id, 'run.resumed', continuation ? { continuation: true } : {})
+      this.updateHistoryView(session, run.id, messages)
       return { ...run, status: 'running', messages }
     })
   }
@@ -731,7 +823,9 @@ export class AppStore {
   recordReasoningTiming(run: string, ordinal: number, durationMs: number, text: string) {
     this.transaction(() => {
       this.own(run)
-      this.event(run, 'reasoning.timing', { ordinal, durationMs, hash: stableHash(text) })
+      const hash = stableHash(text)
+      this.event(run, 'reasoning.timing', { ordinal, durationMs, hash })
+      refreshReasoningTiming(this.db, run, ordinal, hash, durationMs)
     })
   }
   reasoningTimings(session: string): Map<string, number> {
@@ -754,6 +848,7 @@ export class AppStore {
       const sources = this.webRunSources(run)
       if (sources.length >= 60 || sources.some((item) => item.url === source.url)) return false
       this.event(run, 'web.source', source)
+      this.refreshWebHistory(run, 'source')
       return true
     })
   }
@@ -788,7 +883,18 @@ export class AppStore {
         textHash: stableHash(text),
         urls: [...new Set(urls)].slice(0, 60),
       })
+      this.refreshWebHistory(run, 'citation')
     })
+  }
+  private refreshWebHistory(run: string, kind: 'source' | 'citation') {
+    if (kind === 'citation' && !this.webRunSources(run).length) return
+    const row = this.db
+      .prepare("SELECT session FROM chat_runs WHERE id=? AND status='running'")
+      .get(run)
+    if (!row) throw Error('运行展示索引已失效')
+    const session = String(row.session)
+    if (!refreshHistorySources(this.db, session, run, this.webSources(session), kind))
+      this.updateActiveHistory(run)
   }
   /** 来源与实际引用是响应事件，与模型上下文分别持久化。 */
   webSources(session: string): {
@@ -800,7 +906,7 @@ export class AppStore {
   }[] {
     const rows = this.db
       .prepare(
-        "SELECT r.id,r.messages FROM chat_runs r WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
+        "SELECT r.id,b.after_user,b.after_message FROM chat_runs r JOIN history_run_bounds b ON b.run=r.id WHERE r.session=? AND r.status IN ('completed','running','awaiting','paused','reconcile') AND EXISTS(SELECT 1 FROM run_events e WHERE e.run=r.id AND e.type='web.source') ORDER BY r.rowid"
       )
       .all(session)
     return rows.flatMap((row) => {
@@ -813,19 +919,11 @@ export class AppStore {
             .object({ textHash: z.string(), urls: z.array(z.string()) })
             .parse(JSON.parse(String(event.data)))
         )
-      const messages = decodeMessages(row.messages)
       return sources.length
         ? [
             {
-              afterUser: messages.findLastIndex(
-                (message) =>
-                  message.role === 'user' &&
-                  !(
-                    typeof message.content === 'string' &&
-                    message.content.startsWith('[Workbench 续写]')
-                  )
-              ),
-              afterMessage: messages.length - 1,
+              afterUser: Number(row.after_user),
+              afterMessage: Number(row.after_message),
               sources,
               citations,
             },
@@ -845,6 +943,11 @@ export class AppStore {
     this.transaction(() => {
       this.own(run.id)
       if (run.attempts >= 16) throw Error('请求预算耗尽')
+      this.db
+        .prepare(
+          "UPDATE run_verification SET status='blocked',evidence='上次验收中断',checked=? WHERE run=? AND status='running'"
+        )
+        .run(Date.now(), run.id)
       this.db.prepare('UPDATE chat_runs SET attempts=attempts+1 WHERE id=?').run(run.id)
       run.attempts++
       this.event(run.id, 'run.attempt', { attempt: run.attempts })
@@ -889,9 +992,15 @@ export class AppStore {
       this.db
         .prepare("UPDATE chat_runs SET messages=?,status='awaiting',owner=NULL,pid=NULL WHERE id=?")
         .run(JSON.stringify(messages), run.id)
+      this.event(run.id, 'recovery.observed', {
+        cause: 'approval',
+        strategy: 'escalate',
+        outcome: 'blocked',
+      } satisfies RecoveryObservation)
       this.event(run.id, 'run.awaiting', {
         approvals: requests.map((a) => ({ id: a.id, tool: a.tool, callId: a.toolCallId })),
       })
+      this.updateHistoryView(run.session, run.id, messages)
     })
   }
   pending(run: string): Approval[] {
@@ -968,6 +1077,8 @@ export class AppStore {
   complete(run: ChatRun, messages: ModelMessage[]) {
     this.transaction(() => {
       this.own(run.id)
+      if (!['unconfigured', 'passed'].includes(this.verification(run.id).status))
+        throw Error('任务验收未通过')
       if (this.hasUnknown(run.id) || this.hasOrphanEffect(run.id, messages))
         throw Error('存在不确定工具结果或缺失检查点')
       this.db
@@ -986,9 +1097,17 @@ export class AppStore {
         )
         .run(JSON.stringify(messages), run.id)
       this.event(run.id, 'run.completed', {})
+      writeRunBounds(this.db, run.id, decodeMessages(JSON.stringify(messages)))
+      this.updateHistoryView(run.session, committedView, messages)
+      deleteHistoryView(this.db, run.session, run.id)
     })
   }
-  pause(run: ChatRun, reason?: string, finalCheckpoint?: ModelMessage[]) {
+  pause(
+    run: ChatRun,
+    reason?: string,
+    finalCheckpoint?: ModelMessage[],
+    recovery?: RecoveryObservation
+  ) {
     this.transaction(() => {
       this.own(run.id)
       if (finalCheckpoint) {
@@ -1013,7 +1132,15 @@ export class AppStore {
       this.db
         .prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?')
         .run(state, run.id)
+      if (state === 'reconcile')
+        this.event(run.id, 'recovery.observed', {
+          cause: this.hasUnknown(run.id) ? 'unknown_effect' : 'checkpoint_incomplete',
+          strategy: 'reconcile',
+          outcome: 'blocked',
+        } satisfies RecoveryObservation)
+      else if (recovery) this.event(run.id, 'recovery.observed', recovery)
       this.event(run.id, 'run.' + state, reason ? { reason } : {})
+      if (finalCheckpoint) this.updateHistoryView(run.session, run.id, finalCheckpoint)
     })
   }
   abandon(session: string) {
@@ -1028,6 +1155,7 @@ export class AppStore {
         .prepare("UPDATE chat_runs SET status='abandoned',owner=NULL,pid=NULL WHERE id=?")
         .run(String(row.id))
       this.event(String(row.id), 'run.abandoned', {})
+      deleteHistoryView(this.db, session, String(row.id))
     })
   }
   /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
@@ -1043,6 +1171,7 @@ export class AppStore {
         attempt: run.attempts,
         messages: parsed.length,
       })
+      this.updateHistoryView(run.session, run.id, parsed)
     })
   }
   // 已完成副作用但没有可信消息链：不能让模型重新生成另一 toolCallId 再执行。
@@ -1100,6 +1229,197 @@ export class AppStore {
     })
     return plan
   }
+  verification(run: string): VerificationSummary {
+    const items = this.db
+      .prepare('SELECT * FROM run_verification WHERE run=? ORDER BY rowid')
+      .all(run)
+      .map((row) => ({
+        condition: verificationConditionSchema.parse(JSON.parse(String(row.condition))),
+        status: String(row.status) as VerificationStatus,
+        attempts: Number(row.attempts),
+        ...(row.evidence === null ? {} : { evidence: String(row.evidence) }),
+        ...(row.checked === null ? {} : { checkedAt: Number(row.checked) }),
+      }))
+    const status = !items.length
+      ? 'unconfigured'
+      : items.every((i) => i.status === 'passed')
+        ? 'passed'
+        : items.some((i) => i.status === 'passed')
+          ? 'partial'
+          : items.some((i) => i.status === 'failed')
+            ? 'failed'
+            : items.some((i) => i.status === 'blocked')
+              ? 'blocked'
+              : 'pending'
+    return { status, items }
+  }
+  /** 追加验收目标，不允许覆盖已声明的目标或伪造状态。 */
+  declareVerification(run: string, raw: unknown) {
+    const conditions = verificationConditionsSchema.parse(raw)
+    return this.transaction(() => {
+      this.own(run)
+      const existing = this.verification(run).items
+      if (
+        new Set([...existing.map((i) => i.condition.id), ...conditions.map((i) => i.id)]).size > 16
+      )
+        throw Error('验收条件数量超限')
+      for (const condition of conditions) {
+        const before = existing.find((i) => i.condition.id === condition.id)
+        if (before) {
+          if (stableHash(before.condition) !== stableHash(condition))
+            throw Error('已声明验收条件不可修改')
+          continue
+        }
+        this.db
+          .prepare('INSERT INTO run_verification(run,id,condition) VALUES(?,?,?)')
+          .run(run, condition.id, JSON.stringify(condition))
+      }
+      this.event(run, 'verification.declared', { count: conditions.length })
+      return this.verification(run)
+    })
+  }
+  skipVerification(run: string, id: string) {
+    this.transaction(() => {
+      this.own(run)
+      if (
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status='skipped',evidence='模型声明暂不验证；不代表通过',checked=? WHERE run=? AND id=? AND status IN ('pending','failed','blocked','skipped')"
+          )
+          .run(Date.now(), run, id).changes !== 1
+      )
+        throw Error('当前验收条件不能跳过')
+      this.event(run, 'verification.checked', { id, status: 'skipped' })
+    })
+  }
+  beginVerification(run: string, id: string, final = false) {
+    return this.transaction(() => {
+      this.own(run)
+      const row = this.db
+        .prepare('SELECT attempts,status FROM run_verification WHERE run=? AND id=?')
+        .get(run, id)
+      if (!row) throw Error('验收条件不存在')
+      if (row.status === 'running') return false
+      if (Number(row.attempts) >= (final ? 4 : 3)) {
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status='blocked',evidence='已达到验收尝试上限',checked=? WHERE run=? AND id=?"
+          )
+          .run(Date.now(), run, id)
+        return false
+      }
+      this.db
+        .prepare(
+          "UPDATE run_verification SET attempts=attempts+1,status='running',evidence=NULL,checked=NULL WHERE run=? AND id=?"
+        )
+        .run(run, id)
+      return true
+    })
+  }
+  finishVerification(
+    run: string,
+    id: string,
+    status: 'passed' | 'failed' | 'blocked',
+    evidence: string
+  ) {
+    this.transaction(() => {
+      this.own(run)
+      if (
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status=?,evidence=?,checked=? WHERE run=? AND id=? AND status='running'"
+          )
+          .run(status, evidence, Date.now(), run, id).changes !== 1
+      )
+        throw Error('验收状态已变化')
+      this.event(run, 'verification.checked', { id, status })
+    })
+  }
+  /** 429 拒绝的模型单次请求：最多一次、无已有外部效果或人工审批；原运行所有权不变。 */
+  claimRateLimitRetry(run: string) {
+    return this.transaction(() => {
+      this.own(run)
+      const first = this.db.prepare('SELECT attempts FROM chat_runs WHERE id=?').get(run)
+      const modelCalls = this.db.prepare('SELECT status FROM model_calls WHERE run=?').all(run)
+      if (
+        first?.attempts !== 1 ||
+        modelCalls.length !== 1 ||
+        modelCalls[0]?.status !== 'started' ||
+        this.db.prepare('SELECT 1 FROM effects WHERE run=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM chat_approvals WHERE run=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM run_children WHERE parent=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM background_jobs WHERE run=? LIMIT 1').get(run) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM run_events WHERE run=? AND type IN ('recovery.retry.claimed','model.response','model.checkpoint','tool.execution.started') LIMIT 1"
+          )
+          .get(run)
+      )
+        return false
+      this.event(run, 'recovery.retry.claimed', {
+        cause: 'provider_rate_limit',
+        strategy: 'retry',
+        outcome: 'started',
+      } satisfies RecoveryObservation)
+      return true
+    })
+  }
+  /** SDK call ID 仍追踪当前请求；把已实际被 429 拒绝的第一次请求单列，计量未知。 */
+  beginRateLimitRetryRequest(run: string) {
+    this.transaction(() => {
+      this.own(run)
+      const call = this.db
+        .prepare("SELECT * FROM model_calls WHERE run=? AND status='started'")
+        .get(run)
+      if (
+        !call ||
+        !this.db
+          .prepare("SELECT 1 FROM run_events WHERE run=? AND type='recovery.retry.claimed'")
+          .get(run)
+      )
+        throw Error('重试未经领取')
+      const inserted = this.db
+        .prepare(
+          "INSERT INTO model_calls(run,attempt,call_id,provider,model,started,tool_count,status,tool_manifest,tool_delta) VALUES(?,?,?,?,?,?,?,'rejected',?,?)"
+        )
+        .run(
+          run,
+          Number(call.attempt),
+          'rejected-429:' + String(call.call_id),
+          String(call.provider),
+          String(call.model),
+          Number(call.started),
+          Number(call.tool_count),
+          String(call.tool_manifest ?? '{}'),
+          call.tool_delta === null ? null : String(call.tool_delta)
+        )
+      if (inserted.changes !== 1) throw Error('重复重试记录')
+      this.event(run, 'recovery.retry.request', {
+        cause: 'provider_rate_limit',
+        strategy: 'retry',
+        outcome: 'started',
+      } satisfies RecoveryObservation)
+    })
+  }
+  recordRecovery(run: string, observation: RecoveryObservation) {
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'recovery.observed', observation)
+    })
+  }
+  recovery(run: string): RecoveryRecord[] {
+    return this.db
+      .prepare(
+        "SELECT id,created,data FROM run_events WHERE run=? AND type IN ('recovery.observed','recovery.retry.claimed','recovery.retry.request') ORDER BY id DESC LIMIT 100"
+      )
+      .all(run)
+      .reverse()
+      .map((row) => ({
+        ...(JSON.parse(String(row.data)) as RecoveryObservation),
+        id: Number(row.id),
+        createdAt: Number(row.created),
+      }))
+  }
   listRuns(session: string): RunSummary[] {
     return this.db
       .prepare(
@@ -1114,6 +1434,9 @@ export class AppStore {
         createdAt: r.created === null ? null : Number(r.created),
         updatedAt: r.updated === null ? null : Number(r.updated),
         plan: this.plan(String(r.id)),
+        verification: this.verification(String(r.id)),
+        recovery: this.recovery(String(r.id)),
+        projectTests: projectTests(this, String(r.id)),
         children: this.children(String(r.id)),
       }))
   }
@@ -1382,7 +1705,12 @@ export class AppStore {
         startedAt: Number(row.started),
         toolCount: Number(row.tool_count),
         toolDelta: row.tool_delta ? (JSON.parse(String(row.tool_delta)) as ToolDelta) : null,
-        status: row.status === 'completed' ? 'completed' : 'started',
+        status:
+          row.status === 'completed'
+            ? 'completed'
+            : row.status === 'rejected'
+              ? 'rejected'
+              : 'started',
         usage: row.usage ? metricSchema.parse(JSON.parse(String(row.usage))) : null,
       }))
   }

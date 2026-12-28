@@ -13,6 +13,7 @@ import type { RunEvent, RunSummary } from '@agent-workbench/protocol/run'
 import type { Session } from '../../lib/api.ts'
 import { api, path, statusName } from '../../lib/api.ts'
 import { CodeOutput } from '../code-output.tsx'
+import { ProjectTestResults } from './project-test-results.tsx'
 import { Button } from '../ui/button.tsx'
 
 import { mergeRunEvents, timelineItem } from '../../lib/run-timeline.ts'
@@ -153,6 +154,114 @@ export function RunInspector({
                   <span>{item.title}</span>
                 </div>
               ))}
+            </section>
+          )}
+          {run.plan.length > 0 && run.verification?.status === 'unconfigured' && (
+            <p className="mb-3 text-xs text-muted-foreground">
+              当前任务未配置客观验收；运行状态不代表验收通过。
+            </p>
+          )}
+          {run.verification && run.verification.status !== 'unconfigured' && (
+            <section className="mb-4" aria-label="任务验收">
+              <h3 className="mb-2 flex items-center gap-1.5 font-medium">
+                <CheckCircle2 size={16} />
+                任务验收 ·{' '}
+                {
+                  {
+                    pending: '待验证',
+                    passed: '全部通过',
+                    partial: '部分通过',
+                    failed: '未通过',
+                    blocked: '受阻',
+                  }[run.verification.status]
+                }
+              </h3>
+              {run.verification.items.map((item) => (
+                <div key={item.condition.id} className="mb-2 rounded-md border p-2 text-xs">
+                  <div className="flex items-start gap-2">
+                    <span className="shrink-0 text-muted-foreground">
+                      {
+                        {
+                          pending: '待验证',
+                          running: '验证中',
+                          passed: '通过',
+                          failed: '失败',
+                          skipped: '跳过',
+                          blocked: '受阻',
+                        }[item.status]
+                      }
+                    </span>
+                    <span className="break-words">{item.condition.title}</span>
+                  </div>
+                  <details className="mt-1">
+                    <summary className="cursor-pointer text-muted-foreground">条件与预期</summary>
+                    <CodeOutput value={item.condition} />
+                  </details>
+                  {item.evidence && (
+                    <p className="mt-1 break-all text-muted-foreground">{item.evidence}</p>
+                  )}
+                  <p className="mt-1 text-muted-foreground">验证 {item.attempts} 次</p>
+                </div>
+              ))}
+            </section>
+          )}
+          {!!run.projectTests?.length && <ProjectTestResults results={run.projectTests} />}
+          {!!run.recovery?.length && (
+            <section aria-label="安全恢复" className="mb-4">
+              <h3 className="mb-2 flex items-center gap-1.5 font-medium">
+                <AlertCircle size={16} />
+                安全恢复
+              </h3>
+              {run.recovery.slice(-8).map((item) => (
+                <div key={item.id} className="mb-2 rounded-md border p-2 text-xs">
+                  <div className="font-medium">
+                    {
+                      {
+                        provider_connection: '供应商连接或服务异常',
+                        provider_rate_limit: '供应商限流',
+                        provider_error: '供应商拒绝',
+                        model_output: '模型输出格式异常',
+                        tool_input: '工具参数错误',
+                        tool_timeout: '执行超时',
+                        tool_error: '工具结果错误',
+                        child_failed: '子任务失败',
+                        process_exit: '进程异常退出',
+                        checkpoint_incomplete: '检查点不完整',
+                        unknown_effect: '外部效果不确定',
+                        approval: '等待人工审批',
+                        cancelled: '已取消',
+                        verification: '任务验收未通过',
+                        budget: '预算限制',
+                        unknown: '原因未确认',
+                      }[item.cause]
+                    }
+                  </div>
+                  <div className="mt-1 text-muted-foreground">
+                    {
+                      {
+                        retry: '有限重试',
+                        replan: '重新规划',
+                        fallback: '已授权替代',
+                        resume: '检查点恢复',
+                        reconcile: '人工核实',
+                        escalate: '等待处理',
+                      }[item.strategy]
+                    }{' '}
+                    ·{' '}
+                    {
+                      {
+                        started: '已记录开始',
+                        stream_opened: '响应流已打开',
+                        failed: '失败',
+                        reported: '已记录错误',
+                        blocked: '受阻',
+                        resumed: '已恢复运行',
+                      }[item.outcome]
+                    }
+                  </div>
+                </div>
+              ))}
+              <p className="text-xs text-muted-foreground">不确定的外部操作不会自动重放。</p>
             </section>
           )}
           {!!run.children?.length && (

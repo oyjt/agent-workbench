@@ -182,3 +182,22 @@ HTML/SVG 在「文件与产物」面板仅展示白名单静态结构，内嵌�
 ### 产物历史版本（v1.0 P1）
 
 文本产物的成功更新在同一 SQLite CAS 事务保存上一版，最多保留 64 个真实版本；可查看、精确下载及主动引用选定版本继续修改，仍需原有审批，不自动恢复覆盖或重放。二进制产物维持不可文本编辑。详见 [产物版本历史](docs/guides/artifact-versions.md)。
+
+## v1.1.0 增量实施
+
+[实施前审查](docs/research/v11-preflight-review.md) · [P0-A 任务验收](docs/research/v11-a-verification.md)。Agent 通过原任务计划声明客观条件，使用真实工作区、已登记命令实际结果及产物版本验证，不自行填报通过；有条件但未全部通过的运行会暂停，等待恢复或放弃。普通对话不要求验收，不自动扩大工具权限。
+
+[P0-B 安全恢复](docs/research/v11-b-recovery.md)：结构化失败诊断；仅明确限流且不存在任何既有副作用/审批的首个模型请求允许一次有界重试。未知外部效果保留人工核实，不重放。
+
+v1.1 P0-C：文件面板可审查实际 Git 暂存/工作区变更、历史快照和原生工具归因；Git 只读，未知来源不冒充 Agent 实际修改。详见 [Git 集成](docs/research/v11-c-git.md)。
+
+v1.1 P0-D：项目测试发现仅读取真实 package.json；执行仍必须使用用户已登记的固定命令并审批。实际退出码、耗时、输出、诊断和有限 Git 观测留在 Run，进入运行详情查看。详见 [项目测试自动化](docs/research/v11-d-tests.md)。
+
+### SQLite 历史范围读取（v1.1 P0-E）
+首屏及翻页由 SQLite 的会话、展示视图和顺序复合键直接读取最多 50 条；大工具输出只在明确查看时读取，搜索定位和附件仍保持原有真实消息语义。原始 ModelMessage、运行检查点、审批和副作用账本不改，展示索引仅在权威写事务中维护。此版本数据库格式为 2，不迁移或清空旧数据库：原 v1 目录仍原样保留；如需运行新版本，请明确选择新的 `AGENT_DATA_DIR`（例如 `AGENT_DATA_DIR=.workbench/v11 pnpm start`）。详见 [SQLite 历史优化与实测报告](docs/research/v11-e-history.md)。
+
+v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。
+
+### v1.1.0 P0 验收
+
+[完整验收报告](docs/research/v11-acceptance.md) 汇总 A–G 的实际源码、真实测试、四规模 SQLite/Chromium 性能实测及操作系统能力边界。本版本新增可靠任务验收、安全恢复、只读 Git 审查、受控项目测试及 SQLite 真实范围分页；未增加独立真实模型评测、第二 Agent Loop 或旧数据迁移。未发布 Release。

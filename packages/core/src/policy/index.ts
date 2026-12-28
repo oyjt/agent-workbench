@@ -39,7 +39,11 @@ const safeTools = new Set([
   'glob_files',
   'git_status',
   'git_diff',
+  'git_log',
+  'git_branch',
+  'git_show',
   'read_project_rules',
+  'project_tests',
   'job_status',
 ])
 const fileTools = new Set([
@@ -49,6 +53,9 @@ const fileTools = new Set([
   'glob_files',
   'git_status',
   'git_diff',
+  'git_log',
+  'git_branch',
+  'git_show',
   'read_project_rules',
   'replace_text',
   'create_file',

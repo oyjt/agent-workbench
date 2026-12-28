@@ -2,7 +2,7 @@
   "name": "@agent-workbench/core",
   "private": true,
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -65,7 +65,10 @@
     "./tools/web-source": "./src/tools/web-source.ts",
     "./workspace/index": "./src/workspace/index.ts",
     "./workspace/process": "./src/workspace/process.ts",
-    "./storage/artifacts": "./src/storage/artifacts.ts"
+    "./storage/artifacts": "./src/storage/artifacts.ts",
+    "./storage/git": "./src/storage/git.ts",
+    "./storage/history-index": "./src/storage/history-index.ts",
+    "./storage/history-projection": "./src/storage/history-projection.ts"
   },
   "devDependencies": {
     "@types/pdfkit": "0.17.7",

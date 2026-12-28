@@ -25,7 +25,7 @@ export interface CallMetric {
   model: string
   startedAt: number
   toolCount: number
-  status: 'started' | 'completed'
+  status: 'started' | 'completed' | 'rejected'
   usage: UsageMetric | null
 }
 const totalsKeys = [

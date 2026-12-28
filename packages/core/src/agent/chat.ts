@@ -5,9 +5,12 @@ import type { WebSource } from '@agent-workbench/protocol/search'
 import { tool, type LanguageModel, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
-import { planSchema } from '@agent-workbench/protocol/run'
+import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
+import { verifyConditions } from './verification.ts'
+import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
+import { captureGitBaseline, captureGitLatest } from '../storage/git.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, contextChars } from './context.ts'
@@ -27,9 +30,13 @@ import { timedTools } from './tool-timing.ts'
 import { protectWebTurn, hasSuppliedWebUrl } from '../tools/web-turn.ts'
 
 type Opened = Awaited<ReturnType<typeof openEnvironment>>
-export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
+export type Environment = Omit<
+  Opened,
+  'harness' | 'workspace' | 'jobs' | 'verificationWorkspace'
+> & {
   harness?: Opened['harness']
   workspace?: Opened['workspace']
+  verificationWorkspace?: Opened['verificationWorkspace']
   jobs?: Opened['jobs']
   allowedTools?: readonly string[]
 }
@@ -83,8 +90,20 @@ export async function streamChat(
     AbortSignal.timeout(options.child ? Math.min(60000, limits.timeout) : limits.timeout),
     ...(signal ? [signal] : []),
   ])
+  const useGit =
+    !options.child &&
+    store.turnOptions(run.id).chatMode === 'agent' &&
+    env.verificationWorkspace &&
+    ['git_status', 'git_diff', 'read_file'].every(
+      (name) =>
+        permission(name, env.tools, env.policy) === 'allow' &&
+        (!allowedTools || allowedTools.includes(name))
+    )
+      ? env.verificationWorkspace.gitService
+      : undefined
   try {
     store.attempt(run)
+    if (useGit) await captureGitBaseline(store, run, useGit, active).catch(() => {})
     let consumed = store
       .modelCalls(run.session)
       .filter((c) => c.run === run.id && c.usage)
@@ -169,9 +188,32 @@ export async function streamChat(
                   read_context: contextArchiveTool(store, run.session),
                   update_plan: tool({
                     description:
-                      '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
-                    inputSchema: z.object({ items: planSchema }).strict(),
-                    execute: ({ items }) => store.updatePlan(run.id, items),
+                      '更新任务计划。复杂执行任务先通过 acceptance 声明客观验收条件，verify 传条件 ID 读取真实证据；不可改写已声明目标或提交自称通过；skip 跳过也不代表通过。失败后在现有工具循环安全修复并再验收，最多三次。不执行新命令。',
+                    inputSchema: z
+                      .object({
+                        items: planSchema,
+                        acceptance: verificationConditionsSchema.optional(),
+                        verify: z.array(z.string().max(64)).max(16).optional(),
+                        skip: z.array(z.string().max(64)).max(16).optional(),
+                      })
+                      .strict(),
+                    execute: async ({ items, acceptance, verify, skip }, o) => {
+                      const plan = store.updatePlan(run.id, items)
+                      if (acceptance) store.declareVerification(run.id, acceptance)
+                      for (const id of skip ?? []) store.skipVerification(run.id, id)
+                      if (!acceptance && !verify && !skip) return plan
+                      const verification = verify
+                        ? await verifyConditions(
+                            store,
+                            run,
+                            env,
+                            allowedTools,
+                            o.abortSignal,
+                            verify
+                          )
+                        : store.verification(run.id)
+                      return { plan, verification }
+                    },
                   }),
                 }
               : {}),
@@ -206,7 +248,12 @@ export async function streamChat(
       model,
       env.harness?.env
     )
-    const agent = createAgent(model, tools, {
+    const retryEnabled =
+      !options.child &&
+      !nativeAllowed &&
+      !continuing &&
+      !Object.values(tools).some((t) => t.type === 'provider')
+    const agent = createAgent(modelWithRecovery(model, store, run, !!retryEnabled), tools, {
       policy: env.policy,
       sections: [
         ...(continuing
@@ -327,6 +374,7 @@ export async function streamChat(
     )
     const thinking = new Map<string, { start: number; text: string }>()
     const textParts = new Map<string, string>()
+    const invalidToolCalls = new Set<string>()
     const emitSource = (item: WebSource) =>
       emit({
         type: 'source',
@@ -404,8 +452,46 @@ export async function streamChat(
           tool: part.toolCall.toolName,
           input: part.toolCall.input,
         })
-      if (part.type === 'error')
-        throw part.error instanceof ContextLimitError ? part.error : Error('模型运行中断')
+      if (part.type === 'error') throw part.error
+      if (part.type === 'tool-call' && part.invalid) {
+        invalidToolCalls.add(part.toolCallId)
+        store.recordRecovery(run.id, {
+          cause: 'tool_input',
+          strategy: 'replan',
+          outcome: 'reported',
+          tool: part.toolName.slice(0, 64),
+        })
+      }
+      if (part.type === 'tool-error' && !invalidToolCalls.has(part.toolCallId))
+        reportToolFailure(store, run, part.error, part.toolName)
+      if (part.type === 'tool-result') {
+        const value = part.output
+        if (
+          part.toolName === 'project_command' &&
+          value &&
+          typeof value === 'object' &&
+          'exitCode' in value &&
+          typeof value.exitCode === 'number' &&
+          value.exitCode !== 0
+        )
+          store.recordRecovery(run.id, {
+            cause: 'tool_error',
+            strategy: 'replan',
+            outcome: 'reported',
+            tool: 'project_command',
+          })
+        if (
+          part.toolName === 'delegate' &&
+          Array.isArray(value) &&
+          value.some((v) => v && typeof v === 'object' && 'status' in v && v.status !== 'completed')
+        )
+          store.recordRecovery(run.id, {
+            cause: 'child_failed',
+            strategy: 'replan',
+            outcome: 'reported',
+            tool: 'delegate',
+          })
+      }
       if (part.type === 'abort') throw Error('模型运行中断')
       if (part.type === 'source') {
         if (part.sourceType === 'url') {
@@ -448,10 +534,46 @@ export async function streamChat(
     // 否则加入续写用户消息会形成缺失工具结果的无效历史。
     if (truncated) finalCheckpoint = messages
     if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
+    const verification = store.verification(run.id)
+    if (verification.status !== 'unconfigured') {
+      if (permission('update_plan', guarded, env.policy) !== 'allow') throw Error('验收权限已变化')
+      // 结束前再次检查真实文件/产物及命令事实，禁止旧通过结果掩盖后续变化。
+      const finalVerification = await verifyConditions(
+        store,
+        run,
+        env,
+        allowedTools,
+        active,
+        undefined,
+        true
+      )
+      if (finalVerification.status !== 'passed') {
+        store.pause(run, 'verification', messages, {
+          cause: 'verification',
+          strategy: 'replan',
+          outcome: 'blocked',
+        })
+        return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
+      }
+    }
     store.complete(run, messages)
     return { status: 'completed' }
   } catch (error) {
-    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint)
+    const cause =
+      exhausted || truncated
+        ? 'budget'
+        : signal?.aborted
+          ? 'cancelled'
+          : active.aborted &&
+              active.reason instanceof Error &&
+              active.reason.name === 'TimeoutError'
+            ? 'tool_timeout'
+            : recoveryCause(error)
+    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint, {
+      cause,
+      strategy: 'escalate',
+      outcome: 'blocked',
+    })
     if (store.state(run.session).status === 'reconcile')
       return {
         status: 'reconcile',
@@ -480,5 +602,6 @@ export async function streamChat(
     } catch {
       /* hook 错误不改变已经持久化的运行结果 */
     }
+    if (useGit) await captureGitLatest(store, run, useGit).catch(() => {})
   }
 }

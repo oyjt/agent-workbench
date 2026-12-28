@@ -4,14 +4,13 @@ import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import { historyFixture, seedHistory } from './history-fixture.ts'
 import { performance } from 'node:perf_hooks'
 import { chromium, type Page } from '@playwright/test'
-import type { ModelMessage } from 'ai'
-import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
 import { startWebModel } from '../tests/fixtures/web-model.ts'
 
-const counts = [100, 1_000, 5_000]
+const counts = [100, 1_000, 5_000, 10_000]
 const repeats = Number(process.env.AW_HISTORY_REPEAT || 3)
 const port = Number(process.env.AW_E2E_PORT || 3237)
 const base = 'http://127.0.0.1:' + port
@@ -55,6 +54,8 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     AGENT_WORKSPACE_COMMANDS: '',
     AGENT_SEARCH_PROVIDER: 'none',
     AGENT_MCP_CONFIG: '',
+    AGENT_MCP_INSTALL_FILE: '',
+    AGENT_SKILLS_INSTALL_FILE: '',
     AGENT_SKILLS_DIR: '',
     AGENT_EXTENSIONS: '',
     AGENT_TRUST_LOCAL_EXTENSIONS: '',
@@ -76,57 +77,7 @@ async function health() {
   throw Error('服务启动超时')
 }
 async function fixture(count: number) {
-  const messages: ModelMessage[] = []
-  for (let i = 0; i < count / 10; i++) {
-    const id = 'call-' + i
-    const text = '第 ' + i + ' 组可复现附件文本'
-    messages.push(
-      {
-        role: 'user',
-        content: await prepareUserContent(
-          '附件请求 ' + i,
-          [{ name: 'note-' + i + '.txt', data: Buffer.from(text.repeat(10)).toString('base64') }],
-          true
-        ),
-      },
-      {
-        role: 'assistant',
-        content:
-          '## Markdown 回答 ' + i + '\n- 项目 A\n- 项目 B\n\n```ts\nconst number = ' + i + '\n```',
-      },
-      { role: 'user', content: '工具请求 ' + i },
-      {
-        role: 'assistant',
-        content: [
-          {
-            type: 'tool-call',
-            toolCallId: id,
-            toolName: 'read_file',
-            input: { path: 'sample-' + i + '.txt' },
-          },
-        ],
-      },
-      {
-        role: 'tool',
-        content: [
-          {
-            type: 'tool-result',
-            toolName: 'read_file',
-            toolCallId: id,
-            output: {
-              type: 'text',
-              value: ('第' + i + '组工具输出：').repeat(i % 5 === 0 ? 1000 : 100),
-            },
-          },
-        ],
-      },
-      { role: 'assistant', content: '已经读取第 ' + i + ' 个结果。' },
-      { role: 'user', content: '继续说明 ' + i },
-      { role: 'assistant', content: '## 说明 ' + i + '\n具体内容与测试结果。' },
-      { role: 'user', content: '最后总结 ' + i },
-      { role: 'assistant', content: '历史标记 ' + i + ' 结束' }
-    )
-  }
+  const data = await historyFixture(count)
   const response = await fetch(base + '/api/sessions', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -134,18 +85,13 @@ async function fixture(count: number) {
   })
   if (!response.ok) throw Error(await response.text())
   const { id } = (await response.json()) as { id: string }
-  const db = new DatabaseSync(join(dir, 'workbench.sqlite'))
+  const store = new AppStore(join(dir, 'workbench.sqlite'))
   try {
-    // 仅构建基准 fixture；不写入用户数据库。模型消息与附件走现有真实协议。
-    db.prepare('UPDATE sessions SET title=?, messages=? WHERE id=?').run(
-      'History fixture ' + count,
-      JSON.stringify(messages),
-      id
-    )
+    const write = seedHistory(store, id, data)
+    return { id, latest: data.latest, query: data.query, title: data.title, write }
   } finally {
-    db.close()
+    store.close()
   }
-  return { id, latest: '历史标记 ' + (count / 10 - 1) + ' 结束' }
 }
 function round(n: number) {
   return Math.round(n * 100) / 100
@@ -172,7 +118,7 @@ async function scrollFrames(page: Page) {
     return frames.slice(1)
   })
 }
-async function metric(page: Page, id: string, latest: string) {
+async function metric(page: Page, id: string, latest: string, query: string, title: string) {
   await page.addInitScript((value) => localStorage.setItem('aw-session', value), id)
   let requestCount = 0
   const requests: { path: string; bytes: number; durationMs: number }[] = []
@@ -254,6 +200,33 @@ async function metric(page: Page, id: string, latest: string) {
       anchorDeltaPx: beforeY !== null && afterY !== null ? round(afterY - beforeY) : null,
     }
   }
+  const searchFrom = requests.length
+  const searchStarted = performance.now()
+  await page.keyboard.press('Control+k')
+  await page.getByRole('textbox', { name: '搜索会话' }).fill(query)
+  const option = page.getByRole('option', { name: title, exact: true })
+  await option.locator('mark').waitFor()
+  const searchResultMs = round(performance.now() - searchStarted)
+  const locateStarted = performance.now()
+  await option.click()
+  const target = page.locator('[data-search-target=true]')
+  await target.waitFor({ state: 'visible' })
+  await page.waitForFunction((value) => {
+    const target = document.querySelector('[data-search-target=true]')
+    if (!target || !target.textContent?.includes(value)) return false
+    const box = target.getBoundingClientRect()
+    return box.top >= 0 && box.top < innerHeight && box.bottom > 0
+  }, query)
+  const locateMs = round(performance.now() - locateStarted)
+  await page.waitForLoadState('networkidle')
+  await Promise.all(pending)
+  const search = {
+    searchResultMs,
+    locateMs,
+    apiBytes: requests.slice(searchFrom).reduce((sum, r) => sum + r.bytes, 0),
+    apiRequests: requests.slice(searchFrom).length,
+    anchorId: await target.getAttribute('id'),
+  }
   return {
     firstPaintMs,
     apiBytes: initialApi.reduce((sum, r) => sum + r.bytes, 0),
@@ -264,6 +237,7 @@ async function metric(page: Page, id: string, latest: string) {
     scrollFrameP50Ms: round(percentile(frames, 0.5)),
     scrollFrameP95Ms: round(percentile(frames, 0.95)),
     prepend,
+    search,
   }
 }
 try {
@@ -284,20 +258,24 @@ try {
       viewport: '1440x900',
       repeats,
       counts,
-      measurements: [] as { rawMessages: number; runs: Awaited<ReturnType<typeof metric>>[] }[],
+      measurements: [] as {
+        rawMessages: number
+        write: ReturnType<typeof seedHistory>
+        runs: Awaited<ReturnType<typeof metric>>[]
+      }[],
     }
     for (const count of counts) {
-      const { id, latest } = await fixture(count)
+      const { id, latest, query, title, write } = await fixture(count)
       const runs: Awaited<ReturnType<typeof metric>>[] = []
       for (let i = 0; i < repeats; i++) {
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
         try {
-          runs.push(await metric(await context.newPage(), id, latest))
+          runs.push(await metric(await context.newPage(), id, latest, query, title))
         } finally {
           await context.close()
         }
       }
-      result.measurements.push({ rawMessages: count, runs })
+      result.measurements.push({ rawMessages: count, write, runs })
       console.log(
         'Measured',
         count,

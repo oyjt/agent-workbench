@@ -11,6 +11,120 @@ export const planSchema = z
   .max(32)
   .refine((items) => new Set(items.map((i) => i.id)).size === items.length, '计划项目 ID 不能重复')
 export type PlanItem = z.infer<typeof planItemSchema>
+const verificationBase = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+  title: z.string().trim().min(1).max(300),
+})
+const verificationPath = z.string().min(1).max(512)
+const verificationSha = z.string().regex(/^[a-f0-9]{64}$/)
+export const verificationConditionSchema = z.discriminatedUnion('kind', [
+  verificationBase.extend({ kind: z.literal('file_exists'), path: verificationPath }).strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('file_contains'),
+      path: verificationPath,
+      text: z.string().min(1).max(1000),
+    })
+    .strict(),
+  verificationBase
+    .extend({ kind: z.literal('file_changed'), path: verificationPath, sha256: verificationSha })
+    .strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('command_exit'),
+      name: z.string().min(1).max(32),
+      exitCode: z.int().min(0).max(255),
+    })
+    .strict(),
+  verificationBase
+    .extend({ kind: z.literal('test_passed'), name: z.string().min(1).max(32) })
+    .strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('artifact'),
+      artifactId: z.uuid(),
+      version: z.int().positive(),
+      format: z.enum([
+        'txt',
+        'md',
+        'json',
+        'csv',
+        'html',
+        'svg',
+        'pdf',
+        'docx',
+        'xlsx',
+        'ts',
+        'js',
+        'css',
+        'py',
+        'yaml',
+        'yml',
+        'log',
+      ]),
+      text: z.string().min(1).max(1000).optional(),
+      sha256: verificationSha.optional(),
+    })
+    .strict(),
+])
+export const verificationConditionsSchema = z
+  .array(verificationConditionSchema)
+  .min(1)
+  .max(16)
+  .refine((items) => new Set(items.map((i) => i.id)).size === items.length, '验收 ID 不可重复')
+export type VerificationCondition = z.infer<typeof verificationConditionSchema>
+export type VerificationStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'blocked'
+export type VerificationItem = {
+  condition: VerificationCondition
+  status: VerificationStatus
+  attempts: number
+  evidence?: string
+  checkedAt?: number
+}
+export type VerificationSummary = {
+  status: 'unconfigured' | 'pending' | 'passed' | 'partial' | 'failed' | 'blocked'
+  items: VerificationItem[]
+}
+export type RecoveryCause =
+  | 'provider_connection'
+  | 'provider_rate_limit'
+  | 'provider_error'
+  | 'model_output'
+  | 'tool_input'
+  | 'tool_timeout'
+  | 'tool_error'
+  | 'child_failed'
+  | 'process_exit'
+  | 'checkpoint_incomplete'
+  | 'unknown_effect'
+  | 'approval'
+  | 'cancelled'
+  | 'verification'
+  | 'budget'
+  | 'unknown'
+export type RecoveryStrategy = 'retry' | 'replan' | 'fallback' | 'resume' | 'reconcile' | 'escalate'
+export type RecoveryObservation = {
+  cause: RecoveryCause
+  strategy: RecoveryStrategy
+  outcome: 'started' | 'stream_opened' | 'failed' | 'reported' | 'blocked' | 'resumed'
+  tool?: string
+}
+export type RecoveryRecord = RecoveryObservation & { id: number; createdAt: number }
+/** 仅由固定命令真实执行记录投影，不是新增审批或执行状态。 */
+export type ProjectTestResult = {
+  callId: string
+  name: string
+  status: 'awaiting' | 'rejected' | 'running' | 'unknown' | 'passed' | 'failed' | 'truncated'
+  durationMs: number | null
+  exitCode: number | null
+  stdout?: string
+  stderr?: string
+  diagnostics?: { path: string; line: number; column?: number; code?: string; message: string }[]
+  script?: string
+  frameworks?: string[]
+  reportedCounts?: { tests: number; passed: number; failed: number; skipped: number; todo: number }
+  git?: { before: string | null; after: string | null; state: 'unchanged' | 'changed' | 'unknown' }
+}
 export type RunSummary = {
   id: string
   session: string
@@ -20,6 +134,9 @@ export type RunSummary = {
   updatedAt: number | null
   plan: PlanItem[]
   children?: ChildSummary[]
+  verification?: VerificationSummary
+  recovery?: RecoveryRecord[]
+  projectTests?: ProjectTestResult[]
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }
 

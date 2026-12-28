@@ -34,7 +34,11 @@ export function guardedTools(
         'glob_files',
         'git_status',
         'git_diff',
+        'git_log',
+        'git_branch',
+        'git_show',
         'read_project_rules',
+        'project_tests',
         'job_status',
         'ask_user',
       ].includes(name) ||

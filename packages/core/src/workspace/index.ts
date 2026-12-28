@@ -9,9 +9,22 @@ import { minimatch } from 'minimatch'
 import { trackWorkspaceWrite, unifiedFileDiff } from './file-changes.ts'
 import type { FileChangeProposal } from '@agent-workbench/protocol/api'
 import { readBoundedText } from '../tools/safe-files.ts'
-import { pathPermission, commandPermission, type Policy } from '../policy/index.ts'
-import type { CommandIsolation } from './isolation.ts'
+import {
+  pathPermission,
+  commandPermission,
+  registeredPermission,
+  type Policy,
+} from '../policy/index.ts'
+import { assertIsolatedProject, type CommandIsolation } from './isolation.ts'
+import { probeBubblewrap } from './isolation-probe.ts'
 import { runProjectProcess } from './process.ts'
+import {
+  discoverProjectTests,
+  projectDiagnostics,
+  reportedTestCounts,
+  testGitFingerprint,
+} from './project-tests.ts'
+import { GitService } from './git.ts'
 
 const secretPath =
   /^(?:\.|node_modules$|dist$|build$|coverage$|.*(?:secret|credential|password|private[-_]?key|api[-_]?key|access[-_]?token).*)/i
@@ -92,31 +105,55 @@ function validateText(text: string) {
   if (Buffer.byteLength(text) > 64 * 1024) throw Error('文件超出 64 KiB 上限')
   return text
 }
+// 共享同一服务/CLI 进程中的前台及后台命令，拒绝排队或创建新的调度器。
+let activeProjectCommands = 0
+const maxProjectCommands = 4
 export class Workspace {
   readonly root: string
   readonly mode: WorkspaceMode
   readonly commands: Record<string, string[]>
   readonly policy: Policy
   readonly isolation: CommandIsolation
+  readonly gitService: GitService
+  private readonly inspectionTools?: readonly string[]
   private constructor(
     root: string,
     mode: WorkspaceMode,
     commands: Record<string, string[]>,
     policy: Policy,
-    isolation: CommandIsolation
+    isolation: CommandIsolation,
+    inspectionTools?: readonly string[]
   ) {
     this.root = root
     this.mode = mode
     this.commands = commands
     this.policy = policy
     this.isolation = isolation
+    this.inspectionTools = inspectionTools
+    this.gitService = new GitService({
+      root,
+      allowWholeTree: !policy.paths?.some((rule) => rule.decision !== 'allow'),
+      allowPath: (path) => this.allowGitPath(path),
+      read: (path) => this.readGitPath(path),
+      safeText: (text) => {
+        if (registeredPermission('read_file', policy) !== 'allow')
+          throw Error('Git 正文读取权限受限')
+        for (const char of text) {
+          const code = char.codePointAt(0)!
+          if ((code < 32 && ![9, 10, 13].includes(code)) || code === 127 || code === 0xfffd)
+            throw Error('Git 正文不可安全显示')
+        }
+        return validateText(text)
+      },
+    })
   }
   static async open(
     directory: string,
     mode: WorkspaceMode,
     commands: Record<string, string[]> = {},
     policy: Policy = {},
-    isolation: CommandIsolation = 'bubblewrap'
+    isolation: CommandIsolation = 'bubblewrap',
+    inspectionTools?: readonly string[]
   ) {
     const root = await realpath(directory)
     if (!(await lstat(root)).isDirectory()) throw Error('工作区必须是实际目录')
@@ -127,16 +164,21 @@ export class Workspace {
     )
       throw Error('请选择具体项目目录，不允许系统根目录或整个用户主目录')
     if (Object.keys(commands).length && isolation === 'bubblewrap') {
+      const capability = await probeBubblewrap()
+      if (capability.startup !== 'verified')
+        throw Error('Bubblewrap 隔离自检失败；禁止回退宿主命令')
+      await assertIsolatedProject(root)
       const probe = await runProjectProcess(
         root,
-        ['/usr/bin/true'],
+        ['/usr/bin/test', '-d', '/workspace'],
         undefined,
         5000,
         'bubblewrap'
       ).catch(() => null)
-      if (!probe || probe.exitCode !== 0) throw Error('Bubblewrap 隔离自检失败；禁止回退宿主命令')
+      if (!probe || probe.exitCode !== 0)
+        throw Error('Bubblewrap 工作区绑定自检失败；禁止回退宿主命令')
     }
-    return new Workspace(root, mode, commands, policy, isolation)
+    return new Workspace(root, mode, commands, policy, isolation, inspectionTools)
   }
   private async resolve(path: string, allowNew = false) {
     const parts = segments(path)
@@ -392,43 +434,68 @@ export class Workspace {
     }
     return { path, sha256: hash(data) }
   }
-  private async git(args: string[], signal?: AbortSignal) {
-    const base = ['git', '-c', 'core.fsmonitor=false', '--no-optional-locks', '-C', this.root]
-    const root = await runProjectProcess(
-      this.root,
-      [...base, 'rev-parse', '--show-toplevel'],
-      signal,
-      10000
-    )
-    if (root.exitCode !== 0 || (await realpath(root.stdout.trim())) !== this.root)
-      throw Error('必须显式选择 Git 仓库根目录')
-    const result = await runProjectProcess(this.root, [...base, ...args], signal, 15000)
-    return { ...result, stdout: cleanOutput(result.stdout), stderr: cleanOutput(result.stderr) }
+  /** Git 元数据和历史对象也遵守同一可见路径策略。 */
+  private allowGitPath(path: string) {
+    try {
+      segments(path)
+      return (
+        !path.includes('\uFFFD') &&
+        !path.includes('\x7f') &&
+        pathPermission(this.policy, path) === 'allow'
+      )
+    } catch {
+      return false
+    }
+  }
+  private async readGitPath(path: string) {
+    if (!this.allowGitPath(path) || registeredPermission('read_file', this.policy) !== 'allow')
+      throw Error('Git 路径不可读取')
+    let current = this.root
+    if ((await realpath(current)) !== this.root) throw Error('工作区已变化')
+    for (const part of segments(path)) {
+      current = join(current, part)
+      try {
+        const stat = await lstat(current)
+        if (stat.isSymbolicLink() || (await realpath(current)) !== current)
+          throw Error('Git 路径不可读取')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw error
+      }
+    }
+    return this.read(path)
   }
   async gitStatus(signal?: AbortSignal) {
-    const result = await this.git(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
-      signal
-    )
-    // NUL 分隔避免文件名中的空格、引号或换行绕过路径过滤。
-    const records = result.stdout.split('\0'),
-      lines: string[] = []
-    const safe = (path: string) =>
-      path.split('/').every(visibleName) && pathPermission(this.policy, path) === 'allow'
-    for (let i = 0; i < records.length; i++) {
-      const record = records[i]
-      if (record.length < 4) continue
-      const status = record.slice(0, 2),
-        path = record.slice(3),
-        renamed = /[RC]/.test(status) ? records[++i] : undefined
-      if (safe(path) && (!renamed || safe(renamed)))
-        lines.push(status + ' ' + (renamed ? renamed + ' -> ' : '') + path)
+    const status = await this.gitService.status(signal)
+    return {
+      exitCode: 0,
+      stdout: status.files
+        .map(
+          (file) =>
+            file.index.replace('.', ' ') +
+            file.worktree.replace('.', ' ') +
+            ' ' +
+            (file.oldPath ? file.oldPath + ' -> ' : '') +
+            file.path
+        )
+        .join('\n'),
+      stderr: '',
+      truncated: status.truncated,
     }
-    return { ...result, stdout: lines.join('\n') }
   }
-  async gitDiff(path: string, signal?: AbortSignal) {
-    await this.read(path) // 不暴露敏感文件（含实际内容）
-    return this.git(['diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', path], signal)
+  async gitDiff(path: string, signal?: AbortSignal, cached = false) {
+    const result = await this.gitService.diff(path, cached ? 'staged' : 'head', signal)
+    return {
+      exitCode: 0,
+      stdout: result.diff ?? '',
+      stderr: '',
+      truncated: result.diff === null,
+      added: result.added,
+      removed: result.removed,
+    }
+  }
+  canInspect(tool: string) {
+    return !this.inspectionTools || this.inspectionTools.includes(tool)
   }
   async command(name: string, signal?: AbortSignal) {
     if (
@@ -437,14 +504,53 @@ export class Workspace {
       commandPermission(this.policy, name) === 'deny'
     )
       throw Error('命令未由用户明确配置')
-    const result = await runProjectProcess(
-      this.root,
-      this.commands[name],
-      signal,
-      60000,
-      this.isolation
-    )
-    return { ...result, stdout: cleanOutput(result.stdout), stderr: cleanOutput(result.stderr) }
+    if (activeProjectCommands >= maxProjectCommands) throw Error('项目命令执行并发已满')
+    activeProjectCommands++
+    try {
+      if (this.isolation === 'bubblewrap') await assertIsolatedProject(this.root, signal)
+      const metadata = await discoverProjectTests(this)
+      const before = await testGitFingerprint(this, signal)
+      signal?.throwIfAborted()
+      const start = performance.now()
+      const result = await runProjectProcess(
+        this.root,
+        this.commands[name],
+        signal,
+        60000,
+        this.isolation
+      )
+      const durationMs = Math.round(performance.now() - start)
+      const after = await testGitFingerprint(this, signal)
+      const stdout = cleanOutput(result.stdout),
+        stderr = cleanOutput(result.stderr)
+      const diagnostics = await projectDiagnostics(this, stdout + '\n' + stderr)
+      return {
+        ...result,
+        stdout,
+        stderr,
+        durationMs,
+        projectTest: {
+          ...(metadata.commands.find((c) => c.name === name)?.script
+            ? { script: metadata.commands.find((c) => c.name === name)!.script }
+            : {}),
+          frameworks: metadata.frameworks,
+          diagnostics,
+          reportedCounts: reportedTestCounts(stdout, result.truncated),
+          git: {
+            before,
+            after,
+            state:
+              !before || !after
+                ? ('unknown' as const)
+                : before === after
+                  ? ('unchanged' as const)
+                  : ('changed' as const),
+          },
+        },
+      }
+    } finally {
+      activeProjectCommands--
+    }
   }
   tools(): ToolSet {
     const tools: ToolSet = {
@@ -479,11 +585,41 @@ export class Workspace {
         execute: (_, o) => this.gitStatus(o.abortSignal),
       }),
       git_diff: tool({
-        description: '查看工作区指定文件相对 HEAD 的真实 Git diff',
-        inputSchema: z.object({ path: pathSchema }).strict(),
-        execute: ({ path }, o) => this.gitDiff(path, o.abortSignal),
+        description: '查看指定文件真实 Git diff；cached=true 查看暂存区差异',
+        inputSchema: z.object({ path: pathSchema, cached: z.boolean().optional() }).strict(),
+        execute: ({ path, cached }, o) => this.gitDiff(path, o.abortSignal, cached),
+      }),
+      git_log: tool({
+        description: '只读取当前 HEAD 最近 20 个本地提交的哈希和时间',
+        inputSchema: z.object({}).strict(),
+        execute: (_, o) => this.gitService.log(o.abortSignal),
+      }),
+      git_branch: tool({
+        description: '只读取最多 50 个本地分支及提交哈希，不切换分支',
+        inputSchema: z.object({}).strict(),
+        execute: (_, o) => this.gitService.branches(o.abortSignal),
+      }),
+      git_show: tool({
+        description: '只读取最近 Git 日志中的完整提交哈希及可选许可路径的历史文本',
+        inputSchema: z
+          .object({
+            commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+            path: pathSchema.optional(),
+          })
+          .strict(),
+        execute: ({ commit, path }, o) => this.gitService.show(commit, path, o.abortSignal),
       }),
     }
+    if (
+      this.canInspect('read_file') &&
+      registeredPermission('read_file', this.policy, { path: 'package.json' }) === 'allow'
+    )
+      tools.project_tests = tool({
+        description:
+          '只读取 package.json 项目类型及候选测试脚本名、用户已登记命令；不得执行或授权脚本。执行必须调用 project_command 并审批。',
+        inputSchema: z.object({}).strict(),
+        execute: () => discoverProjectTests(this),
+      })
     if (this.mode === 'edit') {
       tools.replace_text = trackWorkspaceWrite(
         tool({

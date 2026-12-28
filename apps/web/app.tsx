@@ -61,6 +61,7 @@ import type {
 } from '@agent-workbench/protocol/api'
 import { ToolManager } from './components/tool-manager.tsx'
 import { FileChanges } from './components/chat/file-changes.tsx'
+import { GitReviewPanel } from './components/chat/git-review.tsx'
 import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
 import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
 import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
@@ -1451,6 +1452,20 @@ function App() {
                   </Button>
                 </div>
               )}
+              {(!!current.gitReviewCount || (workspaceAvailable && filesTab === 'workspace')) && (
+                <GitReviewPanel
+                  key={current.id}
+                  session={current.id}
+                  revision={
+                    current.gitReviewCount +
+                    ':' +
+                    current.state.status +
+                    ':' +
+                    current.runs?.[0]?.updatedAt
+                  }
+                  canRefresh={workspaceAvailable}
+                />
+              )}
               {workspaceAvailable && filesTab === 'workspace' ? (
                 <WorkspaceBrowser
                   key={current.id}
@@ -1508,9 +1523,12 @@ function App() {
                       }}
                     />
                   )}
-                  {!hasArtifacts && !hasAttachments && !current.fileChangeCount && (
-                    <p className="text-xs text-muted-foreground">暂无产物或附件。</p>
-                  )}
+                  {!hasArtifacts &&
+                    !hasAttachments &&
+                    !current.fileChangeCount &&
+                    !current.gitReviewCount && (
+                      <p className="text-xs text-muted-foreground">暂无产物或附件。</p>
+                    )}
                 </>
               )}
             </div>
@@ -1805,7 +1823,11 @@ function App() {
                 <ListTodo size={16} />
               </Button>
             )}
-            {((!empty && (hasArtifacts || hasAttachments || !!current?.fileChangeCount)) ||
+            {((!empty &&
+              (hasArtifacts ||
+                hasAttachments ||
+                !!current?.fileChangeCount ||
+                !!current?.gitReviewCount)) ||
               panel === 'files') && (
               <Button
                 aria-label="会话产物"

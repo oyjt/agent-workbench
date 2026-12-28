@@ -63,3 +63,27 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 - **受管工具**：服务/CLI 启动时读取经确认的本地清单，启动快照传给现有执行目录，设置重建或懒环境不热加载暂存条目。实际启动失败一次性回退原有外部配置；既有会话安全指纹在工具内容变化后保持只读。详情见 [受管安装](guides/managed-tools.md)。
 - **会话关系与任务**：只读有限关系投影复用真实父子 ID 与原始消息索引，导航仍走原守卫。全局状态轮询只返回最多 100 项任务状态/时间/计数，不读取正文、不新建调度器；首次读取、断线、后台任务中断落库不触发重复通知，真正审批仍由原会话状态决定。
 - **产物版本**：文本 CAS 更新在同一 SQLite 事务添加旧版本快照，最多 64 个真实版本；当前正文与历史版本不互相覆盖。消息引用精确版本，历史重发只使用已保存文本，不读取其他会话或最新版本；Agent 修改必须经过原审批及 effect guard。二进制仅当前原字节下载。
+
+### 任务验收（v1.1 P0-A）
+
+`update_plan` 继续经 SDK 和 Policy 执行；结构化验收条件追加到 Run 专属 `run_verification`，只有 Core 验证器写入实际结果。Plan 模型声明与验证事实分离；失败返回现有 ToolLoopAgent，停止时有界复查并通过现有 Run 暂停门槛阻止未验收的自动队列。详见 [P0-A 实施说明](research/v11-a-verification.md)。
+
+### 安全恢复（v1.1 P0-B）
+
+复用 `AppStore.claim/pause` 的所有权、审批和副作用账本。`agent/recovery.ts` 将 SDK 的可验证错误映射为结构化恢复观察事件，不保存供应商原始错误与凭据。仅首次且无任何外部操作/审批/子任务/原生供应商工具的 Run 在实际 HTTP 429 明确拒绝时，可在同一次官方 SDK 模型调用内部领取一次有限重试；已打开流、服务端错误、未知结果或恢复中的 Run 不自动重试。记录实际被拒请求为用量未知，不虚构 0 Token。SSOT 仍是原 Run；详见 [P0-B 实施说明](research/v11-b-recovery.md)。
+
+## v1.1 P0-C Git 审查
+
+`workspace/git.ts` 仅固定 Git 只读命令和本地真实文本 Diff，受原有 Workspace 路径、工具权限、Git 元数据及输出限制；不提供任意 Shell/argv 或工作树写入。`storage/git.ts` 按 Run 写入首次基线及结束观测，归因仅由已完成原生文件工具与前后指纹证明，不能推断命令、MCP 或其他外部操作作者。CLI 和 Web 由同一 streamChat 生命周期捕获，恢复不覆盖原始基线。详见 [P0-C](research/v11-c-git.md)。
+
+### 项目测试（v1.1 P0-D）
+
+`workspace/project-tests.ts` 仅发现实际项目脚本名和登记命令对应关系，并解析真实进程的有界结果；执行沿用 Workspace 固定 argv、Policy、SDK 审批和原有副作用账本。 `storage/project-tests.ts` 按 Run 只读投影原审批、effect、耗时数据；A 验收仅读取该 Run 的真实执行结果并拒绝已知失效证据。利用 C 的有限 Git 快照指纹关联结果，不声称验证了所有源码或外部操作。详见 [P0-D](research/v11-d-tests.md)。
+
+### 命令隔离（v1.1 P0-F）
+
+`workspace/isolation.ts` 明确关键 namespace、禁用嵌套 userns、核对可信二进制与项目绑定边界；`workspace/isolation-probe.ts` 使用真实临时合成文件、环境与 namespace 自检，失败即拒绝。项目命令仍沿用原固定 argv、批准、效果账本与全局进程内槽位；普通宿主进程组超时不证明完整逃逸防护。平台实测结果及不支持项见 [P0-F 隔离能力矩阵](research/v11-f-isolation.md)。
+
+### SQLite 真实范围历史读取（v1.1 P0-E）
+
+复用原可见历史投影，以 `(session, view, ordinal)` 作为实际 SQLite 范围键；committed 和 active 展示视图独立，原 ModelMessage 仍为权威。权威写事务中维护索引，原生敏感写入参数不进入索引，大型工具结果单独按内容绑定引用读取；推理/来源事件按真实序号与当前 Run 范围局部更新，不能证明边界只在写事务严格重算。UI 页面最多读取 50 个索引范围项，搜索、附件、定位、滚动及版本关联保持旧语义，不在 GET 中完整解码权威历史。实际性能、写入与空间代价、格式 2 旧库拒绝详见 [E 历史性能](research/v11-e-history.md)。

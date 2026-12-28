@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import type { ModelMessage } from 'ai'
 import type { SearchRange, SessionSearchMatch } from '@agent-workbench/protocol/api'
 
-type SearchableEntry = { role: 'user' | 'assistant'; text: string; messageIndex: number }
+export type SearchableEntry = { role: 'user' | 'assistant'; text: string; messageIndex: number }
 const maxHighlights = 12
 
 /** 仅搜索历史 UI 可见的用户正文、助手文本，不搜索运行上下文、附件、推理或工具数据。 */
-function* searchableText(messages: ModelMessage[]): Generator<SearchableEntry> {
+export function* searchableText(messages: ModelMessage[]): Generator<SearchableEntry> {
   for (const [messageIndex, message] of messages.entries()) {
     if (message.role === 'user') {
       const text =
@@ -71,6 +71,28 @@ function excerpt(text: string, first: SearchRange, query: string) {
     leading: start > 0,
     trailing: end < text.length,
   }
+}
+/** 已由 SQLite 精确选择匹配正文时，复用相同摘要、范围和定位规则。 */
+export function searchEntryMatch(
+  session: string,
+  title: string,
+  entry: SearchableEntry | undefined,
+  query: string
+): SessionSearchMatch | undefined {
+  const target = query.trim()
+  if (!target) return undefined
+  const titleRanges = searchRanges(title, target)
+  const first = entry ? searchRanges(entry.text, target)[0] : undefined
+  if (entry && first)
+    return {
+      titleRanges,
+      message: {
+        ...excerpt(entry.text, first, target),
+        role: entry.role,
+        locator: messageSearchLocator(session, entry)!,
+      },
+    }
+  return titleRanges.length ? { titleRanges } : undefined
 }
 export function sessionSearchMatch(
   session: string,
