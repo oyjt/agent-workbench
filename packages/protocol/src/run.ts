@@ -85,6 +85,31 @@ export type VerificationSummary = {
   status: 'unconfigured' | 'pending' | 'passed' | 'partial' | 'failed' | 'blocked'
   items: VerificationItem[]
 }
+export type RecoveryCause =
+  | 'provider_connection'
+  | 'provider_rate_limit'
+  | 'provider_error'
+  | 'model_output'
+  | 'tool_input'
+  | 'tool_timeout'
+  | 'tool_error'
+  | 'child_failed'
+  | 'process_exit'
+  | 'checkpoint_incomplete'
+  | 'unknown_effect'
+  | 'approval'
+  | 'cancelled'
+  | 'verification'
+  | 'budget'
+  | 'unknown'
+export type RecoveryStrategy = 'retry' | 'replan' | 'fallback' | 'resume' | 'reconcile' | 'escalate'
+export type RecoveryObservation = {
+  cause: RecoveryCause
+  strategy: RecoveryStrategy
+  outcome: 'started' | 'stream_opened' | 'failed' | 'reported' | 'blocked' | 'resumed'
+  tool?: string
+}
+export type RecoveryRecord = RecoveryObservation & { id: number; createdAt: number }
 export type RunSummary = {
   id: string
   session: string
@@ -95,6 +120,7 @@ export type RunSummary = {
   plan: PlanItem[]
   children?: ChildSummary[]
   verification?: VerificationSummary
+  recovery?: RecoveryRecord[]
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }
 

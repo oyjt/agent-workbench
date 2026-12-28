@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
 import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
 import { verifyConditions } from './verification.ts'
+import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
@@ -234,7 +235,12 @@ export async function streamChat(
       model,
       env.harness?.env
     )
-    const agent = createAgent(model, tools, {
+    const retryEnabled =
+      !options.child &&
+      !nativeAllowed &&
+      !continuing &&
+      !Object.values(tools).some((t) => t.type === 'provider')
+    const agent = createAgent(modelWithRecovery(model, store, run, !!retryEnabled), tools, {
       policy: env.policy,
       sections: [
         ...(continuing
@@ -355,6 +361,7 @@ export async function streamChat(
     )
     const thinking = new Map<string, { start: number; text: string }>()
     const textParts = new Map<string, string>()
+    const invalidToolCalls = new Set<string>()
     const emitSource = (item: WebSource) =>
       emit({
         type: 'source',
@@ -432,8 +439,46 @@ export async function streamChat(
           tool: part.toolCall.toolName,
           input: part.toolCall.input,
         })
-      if (part.type === 'error')
-        throw part.error instanceof ContextLimitError ? part.error : Error('模型运行中断')
+      if (part.type === 'error') throw part.error
+      if (part.type === 'tool-call' && part.invalid) {
+        invalidToolCalls.add(part.toolCallId)
+        store.recordRecovery(run.id, {
+          cause: 'tool_input',
+          strategy: 'replan',
+          outcome: 'reported',
+          tool: part.toolName.slice(0, 64),
+        })
+      }
+      if (part.type === 'tool-error' && !invalidToolCalls.has(part.toolCallId))
+        reportToolFailure(store, run, part.error, part.toolName)
+      if (part.type === 'tool-result') {
+        const value = part.output
+        if (
+          part.toolName === 'project_command' &&
+          value &&
+          typeof value === 'object' &&
+          'exitCode' in value &&
+          typeof value.exitCode === 'number' &&
+          value.exitCode !== 0
+        )
+          store.recordRecovery(run.id, {
+            cause: 'tool_error',
+            strategy: 'replan',
+            outcome: 'reported',
+            tool: 'project_command',
+          })
+        if (
+          part.toolName === 'delegate' &&
+          Array.isArray(value) &&
+          value.some((v) => v && typeof v === 'object' && 'status' in v && v.status !== 'completed')
+        )
+          store.recordRecovery(run.id, {
+            cause: 'child_failed',
+            strategy: 'replan',
+            outcome: 'reported',
+            tool: 'delegate',
+          })
+      }
       if (part.type === 'abort') throw Error('模型运行中断')
       if (part.type === 'source') {
         if (part.sourceType === 'url') {
@@ -490,14 +535,32 @@ export async function streamChat(
         true
       )
       if (finalVerification.status !== 'passed') {
-        store.pause(run, 'verification', messages)
+        store.pause(run, 'verification', messages, {
+          cause: 'verification',
+          strategy: 'replan',
+          outcome: 'blocked',
+        })
         return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
       }
     }
     store.complete(run, messages)
     return { status: 'completed' }
   } catch (error) {
-    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint)
+    const cause =
+      exhausted || truncated
+        ? 'budget'
+        : signal?.aborted
+          ? 'cancelled'
+          : active.aborted &&
+              active.reason instanceof Error &&
+              active.reason.name === 'TimeoutError'
+            ? 'tool_timeout'
+            : recoveryCause(error)
+    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint, {
+      cause,
+      strategy: 'escalate',
+      outcome: 'blocked',
+    })
     if (store.state(run.session).status === 'reconcile')
       return {
         status: 'reconcile',

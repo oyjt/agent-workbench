@@ -203,7 +203,11 @@ export function UsagePanel({
                 <ChevronDown className="size-3" />
                 <span className="truncate">{call.model}</span>
                 <span className="ml-auto shrink-0">
-                  {call.usage?.inputTokens == null ? '待返回' : n(call.usage.inputTokens) + ' 输入'}
+                  {call.status === 'rejected'
+                    ? '429 拒绝 · 用量未知'
+                    : call.usage?.inputTokens == null
+                      ? '待返回'
+                      : n(call.usage.inputTokens) + ' 输入'}
                 </span>
               </summary>
               <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground">

@@ -67,3 +67,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ### 任务验收（v1.1 P0-A）
 
 `update_plan` 继续经 SDK 和 Policy 执行；结构化验收条件追加到 Run 专属 `run_verification`，只有 Core 验证器写入实际结果。Plan 模型声明与验证事实分离；失败返回现有 ToolLoopAgent，停止时有界复查并通过现有 Run 暂停门槛阻止未验收的自动队列。详见 [P0-A 实施说明](research/v11-a-verification.md)。
+
+### 安全恢复（v1.1 P0-B）
+
+复用 `AppStore.claim/pause` 的所有权、审批和副作用账本。`agent/recovery.ts` 将 SDK 的可验证错误映射为结构化恢复观察事件，不保存供应商原始错误与凭据。仅首次且无任何外部操作/审批/子任务/原生供应商工具的 Run 在实际 HTTP 429 明确拒绝时，可在同一次官方 SDK 模型调用内部领取一次有限重试；已打开流、服务端错误、未知结果或恢复中的 Run 不自动重试。记录实际被拒请求为用量未知，不虚构 0 Token。SSOT 仍是原 Run；详见 [P0-B 实施说明](research/v11-b-recovery.md)。

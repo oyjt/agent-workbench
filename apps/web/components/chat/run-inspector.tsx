@@ -204,6 +204,64 @@ export function RunInspector({
               ))}
             </section>
           )}
+          {!!run.recovery?.length && (
+            <section aria-label="安全恢复" className="mb-4">
+              <h3 className="mb-2 flex items-center gap-1.5 font-medium">
+                <AlertCircle size={16} />
+                安全恢复
+              </h3>
+              {run.recovery.slice(-8).map((item) => (
+                <div key={item.id} className="mb-2 rounded-md border p-2 text-xs">
+                  <div className="font-medium">
+                    {
+                      {
+                        provider_connection: '供应商连接或服务异常',
+                        provider_rate_limit: '供应商限流',
+                        provider_error: '供应商拒绝',
+                        model_output: '模型输出格式异常',
+                        tool_input: '工具参数错误',
+                        tool_timeout: '执行超时',
+                        tool_error: '工具结果错误',
+                        child_failed: '子任务失败',
+                        process_exit: '进程异常退出',
+                        checkpoint_incomplete: '检查点不完整',
+                        unknown_effect: '外部效果不确定',
+                        approval: '等待人工审批',
+                        cancelled: '已取消',
+                        verification: '任务验收未通过',
+                        budget: '预算限制',
+                        unknown: '原因未确认',
+                      }[item.cause]
+                    }
+                  </div>
+                  <div className="mt-1 text-muted-foreground">
+                    {
+                      {
+                        retry: '有限重试',
+                        replan: '重新规划',
+                        fallback: '已授权替代',
+                        resume: '检查点恢复',
+                        reconcile: '人工核实',
+                        escalate: '等待处理',
+                      }[item.strategy]
+                    }{' '}
+                    ·{' '}
+                    {
+                      {
+                        started: '已记录开始',
+                        stream_opened: '响应流已打开',
+                        failed: '失败',
+                        reported: '已记录错误',
+                        blocked: '受阻',
+                        resumed: '已恢复运行',
+                      }[item.outcome]
+                    }
+                  </div>
+                </div>
+              ))}
+              <p className="text-xs text-muted-foreground">不确定的外部操作不会自动重放。</p>
+            </section>
+          )}
           {!!run.children?.length && (
             <section className="mb-4">
               <h3 className="mb-2 flex items-center gap-1.5 font-medium">

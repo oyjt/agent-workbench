@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks'
 import type { ToolSet } from 'ai'
 import type { AppStore, ChatRun } from '../storage/index.ts'
 import type { ToolTiming } from '@agent-workbench/protocol/usage'
+import { recoveryCause } from './recovery.ts'
 
 /** 仅测量实际本地 execute，不记录输入输出、缓存重放或供应商原生调用。 */
 export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolSet {
@@ -39,6 +40,13 @@ export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolS
               return result
             } catch (error) {
               finish(options.abortSignal?.aborted ? 'cancelled' : 'failed')
+              if (recoveryCause(error) === 'tool_timeout')
+                store.recordRecovery(run.id, {
+                  cause: 'tool_timeout',
+                  strategy: 'escalate',
+                  outcome: 'blocked',
+                  tool: name.slice(0, 64),
+                })
               throw error
             }
           },

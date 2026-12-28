@@ -47,6 +47,8 @@ import {
   verificationConditionSchema,
   type VerificationSummary,
   type VerificationStatus,
+  type RecoveryObservation,
+  type RecoveryRecord,
   type PlanItem,
   type RunSummary,
   type RunEvent,
@@ -654,6 +656,12 @@ export class AppStore {
       if (!row) throw Error('没有待恢复任务')
       if (row.status === 'running' && isProcessAlive(row.pid)) throw Error('当前会话正在运行')
       const run = decode(row)
+      if (run.status === 'running')
+        this.event(run.id, 'recovery.observed', {
+          cause: 'process_exit',
+          strategy: 'resume',
+          outcome: 'reported',
+        } satisfies RecoveryObservation)
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(run.id)
@@ -665,6 +673,11 @@ export class AppStore {
         this.db
           .prepare("UPDATE chat_runs SET status='reconcile',owner=NULL,pid=NULL WHERE id=?")
           .run(run.id)
+        this.event(run.id, 'recovery.observed', {
+          cause: this.hasUnknown(run.id) ? 'unknown_effect' : 'checkpoint_incomplete',
+          strategy: 'reconcile',
+          outcome: 'blocked',
+        } satisfies RecoveryObservation)
         this.event(run.id, 'run.reconcile', { reason: 'uncertain-effect-or-checkpoint' })
         return { ...run, status: 'reconcile' }
       }
@@ -698,6 +711,15 @@ export class AppStore {
       this.db
         .prepare("UPDATE chat_runs SET status='running',messages=?,owner=?,pid=? WHERE id=?")
         .run(JSON.stringify(messages), this.owner, process.pid, run.id)
+      this.event(run.id, 'recovery.observed', {
+        cause: approvals.length
+          ? 'approval'
+          : run.status === 'running'
+            ? 'process_exit'
+            : 'unknown',
+        strategy: 'resume',
+        outcome: 'resumed',
+      } satisfies RecoveryObservation)
       this.event(run.id, 'run.resumed', continuation ? { continuation: true } : {})
       return { ...run, status: 'running', messages }
     })
@@ -899,6 +921,11 @@ export class AppStore {
       this.db
         .prepare("UPDATE chat_runs SET messages=?,status='awaiting',owner=NULL,pid=NULL WHERE id=?")
         .run(JSON.stringify(messages), run.id)
+      this.event(run.id, 'recovery.observed', {
+        cause: 'approval',
+        strategy: 'escalate',
+        outcome: 'blocked',
+      } satisfies RecoveryObservation)
       this.event(run.id, 'run.awaiting', {
         approvals: requests.map((a) => ({ id: a.id, tool: a.tool, callId: a.toolCallId })),
       })
@@ -1000,7 +1027,12 @@ export class AppStore {
       this.event(run.id, 'run.completed', {})
     })
   }
-  pause(run: ChatRun, reason?: string, finalCheckpoint?: ModelMessage[]) {
+  pause(
+    run: ChatRun,
+    reason?: string,
+    finalCheckpoint?: ModelMessage[],
+    recovery?: RecoveryObservation
+  ) {
     this.transaction(() => {
       this.own(run.id)
       if (finalCheckpoint) {
@@ -1025,6 +1057,13 @@ export class AppStore {
       this.db
         .prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?')
         .run(state, run.id)
+      if (state === 'reconcile')
+        this.event(run.id, 'recovery.observed', {
+          cause: this.hasUnknown(run.id) ? 'unknown_effect' : 'checkpoint_incomplete',
+          strategy: 'reconcile',
+          outcome: 'blocked',
+        } satisfies RecoveryObservation)
+      else if (recovery) this.event(run.id, 'recovery.observed', recovery)
       this.event(run.id, 'run.' + state, reason ? { reason } : {})
     })
   }
@@ -1218,6 +1257,91 @@ export class AppStore {
       this.event(run, 'verification.checked', { id, status })
     })
   }
+  /** 429 拒绝的模型单次请求：最多一次、无已有外部效果或人工审批；原运行所有权不变。 */
+  claimRateLimitRetry(run: string) {
+    return this.transaction(() => {
+      this.own(run)
+      const first = this.db.prepare('SELECT attempts FROM chat_runs WHERE id=?').get(run)
+      const modelCalls = this.db.prepare('SELECT status FROM model_calls WHERE run=?').all(run)
+      if (
+        first?.attempts !== 1 ||
+        modelCalls.length !== 1 ||
+        modelCalls[0]?.status !== 'started' ||
+        this.db.prepare('SELECT 1 FROM effects WHERE run=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM chat_approvals WHERE run=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM run_children WHERE parent=? LIMIT 1').get(run) ||
+        this.db.prepare('SELECT 1 FROM background_jobs WHERE run=? LIMIT 1').get(run) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM run_events WHERE run=? AND type IN ('recovery.retry.claimed','model.response','model.checkpoint','tool.execution.started') LIMIT 1"
+          )
+          .get(run)
+      )
+        return false
+      this.event(run, 'recovery.retry.claimed', {
+        cause: 'provider_rate_limit',
+        strategy: 'retry',
+        outcome: 'started',
+      } satisfies RecoveryObservation)
+      return true
+    })
+  }
+  /** SDK call ID 仍追踪当前请求；把已实际被 429 拒绝的第一次请求单列，计量未知。 */
+  beginRateLimitRetryRequest(run: string) {
+    this.transaction(() => {
+      this.own(run)
+      const call = this.db
+        .prepare("SELECT * FROM model_calls WHERE run=? AND status='started'")
+        .get(run)
+      if (
+        !call ||
+        !this.db
+          .prepare("SELECT 1 FROM run_events WHERE run=? AND type='recovery.retry.claimed'")
+          .get(run)
+      )
+        throw Error('重试未经领取')
+      const inserted = this.db
+        .prepare(
+          "INSERT INTO model_calls(run,attempt,call_id,provider,model,started,tool_count,status,tool_manifest,tool_delta) VALUES(?,?,?,?,?,?,?,'rejected',?,?)"
+        )
+        .run(
+          run,
+          Number(call.attempt),
+          'rejected-429:' + String(call.call_id),
+          String(call.provider),
+          String(call.model),
+          Number(call.started),
+          Number(call.tool_count),
+          String(call.tool_manifest ?? '{}'),
+          call.tool_delta === null ? null : String(call.tool_delta)
+        )
+      if (inserted.changes !== 1) throw Error('重复重试记录')
+      this.event(run, 'recovery.retry.request', {
+        cause: 'provider_rate_limit',
+        strategy: 'retry',
+        outcome: 'started',
+      } satisfies RecoveryObservation)
+    })
+  }
+  recordRecovery(run: string, observation: RecoveryObservation) {
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'recovery.observed', observation)
+    })
+  }
+  recovery(run: string): RecoveryRecord[] {
+    return this.db
+      .prepare(
+        "SELECT id,created,data FROM run_events WHERE run=? AND type IN ('recovery.observed','recovery.retry.claimed','recovery.retry.request') ORDER BY id DESC LIMIT 100"
+      )
+      .all(run)
+      .reverse()
+      .map((row) => ({
+        ...(JSON.parse(String(row.data)) as RecoveryObservation),
+        id: Number(row.id),
+        createdAt: Number(row.created),
+      }))
+  }
   listRuns(session: string): RunSummary[] {
     return this.db
       .prepare(
@@ -1233,6 +1357,7 @@ export class AppStore {
         updatedAt: r.updated === null ? null : Number(r.updated),
         plan: this.plan(String(r.id)),
         verification: this.verification(String(r.id)),
+        recovery: this.recovery(String(r.id)),
         children: this.children(String(r.id)),
       }))
   }
@@ -1501,7 +1626,12 @@ export class AppStore {
         startedAt: Number(row.started),
         toolCount: Number(row.tool_count),
         toolDelta: row.tool_delta ? (JSON.parse(String(row.tool_delta)) as ToolDelta) : null,
-        status: row.status === 'completed' ? 'completed' : 'started',
+        status:
+          row.status === 'completed'
+            ? 'completed'
+            : row.status === 'rejected'
+              ? 'rejected'
+              : 'started',
         usage: row.usage ? metricSchema.parse(JSON.parse(String(row.usage))) : null,
       }))
   }

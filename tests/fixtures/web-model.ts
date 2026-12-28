@@ -96,6 +96,12 @@ export async function startWebModel() {
     lastMessages = body.messages
     lastBody = body
     const last = body.messages.at(-1)
+    if (last?.role === 'user' && String(last.content).includes('恢复限流测试')) {
+      res
+        .writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' })
+        .end(JSON.stringify({ error: { message: 'fixture rate limit', type: 'rate_limit' } }))
+      return
+    }
     if (
       !body.stream &&
       body.tools?.some(
