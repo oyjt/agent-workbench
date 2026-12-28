@@ -9,6 +9,7 @@ import {
   actualUser,
   questionIdentity,
   visibleHistory,
+  projectHistory,
   associateSources,
   redactHistoryInputs,
   historyToken,
@@ -36,7 +37,12 @@ export function registerHistorySearch(db: DatabaseSync) {
       : 0
   )
 }
-export function writeRunBounds(db: DatabaseSync, run: string, messages: ModelMessage[]) {
+export function writeRunBounds(
+  db: DatabaseSync,
+  run: string,
+  messages: ModelMessage[],
+  offset = 0
+) {
   const afterUser = messages.findLastIndex(
     (m) =>
       m.role === 'user' &&
@@ -44,10 +50,10 @@ export function writeRunBounds(db: DatabaseSync, run: string, messages: ModelMes
   )
   db.prepare(
     'INSERT INTO history_run_bounds(run,after_user,after_message) VALUES(?,?,?) ON CONFLICT(run) DO UPDATE SET after_user=excluded.after_user,after_message=excluded.after_message'
-  ).run(run, afterUser, messages.length - 1)
+  ).run(run, afterUser + offset, messages.length - 1 + offset)
 }
 
-/** 原始 ModelMessage 只在受控写边界投影一次；已存在相同条目的 SQLite 行不重写。 */
+/** 原始 ModelMessage 的完整安全参考投影；仅权威写路径调用。 */
 export function replaceHistoryView(
   db: DatabaseSync,
   session: string,
@@ -56,8 +62,128 @@ export function replaceHistoryView(
   timings: Map<string, number>,
   sources: HistorySourceGroup[]
 ) {
-  const entries = associateSources(visibleHistory(messages, timings), sources)
+  writeProjectedView(
+    db,
+    session,
+    view,
+    messages,
+    associateSources(visibleHistory(messages, timings), sources)
+  )
+}
+
+type Prefix = ReturnType<typeof viewMeta> & { rawCount: number; reasoningCount: number }
+
+/** 真正的可见用户边界清空工具聚合。跨前缀的审批映射不能猜测。 */
+export function isIsolatedHistorySuffix(messages: ModelMessage[]) {
+  const firstUser = messages.findIndex(actualUser)
+  if (
+    firstUser < 0 ||
+    messages
+      .slice(0, firstUser)
+      .some((m) => m.role !== 'user' || typeof m.content !== 'string' || actualUser(m))
+  )
+    return false
+  const requests = new Set<string>()
+  for (const message of messages)
+    if (Array.isArray(message.content))
+      for (const part of message.content) {
+        if (part.type === 'tool-approval-request') requests.add(part.approvalId)
+        if (part.type === 'tool-approval-response' && !requests.has(part.approvalId)) return false
+      }
+  return true
+}
+
+const entryColumns =
+  'session,view,ordinal,entry_json,attachments_json,search_text,global_search_text,search_role,raw_index,locator,cursor,row_hash,reasoning_key'
+/** 仅在当前权威写事务内使用。原始前缀已由调用方按持久化 JSON 精确证明。 */
+export function tryReplaceHistorySuffix(
+  db: DatabaseSync,
+  session: string,
+  view: string,
+  run: string,
+  rawCount: number,
+  suffix: ModelMessage[],
+  timings: Map<string, number>,
+  groups: HistorySourceGroup[],
+  hasCurrentSources: boolean
+): boolean {
+  if (!isIsolatedHistorySuffix(suffix)) return false
+  const priorGroups = hasCurrentSources ? groups.slice(0, -1) : groups
+  const ownGroup = hasCurrentSources ? groups.at(-1) : undefined
+  if (
+    priorGroups.some((g) => g.afterMessage >= rawCount) ||
+    (hasCurrentSources &&
+      (!ownGroup ||
+        ownGroup.afterUser < rawCount ||
+        ownGroup.afterMessage !== rawCount + suffix.length - 1))
+  )
+    return false
+
+  const meta = viewMeta(db, session, committedView)
+  const count = db
+    .prepare(
+      `SELECT count(*) AS n, count(reasoning_key) AS reasoning,
+        coalesce(sum(CASE WHEN ordinal<0 OR ordinal>=? OR row_hash='' THEN 1 ELSE 0 END),0) AS unsafe
+        FROM history_entries WHERE session=? AND view=?`
+    )
+    .get(meta.total, session, committedView)
+  if (Number(count?.n) !== meta.total || Number(count?.unsafe) !== 0) return false
+  const prefix: Prefix = { ...meta, rawCount, reasoningCount: Number(count?.reasoning) }
+  const active = db
+    .prepare('SELECT total FROM history_views WHERE session=? AND view=?')
+    .get(session, run)
+  if (active) {
+    // 同一事务检查所有前缀哈希；不把累计 JSON/哈希数组带到 JS。
+    if (
+      Number(active.total) < meta.total ||
+      db
+        .prepare(`SELECT 1 FROM history_entries c
+      LEFT JOIN history_entries a ON a.session=c.session AND a.view=? AND a.ordinal=c.ordinal
+      WHERE c.session=? AND c.view=? AND c.ordinal>=0 AND c.ordinal<? AND
+        (a.row_hash IS NULL OR a.row_hash IS NOT c.row_hash OR c.row_hash='') LIMIT 1`)
+        .get(run, session, committedView, meta.total)
+    )
+      return false
+  } else {
+    if (view === committedView) return false
+    // SQL 批量复制真实显示记录+输出，保持原 ordinal、游标和引用内容；绝不跨会话复制。
+    db.prepare(
+      'INSERT INTO history_views(session,view,total,last_answer,last_user,last_assistant_raw,has_attachments) SELECT session,?,total,last_answer,last_user,last_assistant_raw,has_attachments FROM history_views WHERE session=? AND view=?'
+    ).run(run, session, committedView)
+    db.prepare(
+      `INSERT INTO history_entries(${entryColumns}) SELECT session,?,ordinal,entry_json,attachments_json,search_text,global_search_text,search_role,raw_index,locator,cursor,row_hash,reasoning_key FROM history_entries WHERE session=? AND view=?`
+    ).run(run, session, committedView)
+    db.prepare(
+      'INSERT INTO history_outputs(session,view,ordinal,output_json,output_ref) SELECT session,?,ordinal,output_json,output_ref FROM history_outputs WHERE session=? AND view=?'
+    ).run(run, session, committedView)
+  }
+  const projected = projectHistory(suffix, timings, {
+    messageOffset: rawCount,
+    reasoningOffset: prefix.reasoningCount,
+  })
+  writeProjectedView(
+    db,
+    session,
+    view,
+    suffix,
+    associateSources(projected.entries, ownGroup ? [ownGroup] : []),
+    prefix
+  )
+  return true
+}
+
+/** 共享完整/增量投影写入语义；前缀证明成功才允许范围写入。 */
+function writeProjectedView(
+  db: DatabaseSync,
+  session: string,
+  view: string,
+  messages: ModelMessage[],
+  entries: Entry[],
+  prefix?: Prefix
+) {
   redactHistoryInputs(entries)
+  const rawOffset = prefix?.rawCount ?? 0
+  const entryOffset = prefix?.total ?? 0
   const lastAnswer = entries.findLastIndex(
     (entry) => entry.role === 'assistant' || entry.role === 'user'
   )
@@ -74,22 +200,25 @@ export function replaceHistoryView(
   ).run(
     session,
     view,
-    entries.length,
-    lastAnswer,
-    lastUser ?? null,
-    lastAssistantRaw,
-    entries.some((e) => !!e.attachments?.length) ? 1 : 0
+    entryOffset + entries.length,
+    lastAnswer < 0 ? (prefix?.lastAnswerIndex ?? -1) : entryOffset + lastAnswer,
+    lastUser ?? prefix?.lastUserMessageIndex ?? null,
+    lastAssistantRaw < 0 ? (prefix?.lastAssistantRaw ?? -1) : rawOffset + lastAssistantRaw,
+    prefix?.hasAttachments || entries.some((e) => !!e.attachments?.length) ? 1 : 0
   )
   // 全局搜索严格沿用旧 raw 可搜索正文生成器；仅关联与真实显示定位一致的条目。
   const searchable = new Map<string, SearchableEntry>()
   for (const entry of searchableText(messages)) {
+    entry.messageIndex += rawOffset
     const locator = messageSearchLocator(session, entry)
     if (locator && !searchable.has(locator)) searchable.set(locator, entry)
   }
   const existing = new Map(
     db
-      .prepare('SELECT ordinal,row_hash FROM history_entries WHERE session=? AND view=?')
-      .all(session, view)
+      .prepare(
+        'SELECT ordinal,row_hash FROM history_entries WHERE session=? AND view=? AND ordinal>=?'
+      )
+      .all(session, view, entryOffset)
       .map((row) => [Number(row.ordinal), String(row.row_hash)])
   )
   const insert =
@@ -101,8 +230,9 @@ export function replaceHistoryView(
   const outputDelete = db.prepare(
     'DELETE FROM history_outputs WHERE session=? AND view=? AND ordinal=?'
   )
-  let reasoningOrdinal = 0
-  for (const [ordinal, entry] of entries.entries()) {
+  let reasoningOrdinal = prefix?.reasoningCount ?? 0
+  for (const [i, entry] of entries.entries()) {
+    const ordinal = entryOffset + i
     const reasoningKey =
       entry.role === 'reasoning' ? reasoningOrdinal++ + ':' + stableHash(entry.text) : null
     const cursor = historyToken(session, ordinal, entry)
@@ -158,21 +288,24 @@ export function replaceHistoryView(
   db.prepare('DELETE FROM history_entries WHERE session=? AND view=? AND ordinal>=?').run(
     session,
     view,
-    entries.length
+    entryOffset + entries.length
   )
   if (view === committedView) {
     // 模型分支的版本身份包括用户原始附件 payload，不能从展示文本猜测。
     const oldKeys = new Map(
       db
-        .prepare('SELECT raw_index,question_hash FROM history_user_keys WHERE session=?')
-        .all(session)
+        .prepare(
+          'SELECT raw_index,question_hash FROM history_user_keys WHERE session=? AND raw_index>=?'
+        )
+        .all(session, rawOffset)
         .map((row) => [Number(row.raw_index), String(row.question_hash)])
     )
     const put = db.prepare(
       'INSERT INTO history_user_keys(session,raw_index,question_hash) VALUES(?,?,?) ON CONFLICT(session,raw_index) DO UPDATE SET question_hash=excluded.question_hash'
     )
     const remove = db.prepare('DELETE FROM history_user_keys WHERE session=? AND raw_index=?')
-    for (const [i, message] of messages.entries()) {
+    for (const [index, message] of messages.entries()) {
+      const i = index + rawOffset
       if (!actualUser(message)) continue
       const identity = questionIdentity(message)
       if (!identity) continue

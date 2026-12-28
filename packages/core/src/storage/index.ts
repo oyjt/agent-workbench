@@ -12,6 +12,8 @@ import {
   deleteHistoryView,
   registerHistorySearch,
   replaceHistoryView,
+  isIsolatedHistorySuffix,
+  tryReplaceHistorySuffix,
   writeRunBounds,
 } from './history-index.ts'
 import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
@@ -66,6 +68,16 @@ import {
 
 const sessionIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const messageSchema = z.array(modelMessageSchema)
+// 仅内部写边界证明；不返回给事件 API，不是权限或副作用凭据。
+const historyPrefixSchema = z.object({
+  session: z.string(),
+  run: z.string(),
+  count: z.number().int().nonnegative(),
+  raw: z.string().regex(/^[0-9a-f]{64}$/),
+  canonical: z.string().regex(/^[0-9a-f]{64}$/),
+})
+const historyDigest = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
+
 const statuses = ['running', 'awaiting', 'paused', 'reconcile', 'completed', 'abandoned'] as const
 type Status = (typeof statuses)[number]
 export class QueuedTurnConflict extends Error {}
@@ -164,10 +176,76 @@ export class AppStore {
       throw e
     }
   }
-  /** 权威事务内维护展示索引；使用与原始 SQLite 读取完全一致的消息解码规范。 */
-  private updateHistoryView(session: string, view: string, messages: ModelMessage[]) {
+  /** 权威事务内维护展示索引；只在真实提交前缀完全一致时增量投影。 */
+  private updateHistoryView(
+    session: string,
+    view: string,
+    messages: ModelMessage[],
+    run = view === committedView ? undefined : view,
+    knownStartBase?: number
+  ) {
+    if (run) {
+      // start 刚在同一事务读取已提交原文，直接使用真实前缀长度；其他写入须重新证明。
+      const stored =
+        knownStartBase === undefined
+          ? this.db
+              .prepare('SELECT messages,json_array_length(messages) AS n FROM sessions WHERE id=?')
+              .get(session)
+          : undefined
+      const rawCount = knownStartBase ?? Number(stored?.n)
+      const prefix = Number.isSafeInteger(rawCount) && rawCount >= 0 && rawCount < messages.length
+      let samePrefix = knownStartBase !== undefined
+      if (prefix && stored && !samePrefix) {
+        const raw = String(stored.messages)
+        const bytes = JSON.stringify(messages.slice(0, rawCount))
+        const event = this.db
+          .prepare(
+            "SELECT e.data FROM run_events e JOIN chat_runs r ON r.id=e.run WHERE e.run=? AND r.session=? AND e.type='run.started' ORDER BY e.id LIMIT 1"
+          )
+          .get(run, session)
+        const proof = historyPrefixSchema.safeParse(
+          event ? JSON.parse(String(event.data)).historyPrefix : undefined
+        )
+        // 原始已提交字节变动/元数据无法证明时，不信任旧证明。原始字节变更还可能使旧索引失效。
+        const boundProof =
+          proof.success &&
+          proof.data.session === session &&
+          proof.data.run === run &&
+          proof.data.count === rawCount
+        const rawMismatch = boundProof && proof.data.raw !== historyDigest(raw)
+        if (!rawMismatch) {
+          samePrefix =
+            raw === bytes || (boundProof && proof.data.canonical === historyDigest(bytes))
+          if (!samePrefix) {
+            // 兼容已有 schema2 活动 Run 或无效证明：相同 SDK canonical JSON 字节才可复用前缀。
+            samePrefix = JSON.stringify(decodeMessages(raw)) === bytes
+          }
+        }
+      }
+      if (prefix && samePrefix) {
+        const suffix = decodeMessages(JSON.stringify(messages.slice(rawCount)))
+        if (isIsolatedHistorySuffix(suffix)) {
+          writeRunBounds(this.db, run, suffix, rawCount)
+          if (
+            tryReplaceHistorySuffix(
+              this.db,
+              session,
+              view,
+              run,
+              rawCount,
+              suffix,
+              this.reasoningTimings(session),
+              this.webSources(session),
+              this.webRunSources(run).length > 0
+            )
+          )
+            return
+        }
+      }
+    }
+    // 无法证明边界时仍由现有完整投影保证同一事务一致性，不在读接口回退。
     const canonical = decodeMessages(JSON.stringify(messages))
-    if (view !== committedView) writeRunBounds(this.db, view, canonical)
+    if (run) writeRunBounds(this.db, run, canonical)
     replaceHistoryView(
       this.db,
       session,
@@ -688,8 +766,12 @@ export class AppStore {
           .run(title.trim().slice(0, 70) || '新对话', Date.now(), session)
       }
       const id = randomUUID(),
+        rawHistory = String(
+          this.db.prepare('SELECT messages FROM sessions WHERE id=?').get(session)?.messages ?? '[]'
+        ),
+        history = decodeMessages(rawHistory),
         messages = [
-          ...this.history(session),
+          ...history,
           ...(delta?.message ? [delta.message] : []),
           { role: 'user' as const, content: input },
         ]
@@ -707,10 +789,17 @@ export class AppStore {
         ...turnOptionsSchema.parse(options),
         userMessageIndex,
         userMessageHash: stableHash([session, id, userMessageIndex, userText]),
+        historyPrefix: {
+          session,
+          run: id,
+          count: history.length,
+          raw: historyDigest(rawHistory),
+          canonical: historyDigest(JSON.stringify(history)),
+        },
       })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
-      this.updateHistoryView(session, id, messages)
+      this.updateHistoryView(session, id, messages, id, history.length)
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
   }
@@ -1081,9 +1170,6 @@ export class AppStore {
         throw Error('任务验收未通过')
       if (this.hasUnknown(run.id) || this.hasOrphanEffect(run.id, messages))
         throw Error('存在不确定工具结果或缺失检查点')
-      this.db
-        .prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?')
-        .run(JSON.stringify(messages), Date.now(), run.session)
       const delta = this.db.prepare('SELECT hash FROM run_context WHERE run=?').get(run.id)
       if (delta)
         this.db
@@ -1097,8 +1183,10 @@ export class AppStore {
         )
         .run(JSON.stringify(messages), run.id)
       this.event(run.id, 'run.completed', {})
-      writeRunBounds(this.db, run.id, decodeMessages(JSON.stringify(messages)))
-      this.updateHistoryView(run.session, committedView, messages)
+      this.updateHistoryView(run.session, committedView, messages, run.id)
+      this.db
+        .prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?')
+        .run(JSON.stringify(messages), Date.now(), run.session)
       deleteHistoryView(this.db, run.session, run.id)
     })
   }
@@ -1554,13 +1642,17 @@ export class AppStore {
     return this.db
       .prepare('SELECT * FROM run_events WHERE run=? AND id>? ORDER BY id LIMIT 200')
       .all(run, after)
-      .map((r) => ({
-        id: Number(r.id),
-        run: String(r.run),
-        type: String(r.type),
-        createdAt: Number(r.created),
-        data: JSON.parse(String(r.data)),
-      }))
+      .map((r) => {
+        const data = JSON.parse(String(r.data))
+        if (r.type === 'run.started' && data && typeof data === 'object') delete data.historyPrefix
+        return {
+          id: Number(r.id),
+          run: String(r.run),
+          type: String(r.type),
+          createdAt: Number(r.created),
+          data,
+        }
+      })
   }
   hasUnknown(run: string) {
     return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)
