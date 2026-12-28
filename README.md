@@ -196,8 +196,18 @@ v1.1 P0-D：项目测试发现仅读取真实 package.json；执行仍必须使�
 ### SQLite 历史范围读取（v1.1 P0-E）
 首屏及翻页由 SQLite 的会话、展示视图和顺序复合键直接读取最多 50 条；大工具输出只在明确查看时读取，搜索定位和附件仍保持原有真实消息语义。原始 ModelMessage、运行检查点、审批和副作用账本不改，展示索引仅在权威写事务中维护。此版本数据库格式为 2，不迁移或清空旧数据库：原 v1 目录仍原样保留；如需运行新版本，请明确选择新的 `AGENT_DATA_DIR`（例如 `AGENT_DATA_DIR=.workbench/v11 pnpm start`）。详见 [SQLite 历史优化与实测报告](docs/research/v11-e-history.md)。
 
-v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。
+v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。 加固阶段新增严格 Linux 验收 `pnpm isolation:verify`，未验证必需边界即失败；普通回归的拒绝执行成功不代表正向隔离通过。详见 [严格正向验收及限制](docs/research/v11-hardening-isolation.md)。
 
 ### v1.1.0 P0 验收
 
 [完整验收报告](docs/research/v11-acceptance.md) 汇总 A–G 的实际源码、真实测试、四规模 SQLite/Chromium 性能实测及操作系统能力边界。本版本新增可靠任务验收、安全恢复、只读 Git 审查、受控项目测试及 SQLite 真实范围分页；未增加独立真实模型评测、第二 Agent Loop 或旧数据迁移。未发布 Release。
+
+
+### v1.1 后续加固
+
+- [实施计划与 exact main 基线](docs/research/v11-hardening-plan.md)；[完整后续验收](docs/research/v11-hardening-acceptance.md)。
+- [Linux 正向验证](docs/research/v11-hardening-isolation.md)：首次在官方临时 Ubuntu22.04 runner 真实验证启动、文件/环境/namespace、合成宿主环回拒绝、后台/超时/取消进程树及 fail-closed。正常部署必须由自身可信 Bubblewrap 0.12+ 与实际自检决定；不降级宿主。公网上网边界未直接实测，CPU/内存/PID 硬配额未实现；macOS/Windows 生产支持未扩展。本机真实验收用 `pnpm isolation:verify`，普通失败关闭通过不等于严格正向验证通过。
+- [SQLite 写侧](docs/research/v11-hardening-history.md)：保留 schema 2、完整原始历史、原 Run 所有权及审批/副作用。前缀有精确证明才 SQL 复制已有投影及增量尾部；否则只在权威写事务完整重投影。真实 10k 写入 start 748.06→443.17ms、checkpoint 411.55→230.61ms、complete 570.84→268.84ms；实际浏览器个别时延及空间代价详见报告，读 API 不新增原始历史解码。
+- [公网 HTML 安全](docs/research/v11-hardening-web-fetch.md)：保留 DNS/SSRF/响应/权限边界；严格受限 Worker 实际取消超时，定向修复 DOM 子依赖，当前已知 audit 告警 6→0。Worker 非 OS 沙箱，不承诺总 RSS 配额；定向覆盖需后续版本兼容复验。
+
+未改变 Final UI、AI SDK 7、Node 最低版本和原生产入口；不迁移数据库，不使用真实付费模型验收。

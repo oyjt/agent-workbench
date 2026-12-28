@@ -2,9 +2,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Agent } from 'undici'
 import ipaddr from 'ipaddr.js'
-import { Readability } from '@mozilla/readability'
-import { parseHTML } from 'linkedom'
-import TurndownService from 'turndown'
+import { Worker } from 'node:worker_threads'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { boundedBody } from './web-source.ts'
@@ -52,56 +50,133 @@ export async function publicAddresses(url: URL, resolve: Resolver = lookupAll): 
     throw Error('拒绝解析到非公网地址的网页')
   return addresses
 }
-export function extractPage(body: string, url: string, contentType: string) {
+type Page = { title: string; content: string; truncated: boolean }
+const maxHtmlWorkers = 2
+const maxParseTimeMs = 5000
+let activeHtmlWorkers = 0
+
+/** HTML 解析与调用者隔离；限制实际存活 Worker 数、不排队，不继承环境变量。 */
+export async function extractPage(
+  body: string,
+  url: string,
+  contentType: string,
+  signal?: AbortSignal,
+  parseTimeoutMs = maxParseTimeMs
+): Promise<Page> {
+  signal?.throwIfAborted()
+  if (Buffer.byteLength(body) > maxBody) throw Error('响应超过大小限制')
   if (contentType.includes('text/plain') || contentType.includes('text/markdown'))
     return { title: url, content: body.slice(0, maximumText), truncated: body.length > maximumText }
-  const { document } = parseHTML(body)
-  for (const node of document.querySelectorAll(
-    'script,style,iframe,object,embed,form,svg,img,video,audio,link,meta'
-  ))
-    node.remove()
-  const article = new Readability(document as unknown as Document, {
-    charThreshold: 100,
-    maxElemsToParse: 10000,
-  }).parse()
-  const title = (article?.title || document.title || url).slice(0, 500)
-  const html = parseHTML(
-    '<html><body>' + (article?.content || document.body?.innerHTML || '') + '</body></html>'
-  ).document
-  for (const anchor of html.querySelectorAll('a[href]')) {
-    try {
-      const link = new URL(anchor.getAttribute('href')!, url)
-      if (!['http:', 'https:'].includes(link.protocol) || link.username || link.password)
-        throw Error()
-      anchor.setAttribute('href', link.href)
-    } catch {
-      anchor.removeAttribute('href')
+  if (activeHtmlWorkers >= maxHtmlWorkers) throw Error('网页解析正在繁忙，请稍后重试')
+  let worker: Worker
+  try {
+    worker = new Worker(
+      new URL(
+        import.meta.url.endsWith('.ts') ? './web-extract-worker.ts' : './web-extract-worker.js',
+        import.meta.url
+      ),
+      {
+        workerData: { body, url },
+        env: {},
+        execArgv: [],
+        resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16 },
+      }
+    )
+  } catch {
+    throw Error('网页无法安全解析')
+  }
+  activeHtmlWorkers++
+  return new Promise<Page>((resolve, reject) => {
+    let settled = false
+    // exit 只发一次，也覆盖资源限制导致的提前退出。
+    worker.once('exit', () => {
+      activeHtmlWorkers--
+    })
+    const finish = (error?: Error, result?: Page) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      // 等待实际退出才释放并发槽位；取消与成功都不遗留解析线程。
+      void worker.terminate().then(
+        () => {
+          if (error) reject(error)
+          else resolve(result!)
+        },
+        () => {
+          // 无法确认退出时不得提前释放槽位。
+          reject(Error('网页无法安全解析'))
+        }
+      )
     }
-  }
-  const markdown = new TurndownService().turndown(html.body.innerHTML).trim()
-  if (!markdown) throw Error('网页未提取到可阅读正文')
-  return {
-    title,
-    content: markdown.slice(0, maximumText),
-    truncated: markdown.length > maximumText,
-  }
+    const cancel = () => finish(Error('网页读取已取消或超时'))
+    const timer = setTimeout(
+      () => finish(Error('网页解析超时')),
+      Number.isSafeInteger(parseTimeoutMs)
+        ? Math.max(1, Math.min(maxParseTimeMs, parseTimeoutMs))
+        : maxParseTimeMs
+    )
+    worker.once('message', (value: unknown) => {
+      if (
+        value &&
+        typeof value === 'object' &&
+        'title' in value &&
+        typeof value.title === 'string' &&
+        value.title.length <= 500 &&
+        'content' in value &&
+        typeof value.content === 'string' &&
+        value.content.length > 0 &&
+        value.content.length <= maximumText &&
+        'truncated' in value &&
+        typeof value.truncated === 'boolean'
+      )
+        finish(undefined, {
+          title: value.title,
+          content: value.content,
+          truncated: value.truncated,
+        })
+      else if (
+        value &&
+        typeof value === 'object' &&
+        'error' in value &&
+        typeof value.error === 'string' &&
+        ['网页未提取到可阅读正文', '网页结构超过安全解析限制'].includes(value.error)
+      )
+        finish(Error(value.error))
+      else finish(Error('网页无法安全解析'))
+    })
+    worker.once('error', () => finish(Error('网页无法安全解析')))
+    worker.once('exit', () => finish(Error('网页无法安全解析')))
+    signal?.addEventListener('abort', cancel, { once: true })
+    if (signal?.aborted) cancel()
+  })
 }
 /** DNS 检查与实际连接使用相同地址；每一次重定向重新校验，避免 DNS rebinding。 */
 export async function fetchWeb(
   value: string,
   signal?: AbortSignal,
-  dependencies: { resolve?: Resolver; fetcher?: typeof fetch } = {}
+  dependencies: { resolve?: Resolver; fetcher?: typeof fetch; parseTimeoutMs?: number } = {}
 ) {
   const abort = AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])])
   let url = publicUrl(value)
   for (let hop = 0; hop <= 4; hop++) {
     abort.throwIfAborted()
-    const addresses = await Promise.race([
-      publicAddresses(url, dependencies.resolve),
-      new Promise<never>((_, reject) =>
-        abort.addEventListener('abort', () => reject(Error('网页读取已取消或超时')), { once: true })
-      ),
-    ])
+    const addresses = await new Promise<Address[]>((resolve, reject) => {
+      const cancel = () => reject(Error(signal?.aborted ? '网页读取已取消' : '网页读取超时'))
+      abort.addEventListener('abort', cancel, { once: true })
+      if (abort.aborted) cancel()
+      void publicAddresses(url, dependencies.resolve).then(
+        (values) => {
+          abort.removeEventListener('abort', cancel)
+          resolve(values)
+        },
+        (error: unknown) => {
+          abort.removeEventListener('abort', cancel)
+          reject(error)
+        }
+      )
+    })
+    abort.throwIfAborted()
     const selected = addresses[0]
     const dispatcher = new Agent({
       connect: {
@@ -140,7 +215,9 @@ export async function fetchWeb(
       }
       const body = await boundedBody(response, maxBody)
       abort.throwIfAborted()
-      return { url: url.href, ...extractPage(body, url.href, kind), untrusted: true }
+      const page = await extractPage(body, url.href, kind, abort, dependencies.parseTimeoutMs)
+      abort.throwIfAborted()
+      return { url: url.href, ...page, untrusted: true }
     } catch (error) {
       if (abort.aborted) throw Error(signal?.aborted ? '网页读取已取消' : '网页读取超时')
       if (error instanceof TypeError) throw Error('网页连接失败')
