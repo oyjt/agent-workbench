@@ -114,7 +114,11 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     originalSecret = process.env.AW_ISOLATION_TEST_SECRET
   process.env.HOME = home
   process.env.AW_ISOLATION_TEST_SECRET = 'synthetic-env-only'
-  const server = createServer((socket) => socket.end('loopback fixture'))
+  const listenerErrors: Error[] = []
+  const server = createServer((socket) => {
+    socket.on('error', (error) => listenerErrors.push(error))
+    socket.end('loopback fixture')
+  })
   const matrix: Record<string, Status> = {
     hostControl: 'not_tested',
     environmentHostControl: 'not_tested',
@@ -210,14 +214,14 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     const netProbe = [
       '/usr/bin/bash',
       '-c',
-      'echo launched; exec 3<>"/dev/tcp/127.0.0.1/$1"',
+      'echo launched; exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1; cat <&3',
       'fixture',
       String(port),
     ]
     const positive = await runProjectProcess(project, netProbe, undefined, 3000, 'trusted').catch(
       () => null
     )
-    if (positive?.exitCode === 0 && positive.stdout.includes('launched')) {
+    if (positive?.exitCode === 0 && positive.stdout === 'launched\nloopback fixture') {
       matrix.bashLoopbackControl = 'verified'
       matrix.loopback = 'failed'
       const net = await runProjectProcess(project, netProbe, undefined, 3000, 'bubblewrap')
@@ -317,5 +321,6 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     await rm(base, { recursive: true, force: true })
     if (process.env.AW_ISOLATION_MATRIX_FILE)
       await writeFile(process.env.AW_ISOLATION_MATRIX_FILE, JSON.stringify(report, null, 2))
+    expect(listenerErrors, '合成 loopback listener 必须正常结束').toEqual([])
   }
 }, 30000)
