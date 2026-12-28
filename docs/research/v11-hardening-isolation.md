@@ -47,3 +47,13 @@ Node.js 22.23.2；格式化、针对该测试的 oxlint、全项目 TypeScript �
 | 公共网络 | not_tested |
 
 对照 [0.13.0 官方发布](https://github.com/containers/bubblewrap/releases/tag/v0.13.0)、[0.13.1 官方发布](https://github.com/containers/bubblewrap/releases/tag/v0.13.1) 与 [当前官方安全公告列表](https://github.com/containers/bubblewrap/security/advisories)：未发现新的已公布高危公告影响已修复的 0.12.0；后续版本有 mount_setattr 实现和正常 bug 修复。此次 CI 保留已校验的最低版本，不能据此保证未来无新漏洞；严格正向结果依赖新工作流真实运行。
+
+## 实际 GitHub 正向证据（已通过明确边界）
+
+独立临时官方 Ubuntu22.04 [实际 job 161675667561](https://github.com/oyjt/agent-workbench/actions/runs/52279408742/job/161675667561)，对应提交 `24308a07f20574d52c3fc2395f93415694a28aaf`。固定官方源码 SHA-256 验证、非 root 编译、临时 runner 内安装步骤全部成功；实际系统 Bubblewrap 0.12.0 `uid=0 gid=0 mode=755`。**严格验收步骤真实 success，2/2 测试通过**，不是依赖 job 的 continue-on-error 结论。实际矩阵：
+
+- verified：hostControl、environmentHostControl、bashLoopbackControl、startup、filesystem、environment、namespaces、syntheticHome、loopback、backgroundCleanup、timeoutTree、cancelTree、failClosed。
+- not_tested：publicNetwork（未访问实际公网目标）。
+- unsupported：cpuLimit、memoryLimit、pidLimit（当前应用没有 OS 整树硬配额，并非通过）。
+
+这首次验证满足原安全条件的 Linux 宿主可正常启用现有生产 Bubblewrap 路径及上述明确边界。测试未修改内核/AppArmor/userns 安全策略，未访问真实用户数据。其他运行环境仍独立受实际启动门槛约束，不能由本次 runner 推定任意生产部署可用，更不能宣称完整隔离、无限制资源攻击防护或公网验证。云开发机和普通 CI 不符合前置条件时仍 fail-closed。
