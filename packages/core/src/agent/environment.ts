@@ -330,6 +330,7 @@ export async function openEnvironment(
       policy,
       harness,
       jobs,
+      verificationWorkspace: workspace,
       workspace: workspace
         ? { root: workspace.root, mode: workspace.mode, isolation: workspace.isolation }
         : undefined,

@@ -5,7 +5,8 @@ import type { WebSource } from '@agent-workbench/protocol/search'
 import { tool, type LanguageModel, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
-import { planSchema } from '@agent-workbench/protocol/run'
+import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
+import { verifyConditions } from './verification.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
@@ -27,9 +28,13 @@ import { timedTools } from './tool-timing.ts'
 import { protectWebTurn, hasSuppliedWebUrl } from '../tools/web-turn.ts'
 
 type Opened = Awaited<ReturnType<typeof openEnvironment>>
-export type Environment = Omit<Opened, 'harness' | 'workspace' | 'jobs'> & {
+export type Environment = Omit<
+  Opened,
+  'harness' | 'workspace' | 'jobs' | 'verificationWorkspace'
+> & {
   harness?: Opened['harness']
   workspace?: Opened['workspace']
+  verificationWorkspace?: Opened['verificationWorkspace']
   jobs?: Opened['jobs']
   allowedTools?: readonly string[]
 }
@@ -169,9 +174,32 @@ export async function streamChat(
                   read_context: contextArchiveTool(store, run.session),
                   update_plan: tool({
                     description:
-                      '更新当前任务计划；可根据实际进展修改，不是固定执行顺序。每项包含 id、title、status。',
-                    inputSchema: z.object({ items: planSchema }).strict(),
-                    execute: ({ items }) => store.updatePlan(run.id, items),
+                      '更新任务计划。复杂执行任务先通过 acceptance 声明客观验收条件，verify 传条件 ID 读取真实证据；不可改写已声明目标或提交自称通过；skip 跳过也不代表通过。失败后在现有工具循环安全修复并再验收，最多三次。不执行新命令。',
+                    inputSchema: z
+                      .object({
+                        items: planSchema,
+                        acceptance: verificationConditionsSchema.optional(),
+                        verify: z.array(z.string().max(64)).max(16).optional(),
+                        skip: z.array(z.string().max(64)).max(16).optional(),
+                      })
+                      .strict(),
+                    execute: async ({ items, acceptance, verify, skip }, o) => {
+                      const plan = store.updatePlan(run.id, items)
+                      if (acceptance) store.declareVerification(run.id, acceptance)
+                      for (const id of skip ?? []) store.skipVerification(run.id, id)
+                      if (!acceptance && !verify && !skip) return plan
+                      const verification = verify
+                        ? await verifyConditions(
+                            store,
+                            run,
+                            env,
+                            allowedTools,
+                            o.abortSignal,
+                            verify
+                          )
+                        : store.verification(run.id)
+                      return { plan, verification }
+                    },
                   }),
                 }
               : {}),
@@ -448,6 +476,24 @@ export async function streamChat(
     // 否则加入续写用户消息会形成缺失工具结果的无效历史。
     if (truncated) finalCheckpoint = messages
     if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
+    const verification = store.verification(run.id)
+    if (verification.status !== 'unconfigured') {
+      if (permission('update_plan', guarded, env.policy) !== 'allow') throw Error('验收权限已变化')
+      // 结束前再次检查真实文件/产物及命令事实，禁止旧通过结果掩盖后续变化。
+      const finalVerification = await verifyConditions(
+        store,
+        run,
+        env,
+        allowedTools,
+        active,
+        undefined,
+        true
+      )
+      if (finalVerification.status !== 'passed') {
+        store.pause(run, 'verification', messages)
+        return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
+      }
+    }
     store.complete(run, messages)
     return { status: 'completed' }
   } catch (error) {

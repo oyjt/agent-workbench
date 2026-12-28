@@ -11,6 +11,80 @@ export const planSchema = z
   .max(32)
   .refine((items) => new Set(items.map((i) => i.id)).size === items.length, '计划项目 ID 不能重复')
 export type PlanItem = z.infer<typeof planItemSchema>
+const verificationBase = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+  title: z.string().trim().min(1).max(300),
+})
+const verificationPath = z.string().min(1).max(512)
+const verificationSha = z.string().regex(/^[a-f0-9]{64}$/)
+export const verificationConditionSchema = z.discriminatedUnion('kind', [
+  verificationBase.extend({ kind: z.literal('file_exists'), path: verificationPath }).strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('file_contains'),
+      path: verificationPath,
+      text: z.string().min(1).max(1000),
+    })
+    .strict(),
+  verificationBase
+    .extend({ kind: z.literal('file_changed'), path: verificationPath, sha256: verificationSha })
+    .strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('command_exit'),
+      name: z.string().min(1).max(32),
+      exitCode: z.int().min(0).max(255),
+    })
+    .strict(),
+  verificationBase
+    .extend({ kind: z.literal('test_passed'), name: z.string().min(1).max(32) })
+    .strict(),
+  verificationBase
+    .extend({
+      kind: z.literal('artifact'),
+      artifactId: z.uuid(),
+      version: z.int().positive(),
+      format: z.enum([
+        'txt',
+        'md',
+        'json',
+        'csv',
+        'html',
+        'svg',
+        'pdf',
+        'docx',
+        'xlsx',
+        'ts',
+        'js',
+        'css',
+        'py',
+        'yaml',
+        'yml',
+        'log',
+      ]),
+      text: z.string().min(1).max(1000).optional(),
+      sha256: verificationSha.optional(),
+    })
+    .strict(),
+])
+export const verificationConditionsSchema = z
+  .array(verificationConditionSchema)
+  .min(1)
+  .max(16)
+  .refine((items) => new Set(items.map((i) => i.id)).size === items.length, '验收 ID 不可重复')
+export type VerificationCondition = z.infer<typeof verificationConditionSchema>
+export type VerificationStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'blocked'
+export type VerificationItem = {
+  condition: VerificationCondition
+  status: VerificationStatus
+  attempts: number
+  evidence?: string
+  checkedAt?: number
+}
+export type VerificationSummary = {
+  status: 'unconfigured' | 'pending' | 'passed' | 'partial' | 'failed' | 'blocked'
+  items: VerificationItem[]
+}
 export type RunSummary = {
   id: string
   session: string
@@ -20,6 +94,7 @@ export type RunSummary = {
   updatedAt: number | null
   plan: PlanItem[]
   children?: ChildSummary[]
+  verification?: VerificationSummary
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }
 

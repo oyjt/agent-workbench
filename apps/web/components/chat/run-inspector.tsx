@@ -155,6 +155,55 @@ export function RunInspector({
               ))}
             </section>
           )}
+          {run.plan.length > 0 && run.verification?.status === 'unconfigured' && (
+            <p className="mb-3 text-xs text-muted-foreground">
+              当前任务未配置客观验收；运行状态不代表验收通过。
+            </p>
+          )}
+          {run.verification && run.verification.status !== 'unconfigured' && (
+            <section className="mb-4" aria-label="任务验收">
+              <h3 className="mb-2 flex items-center gap-1.5 font-medium">
+                <CheckCircle2 size={16} />
+                任务验收 ·{' '}
+                {
+                  {
+                    pending: '待验证',
+                    passed: '全部通过',
+                    partial: '部分通过',
+                    failed: '未通过',
+                    blocked: '受阻',
+                  }[run.verification.status]
+                }
+              </h3>
+              {run.verification.items.map((item) => (
+                <div key={item.condition.id} className="mb-2 rounded-md border p-2 text-xs">
+                  <div className="flex items-start gap-2">
+                    <span className="shrink-0 text-muted-foreground">
+                      {
+                        {
+                          pending: '待验证',
+                          running: '验证中',
+                          passed: '通过',
+                          failed: '失败',
+                          skipped: '跳过',
+                          blocked: '受阻',
+                        }[item.status]
+                      }
+                    </span>
+                    <span className="break-words">{item.condition.title}</span>
+                  </div>
+                  <details className="mt-1">
+                    <summary className="cursor-pointer text-muted-foreground">条件与预期</summary>
+                    <CodeOutput value={item.condition} />
+                  </details>
+                  {item.evidence && (
+                    <p className="mt-1 break-all text-muted-foreground">{item.evidence}</p>
+                  )}
+                  <p className="mt-1 text-muted-foreground">验证 {item.attempts} 次</p>
+                </div>
+              ))}
+            </section>
+          )}
           {!!run.children?.length && (
             <section className="mb-4">
               <h3 className="mb-2 flex items-center gap-1.5 font-medium">

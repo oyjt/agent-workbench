@@ -132,6 +132,10 @@ async function main() {
           modelConfig: config,
         })
         if (result.status === 'completed') {
+          const verification = store.verification(run.id)
+          if (verification.status === 'passed')
+            stdout.write('\n任务验收全部通过：' + verification.items.length + ' 项')
+          else if (store.plan(run.id).length) stdout.write('\n当前任务未配置客观验收。')
           stdout.write('\n')
           return true
         }

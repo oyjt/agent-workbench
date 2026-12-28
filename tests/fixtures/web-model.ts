@@ -308,6 +308,19 @@ export async function startWebModel() {
                               { id: 'read', title: '阅读需求', status: 'succeeded' },
                               { id: 'verify', title: '检查结果', status: 'pending' },
                             ],
+                            ...(String(last?.content).includes('验收执行计划')
+                              ? {
+                                  acceptance: [
+                                    {
+                                      id: 'physical',
+                                      title: '样例文件真实存在',
+                                      kind: 'file_exists',
+                                      path: 'sample.txt',
+                                    },
+                                  ],
+                                  verify: ['physical'],
+                                }
+                              : {}),
                           }
                         : wantsArtifactReadForUpdate
                           ? { id: referencedId }

@@ -43,6 +43,10 @@ import {
 import { z } from 'zod'
 import {
   planSchema,
+  verificationConditionsSchema,
+  verificationConditionSchema,
+  type VerificationSummary,
+  type VerificationStatus,
   type PlanItem,
   type RunSummary,
   type RunEvent,
@@ -600,7 +604,8 @@ export class AppStore {
         if (
           latest?.id !== expectedCompletedRun ||
           latest.status !== 'completed' ||
-          this.pending(expectedCompletedRun).length
+          this.pending(expectedCompletedRun).length ||
+          !['unconfigured', 'passed'].includes(this.verification(expectedCompletedRun).status)
         )
           throw new QueuedTurnConflict('前一轮安全完成状态已变化，请核实后手动发送')
       }
@@ -845,6 +850,11 @@ export class AppStore {
     this.transaction(() => {
       this.own(run.id)
       if (run.attempts >= 16) throw Error('请求预算耗尽')
+      this.db
+        .prepare(
+          "UPDATE run_verification SET status='blocked',evidence='上次验收中断',checked=? WHERE run=? AND status='running'"
+        )
+        .run(Date.now(), run.id)
       this.db.prepare('UPDATE chat_runs SET attempts=attempts+1 WHERE id=?').run(run.id)
       run.attempts++
       this.event(run.id, 'run.attempt', { attempt: run.attempts })
@@ -968,6 +978,8 @@ export class AppStore {
   complete(run: ChatRun, messages: ModelMessage[]) {
     this.transaction(() => {
       this.own(run.id)
+      if (!['unconfigured', 'passed'].includes(this.verification(run.id).status))
+        throw Error('任务验收未通过')
       if (this.hasUnknown(run.id) || this.hasOrphanEffect(run.id, messages))
         throw Error('存在不确定工具结果或缺失检查点')
       this.db
@@ -1100,6 +1112,112 @@ export class AppStore {
     })
     return plan
   }
+  verification(run: string): VerificationSummary {
+    const items = this.db
+      .prepare('SELECT * FROM run_verification WHERE run=? ORDER BY rowid')
+      .all(run)
+      .map((row) => ({
+        condition: verificationConditionSchema.parse(JSON.parse(String(row.condition))),
+        status: String(row.status) as VerificationStatus,
+        attempts: Number(row.attempts),
+        ...(row.evidence === null ? {} : { evidence: String(row.evidence) }),
+        ...(row.checked === null ? {} : { checkedAt: Number(row.checked) }),
+      }))
+    const status = !items.length
+      ? 'unconfigured'
+      : items.every((i) => i.status === 'passed')
+        ? 'passed'
+        : items.some((i) => i.status === 'passed')
+          ? 'partial'
+          : items.some((i) => i.status === 'failed')
+            ? 'failed'
+            : items.some((i) => i.status === 'blocked')
+              ? 'blocked'
+              : 'pending'
+    return { status, items }
+  }
+  /** 追加验收目标，不允许覆盖已声明的目标或伪造状态。 */
+  declareVerification(run: string, raw: unknown) {
+    const conditions = verificationConditionsSchema.parse(raw)
+    return this.transaction(() => {
+      this.own(run)
+      const existing = this.verification(run).items
+      if (
+        new Set([...existing.map((i) => i.condition.id), ...conditions.map((i) => i.id)]).size > 16
+      )
+        throw Error('验收条件数量超限')
+      for (const condition of conditions) {
+        const before = existing.find((i) => i.condition.id === condition.id)
+        if (before) {
+          if (stableHash(before.condition) !== stableHash(condition))
+            throw Error('已声明验收条件不可修改')
+          continue
+        }
+        this.db
+          .prepare('INSERT INTO run_verification(run,id,condition) VALUES(?,?,?)')
+          .run(run, condition.id, JSON.stringify(condition))
+      }
+      this.event(run, 'verification.declared', { count: conditions.length })
+      return this.verification(run)
+    })
+  }
+  skipVerification(run: string, id: string) {
+    this.transaction(() => {
+      this.own(run)
+      if (
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status='skipped',evidence='模型声明暂不验证；不代表通过',checked=? WHERE run=? AND id=? AND status IN ('pending','failed','blocked','skipped')"
+          )
+          .run(Date.now(), run, id).changes !== 1
+      )
+        throw Error('当前验收条件不能跳过')
+      this.event(run, 'verification.checked', { id, status: 'skipped' })
+    })
+  }
+  beginVerification(run: string, id: string, final = false) {
+    return this.transaction(() => {
+      this.own(run)
+      const row = this.db
+        .prepare('SELECT attempts,status FROM run_verification WHERE run=? AND id=?')
+        .get(run, id)
+      if (!row) throw Error('验收条件不存在')
+      if (row.status === 'running') return false
+      if (Number(row.attempts) >= (final ? 4 : 3)) {
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status='blocked',evidence='已达到验收尝试上限',checked=? WHERE run=? AND id=?"
+          )
+          .run(Date.now(), run, id)
+        return false
+      }
+      this.db
+        .prepare(
+          "UPDATE run_verification SET attempts=attempts+1,status='running',evidence=NULL,checked=NULL WHERE run=? AND id=?"
+        )
+        .run(run, id)
+      return true
+    })
+  }
+  finishVerification(
+    run: string,
+    id: string,
+    status: 'passed' | 'failed' | 'blocked',
+    evidence: string
+  ) {
+    this.transaction(() => {
+      this.own(run)
+      if (
+        this.db
+          .prepare(
+            "UPDATE run_verification SET status=?,evidence=?,checked=? WHERE run=? AND id=? AND status='running'"
+          )
+          .run(status, evidence, Date.now(), run, id).changes !== 1
+      )
+        throw Error('验收状态已变化')
+      this.event(run, 'verification.checked', { id, status })
+    })
+  }
   listRuns(session: string): RunSummary[] {
     return this.db
       .prepare(
@@ -1114,6 +1232,7 @@ export class AppStore {
         createdAt: r.created === null ? null : Number(r.created),
         updatedAt: r.updated === null ? null : Number(r.updated),
         plan: this.plan(String(r.id)),
+        verification: this.verification(String(r.id)),
         children: this.children(String(r.id)),
       }))
   }

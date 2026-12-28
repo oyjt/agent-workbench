@@ -54,6 +54,7 @@ export function initializeSchema(db: DatabaseSync) {
       );
       CREATE INDEX IF NOT EXISTS run_events_run_id ON run_events(run,id);
       CREATE TABLE IF NOT EXISTS run_plans(run TEXT PRIMARY KEY REFERENCES chat_runs(id) ON DELETE CASCADE,items TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_verification(run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,id TEXT NOT NULL,condition TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,evidence TEXT,checked INTEGER,PRIMARY KEY(run,id));
       CREATE TABLE IF NOT EXISTS run_children(parent TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS background_jobs(id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,run TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,name TEXT NOT NULL,status TEXT NOT NULL,owner TEXT NOT NULL,pid INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,output TEXT);
       CREATE TABLE IF NOT EXISTS artifacts(

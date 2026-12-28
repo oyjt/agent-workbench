@@ -31,6 +31,8 @@ const labels: Record<string, [string, Tone]> = {
   'tool.completed': ['副作用已提交', 'success'],
   'tool.execution.started': ['本地工具开始', 'neutral'],
   'tool.execution.finished': ['本地工具结束', 'neutral'],
+  'verification.declared': ['验收条件已声明', 'neutral'],
+  'verification.checked': ['验收结果已记录', 'neutral'],
   'plan.updated': ['任务计划更新', 'neutral'],
   'child.created': ['子 Agent 已建立', 'neutral'],
   'job.started': ['后台任务开始', 'neutral'],
