@@ -13,6 +13,30 @@ import { runProjectProcess } from '../packages/core/src/workspace/process.ts'
 
 type Status = 'verified' | 'failed' | 'unsupported' | 'not_tested'
 
+// 默认回归验证 fail-closed；只有严格模式才把未能启动/验证边界计为验收失败。
+const requireVerified = process.env.AW_ISOLATION_REQUIRE_VERIFIED === '1'
+const requiredChecks = [
+  'hostControl',
+  'environmentHostControl',
+  'bashLoopbackControl',
+  'startup',
+  'filesystem',
+  'environment',
+  'namespaces',
+  'syntheticHome',
+  'loopback',
+  'backgroundCleanup',
+  'timeoutTree',
+  'cancelTree',
+  'failClosed',
+] as const
+
+function assertStrictMatrix(matrix: Record<string, Status>) {
+  if (!requireVerified) return
+  const unverified = requiredChecks.filter((check) => matrix[check] !== 'verified')
+  expect(unverified, '严格 Linux 正向隔离验收未完成（非资源配额测试）').toEqual([])
+}
+
 it('Linux 工作区绑定边界拒绝硬链接和本地套接字，仅检查合成项目元数据', async () => {
   if (process.platform !== 'linux') return
   const base = await mkdtemp(join(tmpdir(), 'aw-f-root-')),
@@ -104,12 +128,16 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     publicNetwork: 'not_tested',
     backgroundCleanup: 'not_tested',
     timeoutTree: 'not_tested',
-    cpuLimit: 'not_tested',
-    memoryLimit: 'not_tested',
-    pidLimit: 'not_tested',
+    cancelTree: 'not_tested',
+    // 项目未部署 cgroup/进程树硬配额，不能以应用层超时或并发数代替。
+    cpuLimit: 'unsupported',
+    memoryLimit: 'unsupported',
+    pidLimit: 'unsupported',
     failClosed: 'not_tested',
   }
+  let reason: string | undefined
   try {
+    matrix.hostControl = 'failed'
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const port = (server.address() as AddressInfo).port
@@ -122,6 +150,7 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
       socket.setTimeout(2000, () => socket.destroy(Error('host control timeout')))
     })
     expect(host).toBe('loopback fixture')
+    matrix.environmentHostControl = 'failed'
     const envControl = execFileSync(
       process.execPath,
       ['-e', 'process.stdout.write(process.env.AW_ISOLATION_TEST_SECRET||"")'],
@@ -138,7 +167,9 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
       environment: capability.environment,
       namespaces: capability.namespaces,
     })
+    reason = capability.reason
     if (capability.startup !== 'verified') {
+      matrix.failClosed = 'failed'
       await expect(
         Workspace.open(
           project,
@@ -150,22 +181,11 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
       ).rejects.toThrow('隔离自检失败')
       await expect(access(join(project, 'unexpected-marker'))).rejects.toThrow()
       matrix.failClosed = 'verified'
-      if (process.env.AW_ISOLATION_MATRIX_FILE)
-        await writeFile(
-          process.env.AW_ISOLATION_MATRIX_FILE,
-          JSON.stringify(
-            { platform: process.platform, ...matrix, reason: capability.reason },
-            null,
-            2
-          )
-        )
-      console.info(
-        'ISOLATION_MATRIX ' +
-          JSON.stringify({ platform: process.platform, ...matrix, reason: capability.reason })
-      )
+      assertStrictMatrix(matrix)
       return
     }
     // 这里不访问真实宿主 HOME、真实凭据，或真实公网服务。
+    matrix.syntheticHome = 'failed'
     const workspace = await Workspace.open(
       project,
       'edit',
@@ -199,11 +219,15 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     )
     if (positive?.exitCode === 0 && positive.stdout.includes('launched')) {
       matrix.bashLoopbackControl = 'verified'
+      matrix.loopback = 'failed'
       const net = await runProjectProcess(project, netProbe, undefined, 3000, 'bubblewrap')
       expect(net.stdout).toContain('launched')
       expect(net.exitCode).not.toBe(0)
       matrix.loopback = 'verified'
+    } else {
+      matrix.bashLoopbackControl = 'failed'
     }
+    matrix.backgroundCleanup = 'failed'
     const back = await runProjectProcess(
       project,
       [
@@ -220,6 +244,7 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     await delay(1200)
     await expect(access(join(project, 'bg-end'))).rejects.toThrow()
     matrix.backgroundCleanup = 'verified'
+    matrix.timeoutTree = 'failed'
     const stop = runProjectProcess(
       project,
       [
@@ -236,7 +261,40 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     await delay(1800)
     await expect(access(join(project, 'timeout-end'))).rejects.toThrow()
     matrix.timeoutTree = 'verified'
+    // 和超时使用同一真实进程树，但通过 AbortSignal 显式取消。
+    matrix.cancelTree = 'failed'
+    const controller = new AbortController()
+    const cancel = runProjectProcess(
+      project,
+      [
+        '/usr/bin/sh',
+        '-c',
+        '(printf ready > /workspace/cancel-start; sleep 3; printf unexpected > /workspace/cancel-end) >/dev/null 2>&1 & wait',
+      ],
+      controller.signal,
+      5000,
+      'bubblewrap'
+    )
+    // 先注册拒绝处理，确认子进程确实启动后再取消。
+    const cancelled = cancel.then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    )
+    try {
+      await expect
+        .poll(() => readFile(join(project, 'cancel-start'), 'utf8').catch(() => ''), {
+          timeout: 2000,
+        })
+        .toBe('ready')
+    } finally {
+      controller.abort()
+      expect(await cancelled).toContain('核实')
+    }
+    await delay(3100)
+    await expect(access(join(project, 'cancel-end'))).rejects.toThrow()
+    matrix.cancelTree = 'verified'
     // 强制使用相同隔离命令的不存在可执行文件；禁止退回宿主。
+    matrix.failClosed = 'failed'
     const missing = await runProjectProcess(
       project,
       ['/nonexistent-aw-f-fixture'],
@@ -246,18 +304,18 @@ it('Linux 真实隔离能力矩阵：成功启动才执行边界测试，不可�
     )
     expect(missing.exitCode).not.toBe(0)
     matrix.failClosed = 'verified'
-    if (process.env.AW_ISOLATION_MATRIX_FILE)
-      await writeFile(
-        process.env.AW_ISOLATION_MATRIX_FILE,
-        JSON.stringify({ platform: process.platform, ...matrix }, null, 2)
-      )
-    console.info('ISOLATION_MATRIX ' + JSON.stringify({ platform: process.platform, ...matrix }))
+    assertStrictMatrix(matrix)
   } finally {
+    // 即使严格验收或具体边界断言失败，也保存已完成的真实测试状态。
+    const report = { platform: process.platform, ...matrix, reason, requireVerified }
+    console.info('ISOLATION_MATRIX ' + JSON.stringify(report))
     if (originalHome === undefined) delete process.env.HOME
     else process.env.HOME = originalHome
     if (originalSecret === undefined) delete process.env.AW_ISOLATION_TEST_SECRET
     else process.env.AW_ISOLATION_TEST_SECRET = originalSecret
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(base, { recursive: true, force: true })
+    if (process.env.AW_ISOLATION_MATRIX_FILE)
+      await writeFile(process.env.AW_ISOLATION_MATRIX_FILE, JSON.stringify(report, null, 2))
   }
 }, 30000)

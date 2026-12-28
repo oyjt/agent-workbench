@@ -196,7 +196,7 @@ v1.1 P0-D：项目测试发现仅读取真实 package.json；执行仍必须使�
 ### SQLite 历史范围读取（v1.1 P0-E）
 首屏及翻页由 SQLite 的会话、展示视图和顺序复合键直接读取最多 50 条；大工具输出只在明确查看时读取，搜索定位和附件仍保持原有真实消息语义。原始 ModelMessage、运行检查点、审批和副作用账本不改，展示索引仅在权威写事务中维护。此版本数据库格式为 2，不迁移或清空旧数据库：原 v1 目录仍原样保留；如需运行新版本，请明确选择新的 `AGENT_DATA_DIR`（例如 `AGENT_DATA_DIR=.workbench/v11 pnpm start`）。详见 [SQLite 历史优化与实测报告](docs/research/v11-e-history.md)。
 
-v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。
+v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真实合成边界自检，失败不回退。当前云环境未能成功启动隔离；macOS 仅完成有限实际诊断，Windows 未测试，两者生产隔离均不支持。详见 [平台能力矩阵](docs/research/v11-f-isolation.md)。 加固阶段新增严格 Linux 验收 `pnpm isolation:verify`，未验证必需边界即失败；普通回归的拒绝执行成功不代表正向隔离通过。详见 [严格正向验收及限制](docs/research/v11-hardening-isolation.md)。
 
 ### v1.1.0 P0 验收
 
