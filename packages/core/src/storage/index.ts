@@ -30,6 +30,7 @@ import type { ContextChange } from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
 import { initializeSchema } from './schema.ts'
+import { projectTests } from './project-tests.ts'
 import { toolTimings } from '../agent/tool-timing.ts'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -1358,6 +1359,7 @@ export class AppStore {
         plan: this.plan(String(r.id)),
         verification: this.verification(String(r.id)),
         recovery: this.recovery(String(r.id)),
+        projectTests: projectTests(this, String(r.id)),
         children: this.children(String(r.id)),
       }))
   }

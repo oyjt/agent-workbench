@@ -38,6 +38,7 @@ export function guardedTools(
         'git_branch',
         'git_show',
         'read_project_rules',
+        'project_tests',
         'job_status',
         'ask_user',
       ].includes(name) ||

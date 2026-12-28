@@ -51,7 +51,8 @@ export async function openEnvironment(
             ? {}
             : workspaceOptions.commands,
           policy,
-          workspaceOptions.isolation
+          workspaceOptions.isolation,
+          customization.tools
         )
   if (workspace) Object.assign(tools, workspace.tools())
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined

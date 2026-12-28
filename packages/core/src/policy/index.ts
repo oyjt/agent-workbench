@@ -43,6 +43,7 @@ const safeTools = new Set([
   'git_branch',
   'git_show',
   'read_project_rules',
+  'project_tests',
   'job_status',
 ])
 const fileTools = new Set([

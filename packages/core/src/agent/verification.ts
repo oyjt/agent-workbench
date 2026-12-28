@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { z } from 'zod'
 import type { VerificationCondition } from '@agent-workbench/protocol/run'
 import { inputHash, type AppStore, type ChatRun } from '../storage/index.ts'
 import { readArtifactDownload } from '../storage/artifacts.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
 import type { Environment } from './chat.ts'
 import { readDocument } from './document-reader.ts'
+import { commandResultSchema } from '../storage/project-tests.ts'
+import { testGitFingerprint } from '../workspace/project-tests.ts'
 
 type Result = { status: 'passed' | 'failed' | 'blocked'; evidence: string }
 const result = (pass: boolean, evidence: string): Result => ({
@@ -13,12 +14,6 @@ const result = (pass: boolean, evidence: string): Result => ({
   evidence,
 })
 const blocked = (evidence: string): Result => ({ status: 'blocked', evidence })
-const outputSchema = z.object({
-  exitCode: z.int(),
-  stdout: z.string(),
-  stderr: z.string(),
-  truncated: z.boolean(),
-})
 const sha = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /** 验收只读取已授权资源和同一 Run 的真实账本，不调用命令或外部工具。 */
@@ -80,9 +75,42 @@ export async function evaluateCondition(
       )
       .get(run.id, inputHash('project_command', { name: condition.name }))
     if (!row || row.status !== 'done') return blocked('无本次 Run 的确定命令执行记录')
-    const parsed = outputSchema.safeParse(JSON.parse(String(row.output)))
+    const parsed = commandResultSchema.safeParse(JSON.parse(String(row.output)))
     if (!parsed.success || parsed.data.truncated) return blocked('执行记录无效或输出截断')
     const expected = condition.kind === 'test_passed' ? 0 : condition.exitCode
+    if (condition.kind === 'test_passed' && parsed.data.exitCode === expected) {
+      // 后续已知工作区写入或外部命令不能复用早先测试证据。
+      const completed = store.db
+        .prepare(
+          "SELECT id FROM run_events WHERE run=? AND type='tool.completed' AND json_extract(data,'$.callId')=? ORDER BY id DESC LIMIT 1"
+        )
+        .get(run.id, row.call_id)
+      const later =
+        completed &&
+        store.db
+          .prepare(`
+        SELECT 1 FROM run_events re JOIN effects e ON e.run=re.run AND e.call_id=json_extract(re.data,'$.callId')
+        WHERE re.run=? AND re.id>? AND re.type='tool.claimed'
+        AND e.tool NOT IN ('artifact_create','artifact_update','artifact_generate_document')
+        LIMIT 1
+      `)
+          .get(run.id, completed.id)
+      if (!completed || later) return blocked('测试执行之后存在可能的工作区变更，须重新运行测试')
+      const counts = parsed.data.projectTest?.reportedCounts
+      if (counts && (counts.failed > 0 || counts.passed === 0))
+        return blocked('测试退出成功但输出未报告通过的测试或报告失败，须人工核实')
+      const git = parsed.data.projectTest?.git
+      if (git?.state === 'changed') return blocked('测试执行期间 Git 快照发生变化，须重新运行测试')
+      if (git?.after) {
+        const current = await testGitFingerprint(env.verificationWorkspace, signal)
+        if (current !== git.after) return blocked('Git 快照已变化或无法确认，须重新运行测试')
+      }
+      if (!git?.after)
+        return result(
+          true,
+          `真实调用 ${row.call_id} 退出码 0；未取得完整 Git 快照，不能证明全部源文件未变更`
+        )
+    }
     return result(
       parsed.data.exitCode === expected,
       `真实调用 ${row.call_id} 退出码 ${parsed.data.exitCode}（预期 ${expected}）`

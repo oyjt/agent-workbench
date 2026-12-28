@@ -17,6 +17,12 @@ import {
 } from '../policy/index.ts'
 import type { CommandIsolation } from './isolation.ts'
 import { runProjectProcess } from './process.ts'
+import {
+  discoverProjectTests,
+  projectDiagnostics,
+  reportedTestCounts,
+  testGitFingerprint,
+} from './project-tests.ts'
 import { GitService } from './git.ts'
 
 const secretPath =
@@ -98,6 +104,9 @@ function validateText(text: string) {
   if (Buffer.byteLength(text) > 64 * 1024) throw Error('文件超出 64 KiB 上限')
   return text
 }
+// 共享同一服务/CLI 进程中的前台及后台命令，拒绝排队或创建新的调度器。
+let activeProjectCommands = 0
+const maxProjectCommands = 4
 export class Workspace {
   readonly root: string
   readonly mode: WorkspaceMode
@@ -105,18 +114,21 @@ export class Workspace {
   readonly policy: Policy
   readonly isolation: CommandIsolation
   readonly gitService: GitService
+  private readonly inspectionTools?: readonly string[]
   private constructor(
     root: string,
     mode: WorkspaceMode,
     commands: Record<string, string[]>,
     policy: Policy,
-    isolation: CommandIsolation
+    isolation: CommandIsolation,
+    inspectionTools?: readonly string[]
   ) {
     this.root = root
     this.mode = mode
     this.commands = commands
     this.policy = policy
     this.isolation = isolation
+    this.inspectionTools = inspectionTools
     this.gitService = new GitService({
       root,
       allowWholeTree: !policy.paths?.some((rule) => rule.decision !== 'allow'),
@@ -139,7 +151,8 @@ export class Workspace {
     mode: WorkspaceMode,
     commands: Record<string, string[]> = {},
     policy: Policy = {},
-    isolation: CommandIsolation = 'bubblewrap'
+    isolation: CommandIsolation = 'bubblewrap',
+    inspectionTools?: readonly string[]
   ) {
     const root = await realpath(directory)
     if (!(await lstat(root)).isDirectory()) throw Error('工作区必须是实际目录')
@@ -159,7 +172,7 @@ export class Workspace {
       ).catch(() => null)
       if (!probe || probe.exitCode !== 0) throw Error('Bubblewrap 隔离自检失败；禁止回退宿主命令')
     }
-    return new Workspace(root, mode, commands, policy, isolation)
+    return new Workspace(root, mode, commands, policy, isolation, inspectionTools)
   }
   private async resolve(path: string, allowNew = false) {
     const parts = segments(path)
@@ -475,6 +488,9 @@ export class Workspace {
       removed: result.removed,
     }
   }
+  canInspect(tool: string) {
+    return !this.inspectionTools || this.inspectionTools.includes(tool)
+  }
   async command(name: string, signal?: AbortSignal) {
     if (
       this.mode !== 'edit' ||
@@ -482,14 +498,52 @@ export class Workspace {
       commandPermission(this.policy, name) === 'deny'
     )
       throw Error('命令未由用户明确配置')
-    const result = await runProjectProcess(
-      this.root,
-      this.commands[name],
-      signal,
-      60000,
-      this.isolation
-    )
-    return { ...result, stdout: cleanOutput(result.stdout), stderr: cleanOutput(result.stderr) }
+    if (activeProjectCommands >= maxProjectCommands) throw Error('项目命令执行并发已满')
+    activeProjectCommands++
+    try {
+      const metadata = await discoverProjectTests(this)
+      const before = await testGitFingerprint(this, signal)
+      signal?.throwIfAborted()
+      const start = performance.now()
+      const result = await runProjectProcess(
+        this.root,
+        this.commands[name],
+        signal,
+        60000,
+        this.isolation
+      )
+      const durationMs = Math.round(performance.now() - start)
+      const after = await testGitFingerprint(this, signal)
+      const stdout = cleanOutput(result.stdout),
+        stderr = cleanOutput(result.stderr)
+      const diagnostics = await projectDiagnostics(this, stdout + '\n' + stderr)
+      return {
+        ...result,
+        stdout,
+        stderr,
+        durationMs,
+        projectTest: {
+          ...(metadata.commands.find((c) => c.name === name)?.script
+            ? { script: metadata.commands.find((c) => c.name === name)!.script }
+            : {}),
+          frameworks: metadata.frameworks,
+          diagnostics,
+          reportedCounts: reportedTestCounts(stdout, result.truncated),
+          git: {
+            before,
+            after,
+            state:
+              !before || !after
+                ? ('unknown' as const)
+                : before === after
+                  ? ('unchanged' as const)
+                  : ('changed' as const),
+          },
+        },
+      }
+    } finally {
+      activeProjectCommands--
+    }
   }
   tools(): ToolSet {
     const tools: ToolSet = {
@@ -549,6 +603,16 @@ export class Workspace {
         execute: ({ commit, path }, o) => this.gitService.show(commit, path, o.abortSignal),
       }),
     }
+    if (
+      this.canInspect('read_file') &&
+      registeredPermission('read_file', this.policy, { path: 'package.json' }) === 'allow'
+    )
+      tools.project_tests = tool({
+        description:
+          '只读取 package.json 项目类型及候选测试脚本名、用户已登记命令；不得执行或授权脚本。执行必须调用 project_command 并审批。',
+        inputSchema: z.object({}).strict(),
+        execute: () => discoverProjectTests(this),
+      })
     if (this.mode === 'edit') {
       tools.replace_text = trackWorkspaceWrite(
         tool({

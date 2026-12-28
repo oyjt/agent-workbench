@@ -110,6 +110,21 @@ export type RecoveryObservation = {
   tool?: string
 }
 export type RecoveryRecord = RecoveryObservation & { id: number; createdAt: number }
+/** 仅由固定命令真实执行记录投影，不是新增审批或执行状态。 */
+export type ProjectTestResult = {
+  callId: string
+  name: string
+  status: 'awaiting' | 'rejected' | 'running' | 'unknown' | 'passed' | 'failed' | 'truncated'
+  durationMs: number | null
+  exitCode: number | null
+  stdout?: string
+  stderr?: string
+  diagnostics?: { path: string; line: number; column?: number; code?: string; message: string }[]
+  script?: string
+  frameworks?: string[]
+  reportedCounts?: { tests: number; passed: number; failed: number; skipped: number; todo: number }
+  git?: { before: string | null; after: string | null; state: 'unchanged' | 'changed' | 'unknown' }
+}
 export type RunSummary = {
   id: string
   session: string
@@ -121,6 +136,7 @@ export type RunSummary = {
   children?: ChildSummary[]
   verification?: VerificationSummary
   recovery?: RecoveryRecord[]
+  projectTests?: ProjectTestResult[]
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }
 

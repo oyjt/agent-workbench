@@ -75,3 +75,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ## v1.1 P0-C Git 审查
 
 `workspace/git.ts` 仅固定 Git 只读命令和本地真实文本 Diff，受原有 Workspace 路径、工具权限、Git 元数据及输出限制；不提供任意 Shell/argv 或工作树写入。`storage/git.ts` 按 Run 写入首次基线及结束观测，归因仅由已完成原生文件工具与前后指纹证明，不能推断命令、MCP 或其他外部操作作者。CLI 和 Web 由同一 streamChat 生命周期捕获，恢复不覆盖原始基线。详见 [P0-C](research/v11-c-git.md)。
+
+### 项目测试（v1.1 P0-D）
+
+`workspace/project-tests.ts` 仅发现实际项目脚本名和登记命令对应关系，并解析真实进程的有界结果；执行沿用 Workspace 固定 argv、Policy、SDK 审批和原有副作用账本。 `storage/project-tests.ts` 按 Run 只读投影原审批、effect、耗时数据；A 验收仅读取该 Run 的真实执行结果并拒绝已知失效证据。利用 C 的有限 Git 快照指纹关联结果，不声称验证了所有源码或外部操作。详见 [P0-D](research/v11-d-tests.md)。

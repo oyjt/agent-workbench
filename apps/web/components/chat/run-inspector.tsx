@@ -13,6 +13,7 @@ import type { RunEvent, RunSummary } from '@agent-workbench/protocol/run'
 import type { Session } from '../../lib/api.ts'
 import { api, path, statusName } from '../../lib/api.ts'
 import { CodeOutput } from '../code-output.tsx'
+import { ProjectTestResults } from './project-test-results.tsx'
 import { Button } from '../ui/button.tsx'
 
 import { mergeRunEvents, timelineItem } from '../../lib/run-timeline.ts'
@@ -204,6 +205,7 @@ export function RunInspector({
               ))}
             </section>
           )}
+          {!!run.projectTests?.length && <ProjectTestResults results={run.projectTests} />}
           {!!run.recovery?.length && (
             <section aria-label="安全恢复" className="mb-4">
               <h3 className="mb-2 flex items-center gap-1.5 font-medium">
