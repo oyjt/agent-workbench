@@ -59,8 +59,20 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
           ]
         : [
             [{ role: 'assistant' }, null],
-            [{ content: requests.length === 2 ? '已查询时间' : '已记住上一轮' }, null],
-            [{}, 'stop'],
+            [
+              {
+                content:
+                  requests.length === 2
+                    ? '已查询时间'
+                    : requests.length === 3
+                      ? '已记住上一轮'
+                      : requests.length === 4
+                        ? '截断首段'
+                        : '续接尾段',
+              },
+              null,
+            ],
+            [{}, requests.length === 4 ? 'length' : 'stop'],
           ]
     for (const [delta, reason] of rounds)
       res.write(
@@ -100,7 +112,7 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
   child.stdout.on('data', (chunk) => (output += String(chunk)))
   child.stderr.on('data', (chunk) => (output += String(chunk)))
   const wait = once(child, 'close')
-  child.stdin.end('获取当前时间\n上一轮结果是什么？\n/exit\n')
+  child.stdin.end('获取当前时间\n上一轮结果是什么？\n长回答测试\n/exit\n')
   try {
     const [code] = await Promise.race([
       wait,
@@ -114,13 +126,15 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
     expect(output).toMatch(/\[结果\] "\d{4}-\d{2}-\d{2}T/)
     expect(output).toContain('已查询时间')
     expect(output).toContain('已记住上一轮')
-    expect(requests).toHaveLength(3)
+    expect(requests).toHaveLength(5)
     expect(
       requests[1].messages.some(
         (m) => m.role === 'tool' && /\d{4}-\d{2}-\d{2}T/.test(JSON.stringify(m.content))
       )
     ).toBe(true)
     expect(JSON.stringify(requests[2].messages)).toContain('已查询时间')
+    expect(output).toContain('截断首段续接尾段')
+    expect(JSON.stringify(requests[4].messages)).toContain('截断首段')
     const reopened = spawn('pnpm', ['chat'], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
     let historical = ''
     reopened.stdout.on('data', (chunk) => (historical += String(chunk)))
@@ -129,7 +143,21 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
     reopened.stdin.end('/history\n/exit\n')
     expect((await closed)[0], historical).toBe(0)
     expect(historical).toContain('已查询时间')
-    expect(requests).toHaveLength(3)
+    expect(historical).toContain('截断首段')
+    expect(historical).toContain('续接尾段')
+    expect(historical).not.toContain('[Workbench 续写]')
+    const printed = spawn('pnpm', ['chat', '--history'], {
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let nonInteractive = ''
+    printed.stdout.on('data', (chunk) => (nonInteractive += String(chunk)))
+    printed.stderr.on('data', (chunk) => (nonInteractive += String(chunk)))
+    expect((await once(printed, 'close'))[0], nonInteractive).toBe(0)
+    expect(nonInteractive).toContain('截断首段')
+    expect(nonInteractive).toContain('续接尾段')
+    expect(nonInteractive).not.toContain('[Workbench 续写]')
+    expect(requests).toHaveLength(5)
   } finally {
     if (child.exitCode === null) child.kill('SIGTERM')
     server.closeAllConnections()

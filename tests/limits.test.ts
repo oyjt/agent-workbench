@@ -2,6 +2,10 @@ import { it, expect } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 import { startWebModel } from './fixtures/web-model.ts'
 import { createModel } from '@agent-workbench/core/providers/index'
 import { MockLanguageModelV4 } from 'ai/test'
@@ -283,3 +287,137 @@ it('预算拒绝或请求记录写入失败均不触发 Provider，正常 stop �
     store.close()
   }
 })
+
+it.each(['timeout', 'cancel'] as const)(
+  '实际本地 HTTP 自动续接第二段 %s 中止，不发第三次请求，重开保留安全检查点与计数',
+  async (kind) => {
+    const dir = await mkdtemp(join(tmpdir(), 'aw-continuation-abort-')),
+      path = join(dir, 'run.sqlite')
+    let store = new AppStore(path)
+    let calls = 0
+    const controller = new AbortController()
+    let secondClosed = false
+    const bodies: string[] = []
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += String(chunk)
+      bodies.push(body)
+      calls++
+      res.setHeader('Content-Type', 'text/event-stream')
+      const push = (choice: { delta: object; finish_reason: string | null }) =>
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              id: 'fixture',
+              object: 'chat.completion.chunk',
+              created: 1,
+              model: 'mock',
+              choices: [{ index: 0, ...choice }],
+            }) +
+            '\n\n'
+        )
+      push({ delta: { role: 'assistant' }, finish_reason: null })
+      if (calls === 1) {
+        push({ delta: { content: '已确认首段' }, finish_reason: null })
+        push({ delta: {}, finish_reason: 'length' })
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              id: 'fixture',
+              object: 'chat.completion.chunk',
+              created: 1,
+              model: 'mock',
+              choices: [],
+              usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+            }) +
+            '\n\n'
+        )
+        res.end('data: [DONE]\n\n')
+      } else if (calls === 2) {
+        // 真正打开第二次响应并停在未结束的流；计时器或用户信号必须取消 HTTP。
+        res.once('close', () => {
+          secondClosed = true
+        })
+        push({ delta: { content: '未确认第二段' }, finish_reason: null })
+      } else res.end()
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const model = createModel({
+      provider: 'compatible',
+      model: 'fixture',
+      apiKey: 'fixture-only',
+      baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    })
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    const limits = { ...runLimits({}), timeout: kind === 'timeout' ? 1500 : 10000 }
+    try {
+      store.ensureSession('abort', 'scope')
+      const run = store.start('abort', '长回答', undefined, 'off', { chatMode: 'chat' })
+      const streamed: string[] = []
+      const result = await streamChat(
+        store,
+        run,
+        model,
+        env,
+        64000,
+        (part) => {
+          if (part.type === 'text-delta') {
+            streamed.push(part.text)
+            if (kind === 'cancel' && part.text.includes('未确认第二段')) controller.abort()
+          }
+        },
+        controller.signal,
+        { limits }
+      )
+      expect(result.status).toBe('paused')
+      expect(result.message).toContain(kind === 'timeout' ? '累计运行时间' : '已停止')
+      expect(calls).toBe(2)
+      expect(streamed.join('')).toContain('已确认首段')
+      expect(streamed.join('')).toContain('未确认第二段')
+      expect(bodies[1]).toContain('已确认首段')
+      expect(store.autoContinuationCount(run.id)).toBe(1)
+      expect(store.state('abort')).toMatchObject({ status: 'paused', id: run.id })
+      expect(store.activeRow('abort')).toMatchObject({ id: run.id, owner: null, pid: null })
+      expect(JSON.stringify(store.sessionMessages('abort'))).toContain('已确认首段')
+      // 未正常结束的第二段不伪造成已持久化的答案/已报告用量。
+      expect(
+        store.modelCalls('abort').map((c) => [c.status, c.usage?.totalTokens ?? null])
+      ).toEqual([
+        ['completed', 12],
+        ['started', null],
+      ])
+      await expect.poll(() => secondClosed, { timeout: 2000 }).toBe(true)
+      const last = store.events('abort', run.id).at(-1)
+      expect(last?.type).toBe('run.paused')
+      if (kind === 'timeout') expect(last?.data).toMatchObject({ budgetReason: 'budget-time' })
+      else
+        expect(
+          store
+            .events('abort', run.id)
+            .some(
+              (e) =>
+                e.type === 'recovery.observed' &&
+                (e.data as { cause?: string }).cause === 'cancelled'
+            )
+        ).toBe(true)
+      store.close()
+      store = new AppStore(path)
+      const resumed = store.claim('abort')
+      expect(resumed.id).toBe(run.id)
+      expect(store.autoContinuationCount(run.id)).toBe(1)
+      expect(
+        (await streamChat(store, resumed, model, env, 64000, () => {}, undefined, { limits }))
+          .status
+      ).toBe('paused')
+      await delay(50)
+      expect(calls).toBe(2)
+      expect(store.activeRow('abort')).toMatchObject({ id: run.id, owner: null, pid: null })
+    } finally {
+      store.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  15000
+)

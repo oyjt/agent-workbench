@@ -407,7 +407,11 @@ export async function startWebModel() {
       )
     )
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1600)
+        const mobileStop = body.messages.some(
+          (m: { role: string; content: unknown }) =>
+            m.role === 'user' && String(m.content).includes('移动停止')
+        )
+        const timer = setTimeout(resolve, mobileStop ? 10000 : 1600)
         res.once('close', () => {
           clearTimeout(timer)
           resolve()
