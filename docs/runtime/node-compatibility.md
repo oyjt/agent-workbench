@@ -38,9 +38,9 @@ node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const d
 
 ## CI 验收
 
-候选 22.13.0 的独立探针必须确认 SQLite 可用且原生 TS 默认入口不能启动；功能矩阵 22.18.0、22.23.2、22.24.0、24.x、26.x 的任务均必须通过，不使用 continue-on-error。24.x/26.x 选取最新补丁版，CI 打印 Node 和 SQLite 版本。
+当前常规 CI 仅保留 Node 22.18.0（最低支持）、24.x、26.x。已确认不支持的 22.13.0 历史负向探针和 22.x 重复补丁检查不再每次运行。24.x/26.x 选取最新补丁版，CI 打印 Node 和 SQLite 版本。开发版本与安全部署建议保持独立。
 
-每个受支持版本均执行 `pnpm install --frozen-lockfile` 与 `pnpm check`：类型检查、lint、测试、构建；测试包含真实 CLI/HTTP、SQLite 初始化/持久化、独立子进程、模型工具审批和 Run 恢复。支持 React 工作台的分支另执行真实 Chromium E2E 与本地 benchmark，不调用付费模型。
+每个受支持版本均执行 `pnpm install --frozen-lockfile` 与 `pnpm check`：类型检查、lint、测试、构建；测试包含真实 CLI/HTTP、SQLite 初始化/持久化、独立子进程、模型工具审批和 Run 恢复。24.x 单独执行一次真实 Chromium E2E 和确定性 Agent Eval（与常规 pnpm test 分离，无付费模型）；性能基准按需手工 pnpm benchmark。Linux 严格正向隔离保留独立工作流，在最低 Node22.18.0 真实验证，普通候选环境不可用仍 fail-closed。
 
 ## 官方参考
 
