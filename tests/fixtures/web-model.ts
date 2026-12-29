@@ -2,6 +2,7 @@ import { htmlArtifact, svgArtifact, jsArtifact, cssArtifact } from './static-art
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 export const fixtureText = 'version=1\n'
 const fixtureHash = createHash('sha256').update(fixtureText).digest('hex')
@@ -476,39 +477,67 @@ export async function startWebModel() {
                   : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const rounds = partialTool
+      const fragmented = last?.role === 'user' && String(last.content).includes('参数分片验证')
+      const reasoningOnly = last?.role === 'user' && String(last.content).includes('仅推理验证')
+      const rounds = fragmented
         ? [
             [{ role: 'assistant' }, null],
-            [{ tool_calls: [partialCall] }, null],
-            [{}, continuationMarkers ? 'tool_calls' : 'length'],
+            [
+              {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'fragment_' + requests,
+                    type: 'function',
+                    function: { name: 'current_time', arguments: '{"label":' },
+                  },
+                ],
+              },
+              null,
+            ],
+            [{ tool_calls: [{ index: 0, function: { arguments: '"fixture-fragment"}' } }] }, null],
+            [{}, 'tool_calls'],
           ]
-        : wantsProjectTest ||
-            wantsDocumentSkill ||
-            wantsDocument ||
-            wantsHistoryRead ||
-            wantsFetch ||
-            wantsTool ||
-            wantsPlan ||
-            wantsJob ||
-            wantsQuestion ||
-            wantsArtifact ||
-            wantsArtifactReadForUpdate ||
-            wantsArtifactUpdate ||
-            wantsCreateFile
+        : reasoningOnly
           ? [
               [{ role: 'assistant' }, null],
-              [{ tool_calls: [call] }, null],
-              [{}, 'tool_calls'],
+              [{ reasoning_content: '实际可见推理' }, null],
+              [{}, 'stop'],
             ]
-          : [
-              [{ role: 'assistant' }, null],
-              ...(wantsReasoning && body.thinking?.type === 'enabled'
-                ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
-                : []),
-              ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
-              [{}, wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop'],
-            ]
-      for (const [delta, finish] of rounds)
+          : partialTool
+            ? [
+                [{ role: 'assistant' }, null],
+                [{ tool_calls: [partialCall] }, null],
+                [{}, continuationMarkers ? 'tool_calls' : 'length'],
+              ]
+            : wantsProjectTest ||
+                wantsDocumentSkill ||
+                wantsDocument ||
+                wantsHistoryRead ||
+                wantsFetch ||
+                wantsTool ||
+                wantsPlan ||
+                wantsJob ||
+                wantsQuestion ||
+                wantsArtifact ||
+                wantsArtifactReadForUpdate ||
+                wantsArtifactUpdate ||
+                wantsCreateFile
+              ? [
+                  [{ role: 'assistant' }, null],
+                  [{ tool_calls: [call] }, null],
+                  [{}, 'tool_calls'],
+                ]
+              : [
+                  [{ role: 'assistant' }, null],
+                  ...(wantsReasoning && body.thinking?.type === 'enabled'
+                    ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
+                    : []),
+                  ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
+                  [{}, wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop'],
+                ]
+      for (const [delta, finish] of rounds) {
+        if (fragmented || reasoningOnly) await delay(35)
         res.write(
           'data: ' +
             JSON.stringify({
@@ -520,6 +549,7 @@ export async function startWebModel() {
             }) +
             '\n\n'
         )
+      }
       if (
         body.stream_options?.include_usage === true &&
         !String(last?.content).includes('不返回流式用量')

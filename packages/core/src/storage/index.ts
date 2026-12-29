@@ -1913,6 +1913,7 @@ export class AppStore {
       provider: string
       modelId: string
       toolCount: number
+      toolChoice?: string | null
       tools?: readonly Record<string, unknown>[]
       context?: Omit<RequestContextEstimate, 'callId' | 'run' | 'attempt' | 'createdAt'>
     }
@@ -1963,6 +1964,11 @@ export class AppStore {
         attempt: run.attempts,
         provider: call.provider,
         model: call.modelId,
+        declaredToolCount: call.toolCount,
+        toolChoice: call.toolChoice ?? null,
+        declaredTools: Object.keys(manifest)
+          .filter((name) => /^[a-zA-Z0-9_.-]{1,128}$/.test(name))
+          .slice(0, 64),
         ...(call.context
           ? {
               context: {
@@ -1977,7 +1983,19 @@ export class AppStore {
       })
     })
   }
-  finishModelCall(run: ChatRun, callId: string, usage: UsageMetric, finishReason?: string) {
+  finishModelCall(
+    run: ChatRun,
+    callId: string,
+    usage: UsageMetric,
+    finishReason?: string,
+    diagnostics?: {
+      firstEventMs: number | null
+      firstTextMs: number | null
+      requestedToolCount: number
+      providerToolCount: number
+      invalidToolCount: number
+    }
+  ) {
     this.transaction(() => {
       this.own(run.id)
       const updated = this.db
@@ -1993,6 +2011,7 @@ export class AppStore {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         ...(finishReason ? { finishReason } : {}),
+        ...(diagnostics ?? {}),
       })
     })
   }

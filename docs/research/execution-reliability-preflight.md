@@ -36,3 +36,10 @@
 - E：原测试、既有模型/工具保护、实际 Hono/Chromium 小屏与桌面合成小米网页，实际文件/HTML Artifact、未完成、断线/刷新/取消和累计安全；不声称真实模型生成质量或动态 JS 已验证。
 
 不新增依赖、数据库迁移、调度器、历史兼容、真实付费模型请求或 Release。若实际后续证据发现其他根因，仅按实证调整。
+
+## 阶段 A 实证与改造
+
+- 保留 SDK 7 当前兼容 Provider 的 `includeUsage:true`、实际 tools/activeTools 与权限过滤；不强制 tool choice。`model.started` 增加实际 SDK 请求中声明的工具数、最多 64 个安全工具名称和实际 SDK toolChoice 类型（未知为 null）；声明工具不代表供应商支持或执行。普通 Chat 无工具声明仍是合法回答。
+- `model.finished` 增加 `firstEventMs`（从调用 Provider 到首个 SDK 解析事件，排除 stream-start、response-metadata、raw）、`firstTextMs`（首个非空正文增量），只在内存观察，不记录正文、推理或参数，不产生每个 token 的 SQLite 写入；仅推理/工具调用没有正文时保留 null。已有 `ttftMs` 仍表示 SDK 首个输出时间，而不是首正文时间；未正常结束的请求缺失结束指标仍为未知。
+- `requestedToolCount`、`providerToolCount`、`invalidToolCount` 分别来自实际 SDK 返回的工具调用、供应商执行标记和无效参数标记；不得称作本地执行次数。实际执行以现有 `tool.execution.started/finished` 为准。结束原因沿用 SDK 标准化 finishReason，不落盘供应商原始错误或敏感元数据。
+- 本地真实兼容 HTTP fixture 验证：35ms 分段延迟、两段 JSON 工具参数完整后仅执行一次、下一段正文实时返回、仅推理无正文、普通对话工具清单为空；本地合成验证不代表线上供应商模型表现，截图对应用户 Run 未取得。阶段 C 继续处理实际交付任务缺少工具或未完成，正常问答仍不强制工具。

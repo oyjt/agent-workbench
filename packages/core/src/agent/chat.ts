@@ -298,6 +298,8 @@ export async function streamChat(
       // SDK v7 同一 ToolLoop 中多个实际请求可能使用同一 callId；独立数据库请求 ID。
       let requestId: string | undefined
       let promptOverhead = 0
+      let firstEventMs: number | null = null
+      let firstTextMs: number | null = null
       let checkpointResponses: ModelMessage[] = []
       // SDK notify 吞回调异常；真正 provider 请求必须取得一次性许可。
       const recovered = modelWithRecovery(model, store, run, !!retryEnabled, () => {
@@ -314,6 +316,31 @@ export async function streamChat(
         model: recovered,
         middleware: {
           specificationVersion: 'v4',
+          // 只观察 SDK 解析后的事件类型与时间，不记录流式正文或工具参数。
+          wrapStream: async ({ doStream }) => {
+            firstEventMs = null
+            firstTextMs = null
+            const started = performance.now()
+            const result = await doStream()
+            return {
+              ...result,
+              stream: result.stream.pipeThrough(
+                new TransformStream({
+                  transform(part, controller) {
+                    const elapsed = Math.max(0, Math.round(performance.now() - started))
+                    if (
+                      firstEventMs === null &&
+                      !['stream-start', 'response-metadata', 'raw'].includes(part.type)
+                    )
+                      firstEventMs = elapsed
+                    if (firstTextMs === null && part.type === 'text-delta' && part.delta)
+                      firstTextMs = elapsed
+                    controller.enqueue(part)
+                  },
+                })
+              ),
+            }
+          },
           transformParams: async ({ params }) => {
             if (blocked) throw blocked
             active.throwIfAborted()
@@ -321,7 +348,7 @@ export async function streamChat(
             const { cap, call } = permit
             permit = undefined
             remaining()
-            store.beginModelCall(run, call)
+            store.beginModelCall(run, { ...call, toolChoice: params.toolChoice?.type ?? null })
             requestId = call.callId
             return { ...params, maxOutputTokens: cap }
           },
@@ -478,7 +505,14 @@ export async function streamChat(
               config.prices
             )
             if (!requestId) throw Error('缺少模型请求记录')
-            store.finishModelCall(run, requestId, usage, event.finishReason)
+            const requests = event.content.filter((p) => p.type === 'tool-call')
+            store.finishModelCall(run, requestId, usage, event.finishReason, {
+              firstEventMs,
+              firstTextMs,
+              requestedToolCount: requests.length,
+              providerToolCount: requests.filter((p) => p.providerExecuted === true).length,
+              invalidToolCount: requests.filter((p) => p.invalid === true).length,
+            })
             store.modelIntent(
               run,
               requestId,

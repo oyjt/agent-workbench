@@ -462,3 +462,93 @@ it.each(['不返回流式用量', '拒绝流式用量参数'])(
     }
   }
 )
+
+it('真实 HTTP 慢首包、工具参数分片及仅推理：诊断不混淆声明、请求与执行', async () => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const model = createModel({
+    provider: 'compatible',
+    model: 'fixture',
+    baseURL: provider.url,
+    apiKey: 'fixture-only',
+  })
+  const seen: string[] = []
+  let executes = 0
+  const env = {
+    tools: {
+      current_time: tool({
+        description: '只读合成工具',
+        inputSchema: z.object({ label: z.string() }),
+        execute: ({ label }) => {
+          expect(label).toBe('fixture-fragment')
+          executes++
+          seen.push('execute')
+          return { ok: true }
+        },
+      }),
+    },
+    policy: {},
+    close: async () => {},
+  }
+  try {
+    store.ensureSession('diagnostic', 'scope')
+    const run = store.start('diagnostic', '参数分片验证', undefined, 'off')
+    expect((await streamChat(store, run, model, env, 64000, (p) => seen.push(p.type))).status).toBe(
+      'completed'
+    )
+    expect(executes).toBe(1)
+    expect(seen.indexOf('tool-input-start')).toBeGreaterThanOrEqual(0)
+    expect(seen.filter((p) => p === 'tool-input-delta').length).toBeGreaterThanOrEqual(2)
+    expect(seen.indexOf('execute')).toBeGreaterThan(seen.lastIndexOf('tool-input-delta'))
+    const events = store.events('diagnostic', run.id)
+    const calls = events.filter((e) => e.type === 'model.finished')
+    expect(calls).toHaveLength(2)
+    expect(events.find((e) => e.type === 'model.started')?.data).toMatchObject({
+      declaredToolCount: expect.any(Number),
+      declaredTools: expect.arrayContaining(['current_time']),
+    })
+    expect(calls[0].data).toMatchObject({
+      firstEventMs: expect.any(Number),
+      firstTextMs: null,
+      requestedToolCount: 1,
+      providerToolCount: 0,
+      invalidToolCount: 0,
+      finishReason: 'tool-calls',
+    })
+    expect(Number((calls[0].data as { firstEventMs: number }).firstEventMs)).toBeGreaterThanOrEqual(
+      30
+    )
+    expect(calls[1].data).toMatchObject({
+      firstTextMs: expect.any(Number),
+      requestedToolCount: 0,
+      finishReason: 'stop',
+    })
+    expect(JSON.stringify(calls)).not.toContain('fixture-fragment')
+    expect(store.modelCalls('diagnostic')).toHaveLength(2)
+    store.ensureSession('reasoning-only', 'scope')
+    const second = store.start('reasoning-only', '仅推理验证', undefined, 'off', {
+      chatMode: 'chat',
+    })
+    const parts: string[] = []
+    expect(
+      (await streamChat(store, second, model, env, 64000, (p) => parts.push(p.type))).status
+    ).toBe('completed')
+    expect(parts).toContain('reasoning-delta')
+    expect(parts).not.toContain('text-delta')
+    const finished = store
+      .events('reasoning-only', second.id)
+      .find((e) => e.type === 'model.finished')
+    expect(finished?.data).toMatchObject({
+      firstEventMs: expect.any(Number),
+      firstTextMs: null,
+      requestedToolCount: 0,
+      finishReason: 'stop',
+    })
+    expect(
+      store.events('reasoning-only', second.id).find((e) => e.type === 'model.started')?.data
+    ).toMatchObject({ declaredToolCount: 0, declaredTools: [] })
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
