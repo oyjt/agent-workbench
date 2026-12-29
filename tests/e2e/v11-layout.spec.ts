@@ -50,7 +50,7 @@ test('v1.1 平板竖屏/横屏：真实运行、产物、输入与明暗布局',
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.reload()
-  await expect(page.getByRole('button', { name: /执行计划 · 1\/2/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /执行计划 · 2\/2/ })).toBeVisible()
 
   // 平板竖屏采用按需侧面板，而不是挤压输入框。
   await page.setViewportSize({ width: 768, height: 1024 })

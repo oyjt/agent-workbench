@@ -61,10 +61,18 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await chooseOption(page.getByRole('combobox', { name: '联网搜索模式' }), 'off')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索但关闭')
   await page.getByRole('button', { name: '发送消息' }).click()
-  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
-  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  // 请求明确联网，但用户关闭了工具；如实暂停，不因模型 stop 或上一轮来源误报交付。
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  await expect(page.locator('#notice')).toContainText('当前工具或权限不足')
+  await expect(page.locator('#notice')).not.toContainText('自动补救已使用')
   await expect(page.getByRole('region', { name: '工具审批：web_search', exact: true })).toHaveCount(
     0
   )
   await expect(page.getByText('原生搜索未启用', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  await expect(page.locator('#notice')).toContainText('当前工具或权限不足')
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
 })

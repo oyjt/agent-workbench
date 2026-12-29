@@ -4,7 +4,8 @@ import { z } from 'zod'
 import type { DeliveryRequirement, DeliveryCheck } from '@agent-workbench/protocol/run'
 import type { AppStore, ChatRun } from '../storage/index.ts'
 import type { Environment } from './chat.ts'
-import { listArtifacts, readArtifactDownload } from '../storage/artifacts.ts'
+import { listArtifacts, readArtifact, readArtifactDownload } from '../storage/artifacts.ts'
+import { artifactContentSchema, artifactMaxBytes } from '@agent-workbench/protocol/artifacts'
 import { permission, registeredPermission } from '../policy/index.ts'
 import { readDocument } from './document-reader.ts'
 import { projectTests } from '../storage/project-tests.ts'
@@ -17,6 +18,9 @@ export function deliveryRequirement(text: string, agent: boolean): DeliveryRequi
   const request = text.trim()
   if (
     /^(?:[「“"'`]|如何|怎么|为什么|what\b|how\b|why\b)/i.test(request) ||
+    /(?:不要|无需|不需要|不|禁止)(?:调用|使用|执行)\s*(?:任何\s*)?工具(?=\s*(?:[，。；！？,.;!?]|$))|\b(?:without|do not use|don't use)\s+(?:any\s+)?tools(?=\s*(?:[,.;!?]|$))/i.test(
+      request
+    ) ||
     /(?:仅|只|无需|不要)(?:需?要?|提供|给出|输出|返回|展示|生成|写入|创建|执行)*\s*(?:文本|代码|源码|示例|方案|解释|文件|实际执行)|(?:just|only)\s+(?:show|provide|give|return)\s+(?:the\s+)?(?:code|source|example|text|plan)|(?:示例代码|源码示例|代码示例|设计方案|实现思路|使用教程)/i.test(
       request
     )
@@ -274,7 +278,21 @@ export async function checkDelivery(
               entries = listArtifacts(store, run.session)
             if (
               refs.length > 32 ||
-              refs.some((ref) => !entries.some((e) => e.name === ref && e.size > 0))
+              refs.some((ref) => {
+                signal.throwIfAborted()
+                const matches = entries.filter((e) => e.name === ref)
+                if (matches.length !== 1) return true
+                const entry = matches[0]
+                if (entry.mediaType || entry.size <= 0 || entry.size > artifactMaxBytes) return true
+                const current = readArtifact(store, run.session, entry.id)
+                return (
+                  current.name !== ref ||
+                  current.version !== entry.version ||
+                  current.mediaType !== undefined ||
+                  !artifactContentSchema.safeParse(current.content).success ||
+                  !current.content.trim()
+                )
+              })
             )
               continue
           }

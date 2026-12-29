@@ -709,6 +709,7 @@ it.each([
   { text: '如何实现一个小米汽车展示网页？', chatMode: 'agent' as const },
   { text: '小米汽车有什么特点？', chatMode: 'agent' as const },
   { text: '生成 Markdown 文本', chatMode: 'agent' as const },
+  { text: '实现一个小米汽车展示网页，不要使用工具，只在对话里回答', chatMode: 'agent' as const },
 ])('普通文本请求不强制交付：$text ($chatMode)', async (entry) => {
   const provider = await startWebModel(),
     store = new AppStore()
@@ -737,12 +738,25 @@ it.each([
   }
 })
 
-it('实际审批的 script-only HTML 不是网页交付，已有确定效果不再自动补救', async () => {
+it.each([
+  { suffix: '', expected: '<script>', blankReference: false },
+  { suffix: ' 空白引用', expected: 'href="demo.css"', blankReference: true },
+])('实际审批的无效 HTML 不是网页交付，已有确定效果不再自动补救：$expected', async (entry) => {
   const store = new AppStore(),
     provider = await startWebModel()
   try {
     store.ensureSession('bad-html', 'scope')
-    const run = store.start('bad-html', '实现一个小米汽车展示网页 直接无效网页', undefined, 'off')
+    if (entry.blankReference) {
+      const prior = store.start('bad-html', '旧轮次')
+      createArtifact(store, prior, { name: 'demo.css', content: '   \n' })
+      store.complete(prior, [...prior.messages, { role: 'assistant', content: '空白样式文件' }])
+    }
+    const run = store.start(
+      'bad-html',
+      '实现一个小米汽车展示网页 直接无效网页' + entry.suffix,
+      undefined,
+      'off'
+    )
     const env = { tools: {}, policy: {}, close: async () => {} }
     const model = createModel({
       provider: 'compatible',
@@ -764,7 +778,7 @@ it('实际审批的 script-only HTML 不是网页交付，已有确定效果不�
     ).toBe(1)
     expect(
       store.db.prepare('SELECT content FROM artifacts WHERE origin_run=?').get(run.id)?.content
-    ).toContain('<script>')
+    ).toContain(entry.expected)
     expect(store.events('bad-html', run.id).some((e) => e.type === 'run.completion_repair')).toBe(
       false
     )
