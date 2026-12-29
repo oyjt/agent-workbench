@@ -1,3 +1,5 @@
+import { Textarea } from './components/ui/textarea.tsx'
+import { SelectField, SelectOption } from './components/ui/select-field.tsx'
 import type { PresetId } from '@agent-workbench/protocol/api'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
@@ -18,7 +20,7 @@ import {
   MessageSquarePlus,
   LoaderCircle,
 } from 'lucide-react'
-import { Popover } from 'radix-ui'
+import { Popover, PopoverTrigger, PopoverContent } from './components/ui/popover.tsx'
 import { useStickToBottom } from 'use-stick-to-bottom'
 import { Welcome } from './components/chat/welcome.tsx'
 import { QuestionCard } from './components/chat/question-card.tsx'
@@ -1395,7 +1397,7 @@ function App() {
           </Button>
         </div>
         {panel !== 'plan' && panel !== 'files' && (
-          <div className="flex gap-1 border-b p-2">
+          <div className="flex gap-1 border-b p-2" role="group" aria-label="运行详情分类">
             {(
               [
                 ['run', '执行记录'],
@@ -1411,6 +1413,7 @@ function App() {
                   'rounded-none border-b-2 ' +
                   (panel === id ? 'border-primary' : 'border-transparent')
                 }
+                aria-pressed={panel === id}
                 onClick={() => setPanel(id)}
               >
                 {label}
@@ -1422,7 +1425,7 @@ function App() {
           {panel === 'files' ? (
             <div className="p-4 space-y-3">
               {workspaceAvailable && (
-                <div className="flex gap-1 border-b" aria-label="文件分类">
+                <div className="flex gap-1 border-b" role="group" aria-label="文件分类">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1430,6 +1433,7 @@ function App() {
                       'rounded-none border-b-2 ' +
                       (filesTab === 'artifacts' ? 'border-primary' : 'border-transparent')
                     }
+                    aria-pressed={filesTab === 'artifacts'}
                     onClick={() => setFilesTab('artifacts')}
                   >
                     产物与附件
@@ -1441,6 +1445,7 @@ function App() {
                       'rounded-none border-b-2 ' +
                       (filesTab === 'workspace' ? 'border-primary' : 'border-transparent')
                     }
+                    aria-pressed={filesTab === 'workspace'}
                     onClick={() => {
                       if (confirmArtifact()) {
                         artifactDirty.current = false
@@ -2191,7 +2196,7 @@ function App() {
                   <DialogDescription>
                     保留原附件及发送配置。仅修改尚未领取的消息文本。
                   </DialogDescription>
-                  <textarea
+                  <Textarea
                     aria-label="待发送消息文本"
                     className="min-h-24 rounded-lg border bg-background p-2"
                     maxLength={32000}
@@ -2354,47 +2359,45 @@ function App() {
                       </span>
                     )}
                     <label
-                      className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted"
+                      className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground"
                       title={
                         listing?.search?.provider === 'native' && current?.model?.nativeSearch
                           ? '自动/开启：模型原生搜索及安全网页读取；显式权限仍有效'
                           : '当前未启用或未识别模型原生搜索能力；仍可安全读取公开网页'
                       }
                     >
-                      <Globe className="size-4 shrink-0" />
-                      <select
+                      <SelectField
+                        leading={<Globe className="size-4 shrink-0" />}
                         disabled={disabled}
                         aria-label="联网搜索模式"
-                        className="bg-transparent py-1 text-xs outline-none"
+                        compact
                         value={searchMode ?? listing?.search?.mode ?? 'auto'}
-                        onChange={(event) => setSearchMode(event.target.value as SearchMode)}
+                        onValueChange={(nextValue) => setSearchMode(nextValue as SearchMode)}
                       >
-                        <option value="auto">自动联网</option>
-                        <option value="on">
+                        <SelectOption value="auto">自动联网</SelectOption>
+                        <SelectOption value="on">
                           {listing?.search?.provider === 'native' && current?.model?.nativeSearch
                             ? '开启联网'
                             : '允许网页读取'}
-                        </option>
-                        <option value="off">关闭联网</option>
-                      </select>
+                        </SelectOption>
+                        <SelectOption value="off">关闭联网</SelectOption>
+                      </SelectField>
                     </label>
                     {current?.model?.reasoning && (
-                      <label className="flex items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
-                        <span>深度思考</span>
-                        <select
+                      <label className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground">
+                        <SelectField
+                          leading={<span className="text-muted-foreground">深度思考</span>}
                           aria-label="深度思考"
-                          className="bg-transparent py-1 text-xs outline-none"
+                          compact
                           disabled={disabled}
                           value={reasoning ?? ''}
-                          onChange={(event) =>
-                            setReasoning(
-                              (event.target.value || undefined) as ReasoningEffort | undefined
-                            )
+                          onValueChange={(nextValue) =>
+                            setReasoning((nextValue || undefined) as ReasoningEffort | undefined)
                           }
                         >
-                          <option value="">默认</option>
+                          <SelectOption value="">默认</SelectOption>
                           {current.model.reasoning.levels.map((level) => (
-                            <option key={level} value={level}>
+                            <SelectOption key={level} value={level}>
                               {(
                                 {
                                   none: '关闭',
@@ -2406,27 +2409,27 @@ function App() {
                                   max: '最大',
                                 } as Record<string, string>
                               )[level] ?? level}
-                            </option>
+                            </SelectOption>
                           ))}
-                        </select>
+                        </SelectField>
                       </label>
                     )}
-                    <label className="flex items-center rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted">
-                      <select
+                    <label className="flex min-w-0 items-center text-xs text-muted-foreground">
+                      <SelectField
                         aria-label="对话模式"
-                        className="bg-transparent py-1 text-xs outline-none"
+                        compact
                         disabled={disabled}
                         value={chatMode}
-                        onChange={(event) => setChatMode(event.target.value as ChatMode)}
+                        onValueChange={(nextValue) => setChatMode(nextValue as ChatMode)}
                       >
-                        <option value="agent">Agent 模式</option>
-                        <option value="chat">普通对话</option>
-                      </select>
+                        <SelectOption value="agent">Agent 模式</SelectOption>
+                        <SelectOption value="chat">普通对话</SelectOption>
+                      </SelectField>
                     </label>
                     {empty && listing?.profiles?.length ? (
                       <div className="flex items-center gap-2">
-                        <Popover.Root>
-                          <Popover.Trigger asChild>
+                        <Popover>
+                          <PopoverTrigger asChild>
                             <Button
                               type="button"
                               variant="ghost"
@@ -2442,82 +2445,95 @@ function App() {
                                 : ''}
                               <ChevronDown size={12} />
                             </Button>
-                          </Popover.Trigger>
-                          <Popover.Portal>
-                            <Popover.Content
-                              side="top"
-                              sideOffset={8}
-                              align="end"
-                              className="z-40 w-64 max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-lg"
-                            >
-                              {listing.presets && listing.presets.length > 0 && (
-                                <label className="block mb-2 text-xs text-muted-foreground">
-                                  Agent 预设
-                                  <select
-                                    aria-label="新会话 Agent 预设"
-                                    className="aw-field"
-                                    value={chosenPreset}
-                                    disabled={creating || busy}
-                                    onChange={(e) => {
-                                      const option = listing.presets?.find(
-                                        (p) => p.id === e.target.value
+                          </PopoverTrigger>
+
+                          <PopoverContent
+                            side="top"
+                            sideOffset={8}
+                            align="end"
+                            className="w-72 max-w-[calc(100vw-2rem)] p-3"
+                          >
+                            {listing.presets && listing.presets.length > 0 && (
+                              <label className="block mb-2 text-xs text-muted-foreground">
+                                Agent 预设
+                                <SelectField
+                                  aria-label="新会话 Agent 预设"
+
+                                  value={chosenPreset}
+                                  disabled={creating || busy}
+                                  onValueChange={(nextValue) => {
+                                    const option = listing.presets?.find((p) => p.id === nextValue)
+                                    if (!option) return
+                                    if (
+                                      option.profile &&
+                                      !listing.profiles?.some(
+                                        (p) => p.id === option.profile && p.available
                                       )
-                                      if (!option) return
-                                      if (
-                                        option.profile &&
-                                        !listing.profiles?.some(
-                                          (p) => p.id === option.profile && p.available
-                                        )
-                                      ) {
-                                        fail(
-                                          Error('此预设首选模型不可用，请先在设置中指定有效模型')
-                                        )
-                                        return
-                                      }
-                                      const previousPreset = presetChoice.current,
-                                        previousProfile = profileChoice.current
-                                      const rollback = () => {
-                                        presetChoice.current = previousPreset
-                                        setChosenPreset(previousPreset ?? 'general')
-                                        profileChoice.current = previousProfile
-                                        setChosenProfile(previousProfile)
-                                      }
-                                      presetChoice.current = option.id
-                                      setChosenPreset(option.id)
-                                      if (option.profile) {
-                                        profileChoice.current = option.profile
-                                        setChosenProfile(option.profile)
-                                      }
-                                      void newChat()
-                                        .then((created) => {
-                                          if (!created) {
-                                            rollback()
-                                            return
-                                          }
-                                          setPrompt(prompt)
-                                          setAttachments(attachments)
-                                        })
-                                        .catch((error) => {
+                                    ) {
+                                      fail(Error('此预设首选模型不可用，请先在设置中指定有效模型'))
+                                      return
+                                    }
+                                    const previousPreset = presetChoice.current,
+                                      previousProfile = profileChoice.current
+                                    const rollback = () => {
+                                      presetChoice.current = previousPreset
+                                      setChosenPreset(previousPreset ?? 'general')
+                                      profileChoice.current = previousProfile
+                                      setChosenProfile(previousProfile)
+                                    }
+                                    presetChoice.current = option.id
+                                    setChosenPreset(option.id)
+                                    if (option.profile) {
+                                      profileChoice.current = option.profile
+                                      setChosenProfile(option.profile)
+                                    }
+                                    void newChat()
+                                      .then((created) => {
+                                        if (!created) {
                                           rollback()
-                                          fail(error)
-                                        })
-                                    }}
-                                  >
-                                    {listing.presets.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                              )}
-                              <ModelPicker
-                                profiles={listing.profiles}
-                                value={chosenProfile}
-                                disabled={busy || creating}
-                                onChange={(id) => {
-                                  profileChoice.current = id
-                                  setChosenProfile(id)
+                                          return
+                                        }
+                                        setPrompt(prompt)
+                                        setAttachments(attachments)
+                                      })
+                                      .catch((error) => {
+                                        rollback()
+                                        fail(error)
+                                      })
+                                  }}
+                                >
+                                  {listing.presets.map((p) => (
+                                    <SelectOption key={p.id} value={p.id}>
+                                      {p.name}
+                                    </SelectOption>
+                                  ))}
+                                </SelectField>
+                              </label>
+                            )}
+                            <ModelPicker
+                              profiles={listing.profiles}
+                              value={chosenProfile}
+                              disabled={busy || creating}
+                              onChange={(id) => {
+                                profileChoice.current = id
+                                setChosenProfile(id)
+                                void newChat()
+                                  .then(() => {
+                                    setPrompt(prompt)
+                                    setAttachments(attachments)
+                                  })
+                                  .catch(fail)
+                              }}
+                            />
+                            {listing.workspaces && listing.workspaces.length > 1 && (
+                              <SelectField
+                                aria-label="新会话工作区"
+
+                                disabled={creating || busy}
+                                value={chosenWorkspace}
+                                onValueChange={(nextValue) => {
+                                  workspaceChoice.current = nextValue
+                                  setChosenWorkspace(nextValue)
                                   void newChat()
                                     .then(() => {
                                       setPrompt(prompt)
@@ -2525,39 +2541,21 @@ function App() {
                                     })
                                     .catch(fail)
                                 }}
-                              />
-                              {listing.workspaces && listing.workspaces.length > 1 && (
-                                <select
-                                  aria-label="新会话工作区"
-                                  className="aw-field"
-                                  disabled={creating || busy}
-                                  value={chosenWorkspace}
-                                  onChange={(e) => {
-                                    workspaceChoice.current = e.target.value
-                                    setChosenWorkspace(e.target.value)
-                                    void newChat()
-                                      .then(() => {
-                                        setPrompt(prompt)
-                                        setAttachments(attachments)
-                                      })
-                                      .catch(fail)
-                                  }}
-                                >
-                                  {listing.workspaces.map((w) => (
-                                    <option key={w.id} value={w.id}>
-                                      {w.label} ·{' '}
-                                      {w.mode === 'off'
-                                        ? '聊天'
-                                        : w.mode === 'read-only'
-                                          ? '只读'
-                                          : '编辑'}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                            </Popover.Content>
-                          </Popover.Portal>
-                        </Popover.Root>
+                              >
+                                {listing.workspaces.map((w) => (
+                                  <SelectOption key={w.id} value={w.id}>
+                                    {w.label} ·{' '}
+                                    {w.mode === 'off'
+                                      ? '聊天'
+                                      : w.mode === 'read-only'
+                                        ? '只读'
+                                        : '编辑'}
+                                  </SelectOption>
+                                ))}
+                              </SelectField>
+                            )}
+                          </PopoverContent>
+                        </Popover>
                       </div>
                     ) : null}
                   </div>

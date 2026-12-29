@@ -1,3 +1,5 @@
+import { RadioGroup, RadioGroupItem } from '../ui/radio-group.tsx'
+import { Textarea } from '../ui/textarea.tsx'
 import { useState } from 'react'
 import { MessageCircleQuestion } from 'lucide-react'
 import { questionSchema } from '@agent-workbench/protocol/question'
@@ -44,35 +46,38 @@ export function QuestionCard({
       ) : (
         <>
           <div className="space-y-1.5">
-            {q.options.map((option) => (
-              <label
-                key={option}
-                className={
-                  'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm ' +
-                  (!custom && answer === option ? 'border-primary bg-accent' : '')
-                }
-              >
-                <input
-                  type="radio"
-                  name={'question-' + approval.id}
-                  checked={!custom && answer === option}
-                  onChange={() => {
-                    setCustom(false)
-                    setAnswer(option)
-                  }}
-                />
-                {option}
-              </label>
-            ))}
+            <RadioGroup
+              aria-label="回答选项"
+              className="gap-1.5"
+              value={custom ? '' : answer}
+              disabled={busy}
+              onValueChange={(option) => {
+                setCustom(false)
+                setAnswer(option)
+              }}
+            >
+              {q.options.map((option) => (
+                <label
+                  key={option}
+                  className={
+                    'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm ' +
+                    (!custom && answer === option ? 'border-primary bg-accent' : '')
+                  }
+                >
+                  <RadioGroupItem value={option} />
+                  {option}
+                </label>
+              ))}
+            </RadioGroup>
             {q.allowCustom && (
               <label className="block text-xs text-muted-foreground">
                 {q.options.length ? '其他回答' : '你的回答'}
-                <textarea
+                <Textarea
                   aria-label="回答 Agent"
                   rows={2}
                   maxLength={1000}
                   placeholder="请输入你的回答"
-                  className="aw-field mt-1 resize-y text-foreground"
+                  className="mt-1 resize-y text-foreground"
                   value={custom ? answer : ''}
                   onChange={(e) => {
                     setCustom(true)

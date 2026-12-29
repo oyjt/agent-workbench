@@ -1,3 +1,4 @@
+import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs.tsx'
 import { useState, useEffect, useRef } from 'react'
 import type { ToolInfo, ManagementInfo, McpTestResult } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
@@ -90,37 +91,26 @@ export function ToolManager({ session, request }: { session?: string; request?: 
         <DialogDescription>
           当前执行配置中已注册的工具。权限由服务端策略管理，运行时还会检查搜索模式、工作区和审批。
         </DialogDescription>
-        <div className="flex gap-1 border-b" role="group" aria-label="工具管理分类">
-          {(
-            [
-              { id: 'tools', name: '工具' },
-              { id: 'mcp', name: 'MCP' },
-              { id: 'skills', name: 'Skills' },
-            ] as const
-          ).map((item) => (
-            <Button
-              key={item.id}
-              variant="ghost"
-              size="sm"
-              aria-pressed={tab === item.id}
-              className={tab === item.id ? 'border-b-2 border-foreground rounded-none' : ''}
-              onClick={() => {
-                setTab(item.id)
-                setError('')
-              }}
-            >
-              {item.name}
-            </Button>
-          ))}
-        </div>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        {loading && <p className="text-sm text-muted-foreground">正在读取…</p>}
-        {tab === 'tools' && (
-          <div className="divide-y">
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            setTab(value as typeof tab)
+            setError('')
+          }}
+          activationMode="manual"
+        >
+          <TabsList aria-label="工具管理分类" className="w-full">
+            <TabsTrigger value="tools">工具</TabsTrigger>
+            <TabsTrigger value="mcp">MCP</TabsTrigger>
+            <TabsTrigger value="skills">Skills</TabsTrigger>
+          </TabsList>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          {loading && <p className="text-sm text-muted-foreground">正在读取…</p>}
+          <TabsContent value="tools" className="divide-y">
             {!items.length && !loading && (
               <p className="text-sm text-muted-foreground">无可用工具。</p>
             )}
@@ -136,10 +126,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                 <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
               </div>
             ))}
-          </div>
-        )}
-        {tab === 'mcp' && (
-          <div className="space-y-3 text-sm">
+          </TabsContent>
+          <TabsContent value="mcp" className="space-y-3 text-sm">
             <ToolInstallations kind="mcp" />
             <h3 className="font-medium">当前会话 · 已发现服务（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
@@ -191,10 +179,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                 ))}
               </section>
             ))}
-          </div>
-        )}
-        {tab === 'skills' && (
-          <div className="space-y-3 text-sm">
+          </TabsContent>
+          <TabsContent value="skills" className="space-y-3 text-sm">
             <ToolInstallations kind="skill" />
             <h3 className="font-medium">当前会话 · 技能目录（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
@@ -222,8 +208,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                 )}
               </section>
             ))}
-          </div>
-        )}
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   )

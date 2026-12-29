@@ -14,7 +14,15 @@
 
 ## 设计系统
 
-使用 React 19、Tailwind CSS v4、shadcn/ui 语义组件、Lucide 图标。CSS 变量来自共享 theme schema，组件不得按模型供应商维护独立样式。公共布局与交互由 style.css 中 aw-header、aw-sidebar、aw-content、aw-message-text、aw-composer、aw-field、aw-surface、aw-panel 和 aw-action 统一；主题不修改尺寸、结构、字体或交互。默认采用 Neutral + system；Zinc、Blue、Sage、Rose、Violet 是原创配色，不关联模型。保留所有已有用户保存风格与自定义主题（旧版不能区分显式选择与默认写入，因此不覆盖已存偏好）。经典主题保持固定配色；自定义 JSON 仅允许合法六位十六进制颜色。
+使用 React 19、Tailwind CSS v4、shadcn/ui 语义组件、Lucide 图标。CSS 变量来自共享 theme schema，组件不得按模型供应商维护独立样式。公共布局与交互由 style.css 中 aw-header、aw-sidebar、aw-content、aw-message-text、aw-composer、aw-surface、aw-panel 和 aw-action 统一；主题不修改尺寸、结构、字体或交互。默认采用 Neutral + system；Zinc、Blue、Sage、Rose、Violet 是原创配色，不关联模型。保留所有已有用户保存风格与自定义主题（旧版不能区分显式选择与默认写入，因此不覆盖已存偏好）。经典主题保持固定配色；自定义 JSON 仅允许合法六位十六进制颜色。
+
+### UI 基础组件与使用边界
+
+- `apps/web/components/ui` 是唯一通用组件入口。优先直接采用 shadcn/ui new-york-v4 官方 registry（已有 Radix 与 Tailwind）；仅调整本地 import、语义主题、尺寸、溢出边界，不自建交互状态机。新增业务表单使用 Input、Textarea、Label、Checkbox、RadioGroup 与 SelectField（复用 Select 原语，支持空值继承、分组、禁用项）；禁止另写 `aw-field` 或裸 `select`。
+- 表单 Input / Select 默认高 36px、统一 8px 圆角、边框/焦点和禁用状态；紧凑 Composer 选择器高 32px、无常驻边框，和工具按钮使用相同的悬浮/焦点反馈。Select 菜单使用 Portal、键盘导航、滚动上限及碰撞处理；菜单/浮层同样使用 DropdownMenu、Popover，而非手写定位/点击关闭。
+- Table 使用语义表头、浅色表面、水平行分隔、适度内间距与局部横向滚动；诊断与 CSV 均使用 Table，长文本允许换行。状态标签采用 Badge 与已有 success/warning/error 主题 token，不按暗色或模型手写色值。Markdown 的 Streamdown 表格保留原复制、下载、流式和安全渲染，只统一表头、行距及悬浮样式。
+- 工具管理用 Tabs；设置导航、运行分类和其他带业务守卫的筛选/切换继续使用 Button 与真实 aria-pressed 状态，不能为改样式改变未保存产物守卫或激活时机。移动端设置分类为 3 列 2 行，桌面仍为竖排。
+- 保留专用 Composer textarea（IME、光标、自动增长）、隐藏文件选择、系统色彩选择、带真实披露语义的 details/summary、主题预览卡、消息/文件业务组件；它们不属于重复的通用交互基础设施，无需为组件覆盖率强行替换。保持已建立的 Neutral、会话布局、右侧面板及所有权限/状态语义。
 
 ## 内容渲染
 

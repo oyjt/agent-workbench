@@ -1,3 +1,4 @@
+import { Input } from '../ui/input.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SearchRange } from '@agent-workbench/protocol/api'
 import { Search } from 'lucide-react'
@@ -116,11 +117,11 @@ export function SessionSearch({
         <DialogDescription>搜索标题及正文，或查看已归档会话。</DialogDescription>
         <div className="flex items-center gap-2">
           <Search size={17} />
-          <input
+          <Input
             autoFocus
             aria-label="搜索会话"
             placeholder="搜索会话标题或正文…"
-            className="aw-field"
+
             value={query}
             maxLength={100}
             onChange={(e) => setQuery(e.target.value)}

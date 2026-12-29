@@ -1,3 +1,4 @@
+import { Table, TableBody, TableRow, TableHead, TableCell } from '../ui/table.tsx'
 import { useMemo } from 'react'
 import { artifactFormat, codeMarkdown, parseCsv, prettyJson } from '../../lib/artifact-preview.ts'
 import { staticArtifactDocument } from '../../lib/static-artifact.ts'
@@ -93,25 +94,28 @@ export function ArtifactPreview({
               </p>
             )}
             {parsed.rows.length ? (
-              <table aria-label="CSV 数据" className="w-full border-collapse text-xs">
-                <tbody>
+              <Table aria-label="CSV 数据" className="w-full text-xs">
+                <TableBody>
                   {parsed.rows.map((row, i) => (
-                    <tr key={i} className="odd:bg-muted/50">
-                      <th scope="row" className="border p-2 text-muted-foreground">
+                    <TableRow key={i}>
+                      <TableHead
+                        scope="row"
+                        className="h-auto bg-muted/50 px-3 py-2 text-right tabular-nums"
+                      >
                         {i + 1}
-                      </th>
+                      </TableHead>
                       {row.map((field, j) => (
-                        <td
+                        <TableCell
                           key={j}
-                          className="min-w-16 max-w-72 whitespace-pre-wrap break-words border p-2"
+                          className="min-w-24 max-w-72 whitespace-pre-wrap break-words align-top"
                         >
                           {field}
-                        </td>
+                        </TableCell>
                       ))}
-                    </tr>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             ) : (
               <p className="text-xs text-muted-foreground">CSV 文件为空。</p>
             )}

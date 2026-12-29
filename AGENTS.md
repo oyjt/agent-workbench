@@ -56,3 +56,8 @@
 - 严格 Linux 隔离正向验证与普通 fail-closed 回归分别计量；仅一次性官方 CI runner 可按已审查固定源码 checksum 正常安装，不修改任何宿主或内核/AppArmor/userns 安全策略。OS CPU/内存/PID 配额未实现，不用 V8/应用并发冒充。
 - 原始前缀证明只绑定同一 Run/Session/事务及 SDK 精确 canonical 字节；内部摘要不公开、不作为授权凭据。只有真实可证的显示边界才进行尾部索引写入，不确定必须在原写事务完整回退；GET 不构建完整权威历史。已有 schema2 直接打开、不迁移。
 - Web Fetch 保留原网络安全与权限约束；所有 HTML 解析限时、限结构、限 V8 堆、限同时存活线程，真实终止后才能释放槽位。不可把 Worker 当成 OS Sandbox。仅明确证据的定向依赖覆盖，实际验证上游主版本兼容。
+
+## Web UI 组件约定
+
+- 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
+- 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。

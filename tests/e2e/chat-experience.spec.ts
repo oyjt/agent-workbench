@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 
@@ -6,11 +7,13 @@ test('模型选择器搜索与能力、普通对话实际推理、刷新后的�
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
   await page.getByRole('textbox', { name: '搜索模型' }).fill('browser-mock')
-  await expect(page.locator('select[aria-label="新会话模型"] option')).toHaveCount(1)
+  await page.getByRole('combobox', { name: '新会话模型' }).click()
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveCount(1)
+  await page.keyboard.press('Escape')
   await expect(page.getByLabel('模型能力')).toContainText('推理档位')
   await page.getByLabel('新会话配置').click()
-  await page.getByRole('combobox', { name: '对话模式' }).selectOption('chat')
-  await page.getByRole('combobox', { name: '深度思考' }).selectOption('high')
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'chat')
+  await chooseOption(page.getByRole('combobox', { name: '深度思考' }), 'high')
   await page.getByRole('textbox', { name: '输入消息' }).fill('思考测试 工具')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })

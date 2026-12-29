@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -17,7 +18,7 @@ test('P0 最终设计：真实会话与搜索、按需详情、统一设置、�
   await expect(page.getByRole('button', { name: '运行详情', exact: true })).toHaveCount(0)
   await shot(page, 'final-01-home-light')
   const input = page.getByRole('textbox', { name: '输入消息' })
-  await page.getByRole('combobox', { name: '对话模式' }).selectOption('chat')
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'chat')
   await input.fill('回答版本测试')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(input).toBeEnabled()
@@ -52,7 +53,7 @@ test('P0 最终设计：真实会话与搜索、按需详情、统一设置、�
   await expect(input).toHaveValue('未发送草稿')
   await shot(page, 'final-06-dark')
   await freshBrowserSession(page)
-  await page.getByRole('combobox', { name: '对话模式' }).selectOption('agent')
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
   await input.fill('生成执行计划')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(input).toBeEnabled()

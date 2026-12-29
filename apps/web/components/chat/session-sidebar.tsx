@@ -1,3 +1,4 @@
+import { Input } from '../ui/input.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Archive,
@@ -14,7 +15,13 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
-import { DropdownMenu } from 'radix-ui'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '../ui/dropdown-menu.tsx'
 import { api, path, type Listing, type Session } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import { groupSessions } from '../../lib/session-groups.ts'
@@ -51,8 +58,6 @@ interface Props {
   onSelect: (id: string) => void
   onAction: (session: SessionRow, action: Action, title?: string) => Promise<void>
 }
-const itemClass =
-  'flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent data-[disabled]:opacity-40'
 
 export function SessionSidebar(props: Props) {
   const { listing, current, busy, open, collapsed } = props
@@ -272,8 +277,8 @@ export function SessionMenu({
   return (
     <>
       {' '}
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -287,85 +292,60 @@ export function SessionMenu({
           >
             <Ellipsis size={17} />
           </Button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            sideOffset={4}
-            align="end"
-            className="z-50 min-w-40 rounded-xl border bg-popover p-1 shadow-lg"
+        </DropdownMenuTrigger>
+
+        <DropdownMenuContent sideOffset={4} align="end" className="min-w-40">
+          <DropdownMenuItem
+            onSelect={() => {
+              setConfigOpen(true)
+              setConfig(null)
+              setConfigError('')
+              void api<Session>(path(session.id) + '?view=page')
+                .then(setConfig)
+                .catch((e) => setConfigError(String(e)))
+            }}
           >
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => {
-                setConfigOpen(true)
-                setConfig(null)
-                setConfigError('')
-                void api<Session>(path(session.id) + '?view=page')
-                  .then(setConfig)
-                  .catch((e) => setConfigError(String(e)))
-              }}
-            >
-              <Settings2 size={15} />
-              会话配置
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => selectAction(session, 'rename')}
-            >
-              <Pencil size={15} />
-              重命名
-            </DropdownMenu.Item>
-            <DropdownMenu.Item className={itemClass} onSelect={() => selectAction(session, 'pin')}>
-              <Pin size={15} />
-              {session.pinned ? '取消置顶' : '置顶'}
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => selectAction(session, 'archive')}
-            >
-              <Archive size={15} />
-              {session.archived ? '取消归档' : '归档'}
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => selectAction(session, 'lineage')}
-            >
-              <GitBranch size={15} />
-              分支历史
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              disabled={!session.compatible}
-              onSelect={() => selectAction(session, 'fork')}
-            >
-              <GitBranch size={15} />
-              创建分支
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => selectAction(session, 'export')}
-            >
-              <Download size={15} />
-              导出 JSON
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={itemClass}
-              onSelect={() => selectAction(session, 'export-md')}
-            >
-              <Download size={15} />
-              导出 Markdown
-            </DropdownMenu.Item>
-            <DropdownMenu.Separator className="my-1 border-t" />
-            <DropdownMenu.Item
-              className={itemClass + ' text-error'}
-              onSelect={() => selectAction(session, 'delete')}
-            >
-              <Trash2 size={15} />
-              删除
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>{' '}
+            <Settings2 size={15} />
+            会话配置
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'rename')}>
+            <Pencil size={15} />
+            重命名
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'pin')}>
+            <Pin size={15} />
+            {session.pinned ? '取消置顶' : '置顶'}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'archive')}>
+            <Archive size={15} />
+            {session.archived ? '取消归档' : '归档'}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'lineage')}>
+            <GitBranch size={15} />
+            分支历史
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={!session.compatible}
+            onSelect={() => selectAction(session, 'fork')}
+          >
+            <GitBranch size={15} />
+            创建分支
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'export')}>
+            <Download size={15} />
+            导出 JSON
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => selectAction(session, 'export-md')}>
+            <Download size={15} />
+            导出 Markdown
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => selectAction(session, 'delete')}>
+            <Trash2 size={15} />
+            删除
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>{' '}
       <Dialog open={configOpen} onOpenChange={setConfigOpen}>
         <DialogContent>
           <DialogTitle>会话配置</DialogTitle>
@@ -412,12 +392,11 @@ export function SessionMenu({
               : '会话、运行和本地审批记录会被删除；不会撤销已发生的外部操作。'}
           </DialogDescription>
           {dialog?.action === 'rename' && (
-            <input
+            <Input
               aria-label="会话名称"
               value={title}
               maxLength={120}
               onChange={(e) => setTitle(e.target.value)}
-              className="aw-field"
             />
           )}
           <DialogFooter>

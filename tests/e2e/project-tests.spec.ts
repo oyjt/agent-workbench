@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
@@ -68,9 +69,9 @@ test('项目测试经现有审批真实执行，结构化结果随 Run 刷新保
     await page.reload()
     await freshBrowserSession(page)
     await page.getByLabel('新会话配置').click()
-    await page
-      .getByRole('combobox', { name: '新会话工作区' })
-      .selectOption({ label: '项目测试夹具 · 编辑' })
+    await chooseOption(page.getByRole('combobox', { name: '新会话工作区' }), {
+      label: '项目测试夹具 · 编辑',
+    })
     await page.getByRole('textbox', { name: '输入消息' }).fill('执行真实项目测试')
     await page.getByRole('button', { name: '发送消息' }).click()
     const approval = page.getByRole('region', { name: '工具审批：project_command' })

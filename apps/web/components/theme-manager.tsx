@@ -1,3 +1,4 @@
+import { Input } from './ui/input.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, Download, Monitor, Moon, Sun, Upload } from 'lucide-react'
 import {
@@ -11,7 +12,15 @@ import {
   type Theme,
   type ThemeMode,
 } from '@agent-workbench/protocol/theme'
-import { DropdownMenu } from 'radix-ui'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from './ui/dropdown-menu.tsx'
 import { Button } from './ui/button.tsx'
 import { DialogFooter } from './ui/dialog.tsx'
 
@@ -318,9 +327,9 @@ export function ThemeManager({
         <section className="rounded-xl border p-3">
           <label className="block text-sm">
             主题名称
-            <input
+            <Input
               aria-label="自定义主题名称"
-              className="ml-2 rounded-md border bg-card px-2 py-1"
+              className="mt-1"
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
@@ -370,8 +379,8 @@ export function ThemeManager({
         onAppearanceClose: () => close(false),
         onAppearanceStart: () => setOpen(true),
       })}
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -387,48 +396,32 @@ export function ThemeManager({
               <Sun size={17} />
             )}
           </Button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            sideOffset={6}
-            className="z-50 min-w-40 rounded-lg border bg-popover p-1 shadow-lg"
+        </DropdownMenuTrigger>
+
+        <DropdownMenuContent sideOffset={6} className="min-w-40">
+          <DropdownMenuRadioGroup
+            value={appearance.mode}
+            onValueChange={(v) => {
+              if (themeFamilies.some((f) => f.id === appearance.style))
+                setAppearance({ ...appearance, mode: v as DisplayMode })
+            }}
           >
-            <DropdownMenu.RadioGroup
-              value={appearance.mode}
-              onValueChange={(v) => {
-                if (themeFamilies.some((f) => f.id === appearance.style))
-                  setAppearance({ ...appearance, mode: v as DisplayMode })
-              }}
-            >
-              {(
-                [
-                  ['light', '浅色'],
-                  ['dark', '深色'],
-                  ['system', '跟随系统'],
-                ] as const
-              ).map(([id, label]) => (
-                <DropdownMenu.RadioItem
-                  key={id}
-                  value={id}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm data-[highlighted]:bg-accent"
-                >
-                  <DropdownMenu.ItemIndicator>
-                    <Check size={14} />
-                  </DropdownMenu.ItemIndicator>
-                  {label}
-                </DropdownMenu.RadioItem>
-              ))}
-            </DropdownMenu.RadioGroup>
-            <DropdownMenu.Separator className="my-1 border-t" />
-            <DropdownMenu.Item
-              onSelect={() => setOpen(true)}
-              className="cursor-pointer rounded-md px-3 py-2 text-sm data-[highlighted]:bg-accent"
-            >
-              主题设置
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
+            {(
+              [
+                ['light', '浅色'],
+                ['dark', '深色'],
+                ['system', '跟随系统'],
+              ] as const
+            ).map(([id, label]) => (
+              <DropdownMenuRadioItem key={id} value={id}>
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setOpen(true)}>主题设置</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   )
 }

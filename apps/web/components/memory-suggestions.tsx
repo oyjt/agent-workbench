@@ -1,3 +1,4 @@
+import { Textarea } from './ui/textarea.tsx'
 import { useEffect, useRef, useState } from 'react'
 import type { MemoryItem, MemorySuggestion } from '@agent-workbench/protocol/api'
 import { api, path } from '../lib/api.ts'
@@ -127,9 +128,9 @@ export function MemorySuggestions({
           </div>
           <label className="block text-xs text-muted-foreground">
             建议内容（可编辑）
-            <textarea
+            <Textarea
               aria-label="建议内容"
-              className="aw-field mt-1 min-h-16 text-sm text-foreground"
+              className="mt-1 min-h-16 text-sm text-foreground"
               value={item.draft}
               maxLength={1000}
               disabled={loading || disabled}

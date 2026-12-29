@@ -1,3 +1,6 @@
+import { SelectField, SelectOption } from './ui/select-field.tsx'
+import { Textarea } from './ui/textarea.tsx'
+import { Input } from './ui/input.tsx'
 import { useEffect, useState } from 'react'
 import { Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import type { MemoryItem, Session } from '@agent-workbench/protocol/api'
@@ -270,16 +273,16 @@ export function WorkbenchCenter({
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
                 <label className="flex items-center gap-1">
                   类型{' '}
-                  <select
-                    className="aw-field h-8 text-xs w-auto"
+                  <SelectField
+                    className="h-8 text-xs w-auto"
                     aria-label="任务类型"
                     value={taskKind}
-                    onChange={(e) => setTaskKind(e.target.value as TaskFilter['kind'])}
+                    onValueChange={(nextValue) => setTaskKind(nextValue as TaskFilter['kind'])}
                   >
-                    <option value="all">全部</option>
-                    <option value="run">会话运行</option>
-                    <option value="job">后台命令</option>
-                  </select>
+                    <SelectOption value="all">全部</SelectOption>
+                    <SelectOption value="run">会话运行</SelectOption>
+                    <SelectOption value="job">后台命令</SelectOption>
+                  </SelectField>
                 </label>
                 <span className="ml-auto text-right">
                   {taskLoading ? '正在读取…' : tasks.length + ' 项（最多 100 项）'}
@@ -350,9 +353,9 @@ export function WorkbenchCenter({
               <div className="border-t" />
               <label className="block text-sm">
                 {editing ? '编辑记忆' : '添加记忆'}
-                <textarea
+                <Textarea
                   aria-label={editing ? '编辑记忆' : '添加记忆'}
-                  className="aw-field mt-2 min-h-16 resize-y"
+                  className="mt-2 min-h-16 resize-y"
                   maxLength={1000}
                   value={draft}
                   onChange={(e) => {
@@ -417,9 +420,9 @@ export function WorkbenchCenter({
               )}
               <label className="block text-sm">
                 搜索已保存记忆
-                <input
+                <Input
                   aria-label="搜索记忆"
-                  className="aw-field mt-2"
+                  className="mt-2"
                   value={query}
                   onChange={(e) => {
                     setError('')

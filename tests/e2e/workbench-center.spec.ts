@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -156,9 +157,9 @@ test('任务中心真实筛选与直接聚焦权威待审批卡，不自动执�
   const approvalFilter = dialog.getByRole('button', { name: '待审批', exact: true })
   await approvalFilter.click()
   await expect(approvalFilter).toHaveAttribute('aria-pressed', 'true')
-  await dialog.getByRole('combobox', { name: '任务类型' }).selectOption('job')
+  await chooseOption(dialog.getByRole('combobox', { name: '任务类型' }), 'job')
   await expect(dialog.getByText('暂无任务', { exact: true })).toBeVisible()
-  await dialog.getByRole('combobox', { name: '任务类型' }).selectOption('run')
+  await chooseOption(dialog.getByRole('combobox', { name: '任务类型' }), 'run')
   const row = dialog
     .locator('div.rounded-lg.border.p-3')
     .filter({ has: page.getByText('需要我选择', { exact: true }) })
