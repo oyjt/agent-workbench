@@ -330,6 +330,7 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
           created: 1,
           model: 'deepseek-v4.1-flash-1214',
           choices: [{ index: 0, delta: {}, finish_reason: plan ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
         }) +
         '\n\n'
     )

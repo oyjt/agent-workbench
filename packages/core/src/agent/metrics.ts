@@ -69,7 +69,8 @@ export function normalizeUsage(
     cacheWriteTokens: write,
     nonCachedInputTokens: uncached,
     reasoningTokens: numeric(usage.outputTokenDetails?.reasoningTokens),
-    totalTokens: numeric(usage.totalTokens),
+    // SDK v7 addTokenCounts 将仅一侧报告的 Token 和当作 total；保留部分观测，不伪造完整消耗。
+    totalTokens: input !== null && output !== null ? numeric(usage.totalTokens) : null,
     ttftMs: numeric(performance?.timeToFirstOutputMs),
     durationMs: numeric(performance?.responseTimeMs),
     estimatedCostUsd: cost,

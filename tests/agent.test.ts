@@ -71,6 +71,9 @@ it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对�
             created: 1,
             model: 'mock',
             choices: [{ index: 0, delta, finish_reason: reason }],
+            ...(reason
+              ? { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }
+              : {}),
           }) +
           '\n\n'
       )

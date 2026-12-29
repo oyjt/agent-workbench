@@ -200,6 +200,9 @@ it('实际 CLI 非交互工具审批默认拒绝；TTY 审批批准后真实执�
             created: 1,
             model: 'mock',
             choices: [{ index: 0, delta, finish_reason: reason }],
+            ...(reason
+              ? { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }
+              : {}),
           }) +
           '\n\n'
       )

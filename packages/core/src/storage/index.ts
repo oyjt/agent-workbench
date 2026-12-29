@@ -1373,7 +1373,8 @@ export class AppStore {
     run: ChatRun,
     reason?: string,
     finalCheckpoint?: ModelMessage[],
-    recovery?: RecoveryObservation
+    recovery?: RecoveryObservation,
+    budgetReason?: string
   ) {
     this.transaction(() => {
       this.own(run.id)
@@ -1407,7 +1408,10 @@ export class AppStore {
           outcome: 'blocked',
         } satisfies RecoveryObservation)
       else if (recovery) this.event(run.id, 'recovery.observed', recovery)
-      this.event(run.id, 'run.' + state, reason ? { reason } : {})
+      this.event(run.id, 'run.' + state, {
+        ...(reason ? { reason } : {}),
+        ...(budgetReason ? { budgetReason } : {}),
+      })
       if (finalCheckpoint) this.updateHistoryView(run.session, run.id, finalCheckpoint)
     })
   }
@@ -1427,15 +1431,15 @@ export class AppStore {
     })
   }
   /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
-  checkpoint(run: ChatRun, messages: ModelMessage[], callId: string) {
+  checkpoint(run: ChatRun, messages: ModelMessage[], callId?: string) {
     this.transaction(() => {
       this.own(run.id)
       const parsed = messageSchema.parse(messages)
       this.db
         .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
         .run(JSON.stringify(parsed), run.id)
-      this.event(run.id, 'model.checkpoint', {
-        callId,
+      this.event(run.id, callId ? 'model.checkpoint' : 'tool.checkpoint', {
+        ...(callId ? { callId } : {}),
         attempt: run.attempts,
         messages: parsed.length,
       })
@@ -1838,6 +1842,26 @@ export class AppStore {
     return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)
   }
 
+  /** 供应商明确拒绝 HTTP 429：保留实际请求，不能虚报 Token。 */
+  rejectRateLimitedModelCall(run: ChatRun) {
+    this.transaction(() => {
+      this.own(run.id)
+      const call = this.db
+        .prepare("SELECT call_id FROM model_calls WHERE run=? AND attempt=? AND status='started'")
+        .get(run.id, run.attempts)
+      if (!call) return
+      this.db
+        .prepare(
+          "UPDATE model_calls SET status='rejected' WHERE run=? AND attempt=? AND call_id=? AND status='started'"
+        )
+        .run(run.id, run.attempts, call.call_id)
+      this.event(run.id, 'model.rejected', {
+        callId: String(call.call_id),
+        attempt: run.attempts,
+        reason: 'provider_rate_limit',
+      })
+    })
+  }
   /** 模型调用开始/结束是独立的实际用量边界；不保存 prompt 或 raw provider metadata。 */
   beginModelCall(
     run: ChatRun,
@@ -1890,24 +1914,24 @@ export class AppStore {
           JSON.stringify(manifest),
           delta ? JSON.stringify(delta) : null
         )
-      if (inserted.changes === 1)
-        this.event(run.id, 'model.started', {
-          callId: call.callId,
-          attempt: run.attempts,
-          provider: call.provider,
-          model: call.modelId,
-          ...(call.context
-            ? {
-                context: {
-                  ...call.context,
-                  callId: call.callId,
-                  run: run.id,
-                  attempt: run.attempts,
-                  createdAt: Date.now(),
-                },
-              }
-            : {}),
-        })
+      if (inserted.changes !== 1) throw Error('重复模型调用记录')
+      this.event(run.id, 'model.started', {
+        callId: call.callId,
+        attempt: run.attempts,
+        provider: call.provider,
+        model: call.modelId,
+        ...(call.context
+          ? {
+              context: {
+                ...call.context,
+                callId: call.callId,
+                run: run.id,
+                attempt: run.attempts,
+                createdAt: Date.now(),
+              },
+            }
+          : {}),
+      })
     })
   }
   finishModelCall(run: ChatRun, callId: string, usage: UsageMetric, finishReason?: string) {
@@ -1918,15 +1942,15 @@ export class AppStore {
           "UPDATE model_calls SET status='completed',usage=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
         )
         .run(JSON.stringify(metricSchema.parse(usage)), run.id, run.attempts, callId)
-      if (updated.changes === 1)
-        this.event(run.id, 'model.finished', {
-          callId,
-          attempt: run.attempts,
-          durationMs: usage.durationMs,
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          ...(finishReason ? { finishReason } : {}),
-        })
+      if (updated.changes !== 1) throw Error('模型请求记录无法确认')
+      this.event(run.id, 'model.finished', {
+        callId,
+        attempt: run.attempts,
+        durationMs: usage.durationMs,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        ...(finishReason ? { finishReason } : {}),
+      })
     })
   }
   /** 事件只记录本地执行边界；无输入/输出或凭据，未知结束状态不推测。 */
@@ -1962,6 +1986,40 @@ export class AppStore {
           durationMs,
         })
     })
+  }
+  /** 持久化 Run 的实际请求数、已报告用量与活跃时长；崩溃间隔保守计入。 */
+  runBudget(run: string, now = Date.now()) {
+    this.own(run)
+    const calls = this.db.prepare('SELECT status,usage FROM model_calls WHERE run=?').all(run)
+    let tokens = 0
+    let unknown = false
+    for (const call of calls) {
+      // 明确 HTTP 429 拒绝单独计请求，不推测其计费；除此之外未知用量不能继续。
+      if (call.status === 'rejected') continue
+      const usage = call.usage ? metricSchema.parse(JSON.parse(String(call.usage))) : null
+      const total =
+        usage?.inputTokens != null && usage.outputTokens != null
+          ? (usage.totalTokens ?? usage.inputTokens + usage.outputTokens)
+          : null
+      if (total === null) unknown = true
+      else tokens += total
+    }
+    let elapsed = 0
+    let started: number | undefined
+    for (const event of this.db
+      .prepare(
+        "SELECT type,created FROM run_events WHERE run=? AND type IN ('run.started','run.resumed','run.awaiting','run.paused','run.reconcile','run.completed','run.abandoned') ORDER BY id"
+      )
+      .all(run)) {
+      const time = Number(event.created)
+      if (event.type === 'run.started' || event.type === 'run.resumed') started ??= time
+      else if (started !== undefined) {
+        elapsed += Math.max(0, time - started)
+        started = undefined
+      }
+    }
+    if (started !== undefined) elapsed += Math.max(0, now - started)
+    return { calls: calls.length, tokens, unknown, elapsed }
   }
   modelCalls(session: string): CallMetric[] {
     return this.db

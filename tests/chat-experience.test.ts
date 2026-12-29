@@ -217,9 +217,13 @@ it.each(['无效', '合法'])('真实 SDK length 参数截断%s，未执行意�
     store.ensureSession('partial', 'scope')
     const run = store.start('partial', '参数截断' + kind, undefined, 'off')
     const result = await streamChat(store, run, model, env, 64000, () => {})
-    expect(result.status).toBe('completed')
+    expect(result.status, result.message).toBe('completed')
     expect(executions).toBe(1)
     expect(store.autoContinuationCount(run.id)).toBe(1)
+    const calls = store.modelCalls('partial')
+    expect(calls).toHaveLength(3)
+    expect(new Set(calls.map((c) => c.id)).size).toBe(3)
+    expect(calls.every((c) => c.usage?.totalTokens === 120)).toBe(true)
     expect(
       store.events('partial', run.id).find((e) => e.type === 'run.auto_continued')?.data
     ).toMatchObject({ mode: 'replan' })
@@ -357,5 +361,42 @@ it('已有不完整 length 检查点不可经人工恢复执行未配对工具',
     expect(store.autoContinuationCount(run.id)).toBe(0)
   } finally {
     store.close()
+  }
+})
+
+it.each([false, true])('回答续接正常 stop 仍核验未完成工作（客观验收：%s）', async (configured) => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  try {
+    store.ensureSession('unfinished', 'scope')
+    const run = store.start('unfinished', '截断测试', undefined, 'off')
+    store.updatePlan(run.id, [{ id: 'pending', title: '必须完成的工作', status: 'pending' }])
+    if (configured)
+      store.declareVerification(run.id, [
+        { id: 'accept', title: '应有文件', kind: 'file_exists', path: 'missing.txt' },
+      ])
+    const model = createModel({
+      provider: 'compatible',
+      model: 'fixture',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    const result = await streamChat(
+      store,
+      run,
+      model,
+      { tools: {}, policy: {}, close: async () => {} },
+      64000,
+      () => {}
+    )
+    expect(result.status, result.message).toBe('paused')
+    expect(store.autoContinuationCount(run.id)).toBe(1)
+    expect(
+      store.events('unfinished', run.id).find((e) => e.type === 'run.paused')?.data
+    ).toMatchObject({ reason: configured ? 'verification' : 'continuation-review' })
+    expect(store.events('unfinished', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+  } finally {
+    store.close()
+    await provider.close()
   }
 })

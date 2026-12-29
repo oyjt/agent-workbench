@@ -1,8 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import { cacheHistory } from './cache.ts'
 import { discoveryTools } from './deferred.ts'
 import { contextDelta, stableHash } from './prompt.ts'
 import type { WebSource } from '@agent-workbench/protocol/search'
-import { tool, type LanguageModel, type ModelMessage, type TextStreamPart, type ToolSet } from 'ai'
+import {
+  tool,
+  wrapLanguageModel,
+  type LanguageModel,
+  type ModelMessage,
+  type TextStreamPart,
+  type ToolSet,
+} from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
 import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
@@ -13,7 +21,7 @@ import type { openEnvironment } from './environment.ts'
 import { captureGitBaseline, captureGitLatest } from '../storage/git.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
-import { ContextLimitError, contextChars } from './context.ts'
+import { ContextLimitError, contextChars, estimatedContextTokens } from './context.ts'
 import { prepareContext, canReadContext, estimateRequestContext } from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
@@ -82,13 +90,44 @@ export async function streamChat(
     env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined)
   const limits = options.limits ?? runLimits(env.harness?.env)
   const abort = new AbortController()
-  let exhausted = false
+  let blocked: Error | undefined
+  class BudgetError extends Error {
+    readonly reason: string
+    constructor(message: string, reason = 'budget-tokens') {
+      super(message)
+      this.reason = reason
+    }
+  }
+  const steps = options.child ? Math.min(4, limits.steps) : limits.steps
+  const timeout = options.child ? Math.min(60000, limits.timeout) : limits.timeout
+  const remaining = () => {
+    const used = store.runBudget(run.id)
+    if (used.elapsed >= timeout)
+      throw new BudgetError('累计运行时间已耗尽；请放弃任务或调整明确预算后恢复。', 'budget-time')
+    if (used.calls >= steps)
+      throw new BudgetError(
+        '累计模型调用/Steps 预算已耗尽；请放弃任务或调整明确预算后恢复。',
+        'budget-steps'
+      )
+    if (used.unknown)
+      throw new BudgetError(
+        '供应商用量未完整报告；无法安全继续，请放弃任务并开启新 Run。',
+        'budget-unknown'
+      )
+    if (used.tokens >= limits.tokens)
+      throw new BudgetError('累计 Token 预算已耗尽；请放弃任务或调整明确预算后恢复。')
+    return used
+  }
+  const fail = (error: unknown) => {
+    blocked = error instanceof Error ? error : Error('执行记录写入失败')
+    abort.abort(blocked)
+  }
   let truncated = false
   let unsafeLength = false
   let finalCheckpoint: ModelMessage[] | undefined
   const active = AbortSignal.any([
     abort.signal,
-    AbortSignal.timeout(options.child ? Math.min(60000, limits.timeout) : limits.timeout),
+    AbortSignal.timeout(Math.max(0, timeout - store.runBudget(run.id).elapsed)),
     ...(signal ? [signal] : []),
   ])
   const useGit =
@@ -105,19 +144,7 @@ export async function streamChat(
   try {
     store.attempt(run)
     if (useGit) await captureGitBaseline(store, run, useGit, active).catch(() => {})
-    let consumed = store
-      .modelCalls(run.session)
-      .filter((c) => c.run === run.id && c.usage)
-      .reduce(
-        (sum, c) =>
-          sum +
-          (c.usage!.totalTokens ?? (c.usage!.inputTokens ?? 0) + (c.usage!.outputTokens ?? 0)),
-        0
-      )
-    if (consumed >= limits.tokens) {
-      exhausted = true
-      throw Error('Token 预算已耗尽')
-    }
+    remaining()
     await env.harness?.extensions.emit('run:start', {
       session: run.session,
       run: run.id,
@@ -126,6 +153,7 @@ export async function streamChat(
     const config = metricConfig(env.harness?.env)
     let segment = 0
     for (;;) {
+      remaining()
       active.throwIfAborted()
       const turn = store.turnOptions(run.id)
       const plain = turn.chatMode === 'chat'
@@ -261,7 +289,40 @@ export async function streamChat(
         !nativeAllowed &&
         !continuation &&
         !Object.values(tools).some((t) => t.type === 'provider')
-      const agent = createAgent(modelWithRecovery(model, store, run, !!retryEnabled), tools, {
+      let permit: { cap: number; call: Parameters<AppStore['beginModelCall']>[1] } | undefined
+      // SDK v7 同一 ToolLoop 中多个实际请求可能使用同一 callId；独立数据库请求 ID。
+      let requestId: string | undefined
+      let promptOverhead = 0
+      let checkpointResponses: ModelMessage[] = []
+      // SDK notify 吞回调异常；真正 provider 请求必须取得一次性许可。
+      const recovered = modelWithRecovery(model, store, run, !!retryEnabled, () => {
+        const used = store.runBudget(run.id)
+        if (used.calls >= steps || used.elapsed >= timeout)
+          throw new BudgetError(
+            '累计模型调用或时间预算已耗尽；请调整明确预算后恢复。',
+            used.calls >= steps ? 'budget-steps' : 'budget-time'
+          )
+        active.throwIfAborted()
+      })
+      if (typeof recovered === 'string') throw Error('预算校验需要已配置的 Provider 模型')
+      const boundedModel = wrapLanguageModel({
+        model: recovered,
+        middleware: {
+          specificationVersion: 'v4',
+          transformParams: async ({ params }) => {
+            if (blocked) throw blocked
+            active.throwIfAborted()
+            if (permit === undefined) throw Error('模型请求未取得预算许可')
+            const { cap, call } = permit
+            permit = undefined
+            remaining()
+            store.beginModelCall(run, call)
+            requestId = call.callId
+            return { ...params, maxOutputTokens: cap }
+          },
+        },
+      })
+      const agent = createAgent(boundedModel, tools, {
         policy: env.policy,
         sections: [
           ...(continuing
@@ -303,10 +364,14 @@ export async function streamChat(
         ],
         env: env.harness?.env,
         activeTools: discovery.active,
-        maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
+        maxSteps: steps - remaining().calls,
         maxOutputTokens: limits.output,
         ...reasoning,
-        prepareStep: ({ messages, stepNumber }) => {
+        prepareStep: ({ messages, stepNumber, responseMessages }) => {
+          // SDK 返回 initial approvals + 前面所有步骤，不重建或猜测工具结果。
+          checkpointResponses = [...responseMessages]
+          if (stepNumber === 0 && checkpointResponses.length)
+            store.checkpoint(run, [...run.messages, ...checkpointResponses])
           const nativeOptions =
             searchFirstCall && stepNumber === 0
               ? {
@@ -324,6 +389,9 @@ export async function streamChat(
                 }
               : {}
           // 默认不自动压缩；超出预算安全暂停，原始检查点不变。
+          if (blocked) throw blocked
+          active.throwIfAborted()
+          remaining()
           if (contextChars(messages) > budget) throw new ContextLimitError()
           return nativeOptions
         },
@@ -340,50 +408,96 @@ export async function streamChat(
             )
           )
             return
-          // SDK 自己组装的累计 response messages；不使用压缩投影覆盖原始历史。
-          store.checkpoint(run, [...run.messages, ...generated], event.callId)
+          // SDK 7.1.20 StepResult.response.messages 仅含本步；逐步累加，避免后续检查点丢失先前工具结果。
+          const accumulated = [...checkpointResponses, ...generated]
+          try {
+            if (!requestId) throw Error('缺少模型请求记录')
+            store.checkpoint(run, [...run.messages, ...accumulated], requestId)
+          } catch (error) {
+            fail(error)
+          }
         },
-        onLanguageModelCallStart: (event) =>
-          store.beginModelCall(run, {
-            callId: event.callId,
-            provider: event.provider,
-            modelId: event.modelId,
-            toolCount: event.tools?.length ?? 0,
-            tools: event.tools,
-            context: estimateRequestContext(event, {
+        onLanguageModelCallStart: (event) => {
+          permit = undefined
+          try {
+            active.throwIfAborted()
+            const used = remaining()
+            const context = estimateRequestContext(event, {
               windowTokens: config.window,
               charBudget: budget,
               maxOutputTokens: limits.output,
               runTokenBudget: limits.tokens,
-            }),
-          }),
-        onLanguageModelCallEnd: async (event) => {
-          const usage = normalizeUsage(event.usage, event.performance, config.window, config.prices)
-          try {
-            store.finishModelCall(run, event.callId, usage, event.finishReason)
-          } catch (error) {
-            abort.abort() // SDK notify 不会传播 callback 错误；显式停止调用。
-            throw error
-          }
-          consumed += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
-          store.modelIntent(
-            run,
-            event.callId,
-            event.content.flatMap((p) =>
-              p.type === 'tool-call'
-                ? [{ id: p.toolCallId, tool: p.toolName, hash: inputHash(p.toolName, p.input) }]
-                : []
+            })
+            const input = context.estimatedInputTokens
+            promptOverhead = context.instructionTokens + context.toolDefinitionTokens
+            const cap = Math.min(
+              limits.output ?? Infinity,
+              limits.tokens - used.tokens - input,
+              config.window === null ? Infinity : config.window - input
             )
-          )
-          if (consumed >= limits.tokens) {
-            exhausted = true
-            abort.abort()
+            if (cap <= 0)
+              throw new BudgetError(
+                '剩余 Token 预算或已知上下文窗口不足，无法安全发起新请求；请缩短任务或调整明确预算。',
+                config.window !== null && config.window <= input
+                  ? 'budget-context'
+                  : 'budget-tokens'
+              )
+            permit = {
+              cap,
+              call: {
+                callId: randomUUID(),
+                provider: event.provider,
+                modelId: event.modelId,
+                toolCount: event.tools?.length ?? 0,
+                tools: event.tools,
+                context: { ...context, maxOutputTokens: cap },
+              },
+            }
+          } catch (error) {
+            fail(error)
           }
-          await env.harness?.extensions.emit('run:step', {
-            session: run.session,
-            run: run.id,
-            attempt: run.attempts,
-          })
+        },
+        onLanguageModelCallEnd: async (event) => {
+          try {
+            const usage = normalizeUsage(
+              event.usage,
+              event.performance,
+              config.window,
+              config.prices
+            )
+            if (!requestId) throw Error('缺少模型请求记录')
+            store.finishModelCall(run, requestId, usage, event.finishReason)
+            store.modelIntent(
+              run,
+              requestId,
+              event.content.flatMap((p) =>
+                p.type === 'tool-call'
+                  ? [{ id: p.toolCallId, tool: p.toolName, hash: inputHash(p.toolName, p.input) }]
+                  : []
+              )
+            )
+            // 正常 stop/length 保存完整末段；预算耗尽时不允许新副作用。
+            if (
+              event.finishReason !== 'length' &&
+              event.content.some((p) => p.type === 'tool-call' && !p.providerExecuted)
+            ) {
+              const used = store.runBudget(run.id)
+              if (used.tokens >= limits.tokens || used.unknown)
+                throw new BudgetError(
+                  used.unknown
+                    ? '供应商用量未完整报告；无法继续执行工具，请放弃任务。'
+                    : '累计 Token 预算已耗尽；请调整明确预算后恢复。',
+                  used.unknown ? 'budget-unknown' : 'budget-tokens'
+                )
+            }
+            await env.harness?.extensions.emit('run:step', {
+              session: run.session,
+              run: run.id,
+              attempt: run.attempts,
+            })
+          } catch (error) {
+            fail(error)
+          }
         },
       })
       const result = await agent.stream({ messages: initial, abortSignal: active })
@@ -563,7 +677,6 @@ export async function streamChat(
           emit({ ...part, id: segment + ':' + part.id })
         else emit(part)
       }
-      active.throwIfAborted()
       const messages = [...run.messages, ...(await result.responseMessages)]
       if (requests.length) {
         for (const request of requests) {
@@ -603,7 +716,29 @@ export async function streamChat(
         unsafeLength = !prepared
         if (prepared) {
           finalCheckpoint = prepared.messages
+          if (blocked) throw blocked
           active.throwIfAborted()
+          const used = remaining()
+          const projected = prepareContext(
+            store,
+            { ...run, messages: prepared.messages },
+            prepared.mode === 'replan' &&
+              !plain &&
+              !options.child &&
+              canReadContext(env.policy, env.harness?.env, allowedTools)
+          )
+          // 仅预判明确不可发送的续接，真正的完整 SDK 输入仍在 admission 处复核。
+          if (contextChars(projected) > budget) throw new ContextLimitError()
+          const input =
+            estimatedContextTokens(projected) + (prepared.mode === 'replan' ? promptOverhead : 0)
+          if (
+            input >= limits.tokens - used.tokens ||
+            (config.window !== null && input >= config.window)
+          )
+            throw new BudgetError(
+              '剩余 Token 预算或已知上下文窗口不足，无法安全续接。',
+              config.window !== null && input >= config.window ? 'budget-context' : 'budget-tokens'
+            )
           const next =
             !nativeAllowed || prepared.mode === 'answer'
               ? store.autoContinue(run, prepared)
@@ -618,8 +753,27 @@ export async function streamChat(
         }
       }
       if (emittedFinish) emit(emittedFinish)
-      if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
+      if (finishReason !== 'stop') {
+        remaining()
+        throw Error('执行预算或模型未正常结束')
+      }
+      active.throwIfAborted()
       const verification = store.verification(run.id)
+      if (
+        continuing &&
+        verification.status === 'unconfigured' &&
+        store.plan(run.id).some((item) => !['succeeded', 'skipped'].includes(item.status))
+      ) {
+        store.pause(run, 'continuation-review', messages, {
+          cause: 'verification',
+          strategy: 'escalate',
+          outcome: 'blocked',
+        })
+        return {
+          status: 'paused',
+          message: '执行计划仍有未完成事项；安全续写不会重放工具，请核实后放弃并开启新任务。',
+        }
+      }
       if (verification.status !== 'unconfigured') {
         if (
           continuing
@@ -652,11 +806,17 @@ export async function streamChat(
       return { status: 'completed' }
     }
   } catch (error) {
-    const cause =
-      exhausted || truncated
-        ? 'budget'
-        : signal?.aborted
-          ? 'cancelled'
+    const failure =
+      blocked ??
+      (active.aborted && active.reason instanceof Error && active.reason.name === 'TimeoutError'
+        ? new BudgetError('累计运行时间已耗尽；请放弃任务或调整明确预算后恢复。', 'budget-time')
+        : error)
+    const cause = signal?.aborted
+      ? 'cancelled'
+      : failure instanceof BudgetError && failure.reason === 'budget-time'
+        ? 'tool_timeout'
+        : failure instanceof BudgetError || truncated
+          ? 'budget'
           : active.aborted &&
               active.reason instanceof Error &&
               active.reason.name === 'TimeoutError'
@@ -664,13 +824,26 @@ export async function streamChat(
             : recoveryCause(error)
     store.pause(
       run,
-      unsafeLength ? 'length-unsafe' : truncated ? 'length' : undefined,
+      unsafeLength
+        ? 'length-unsafe'
+        : truncated
+          ? 'length'
+          : failure instanceof BudgetError
+            ? failure.reason
+            : failure instanceof ContextLimitError
+              ? 'budget-context'
+              : undefined,
       finalCheckpoint,
       {
         cause,
         strategy: 'escalate',
         outcome: 'blocked',
-      }
+      },
+      failure instanceof BudgetError
+        ? failure.reason
+        : failure instanceof ContextLimitError
+          ? 'budget-context'
+          : undefined
     )
     if (store.state(run.session).status === 'reconcile')
       return {
@@ -681,15 +854,17 @@ export async function streamChat(
       }
     return {
       status: 'paused',
-      message: truncated
-        ? `输出已达到模型本次长度限制（请求预算：${limits.output ?? 'SDK / 供应商默认'}），可继续生成。`
-        : exhausted
-          ? '已达到已报告 Token 预算；请放弃任务或调整明确预算后恢复。'
-          : error instanceof ContextLimitError
-            ? error.message
-            : active.aborted
-              ? '运行已取消或超时，可恢复或放弃。'
-              : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
+      message: signal?.aborted
+        ? '运行已停止，可恢复或放弃。'
+        : failure instanceof BudgetError
+          ? failure.message
+          : truncated
+            ? `输出已达到模型本次长度限制（请求预算：${limits.output ?? 'SDK / 供应商默认'}），可继续生成。`
+            : failure instanceof ContextLimitError
+              ? failure.message
+              : active.aborted
+                ? '运行已取消或超时，可恢复或放弃。'
+                : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
     }
   } finally {
     try {
