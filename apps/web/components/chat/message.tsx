@@ -10,6 +10,7 @@ import {
   FileText,
   ChevronRight,
   Download,
+  Ellipsis,
   Globe,
   ChevronLeft,
   LoaderCircle,
@@ -21,6 +22,12 @@ import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
 import { api, path, type Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '../ui/dropdown-menu.tsx'
 import { CodeOutput } from '../code-output.tsx'
 import { withLiveSources } from '../../lib/search-sources.ts'
 import { toolInput, toolLabel, toolOutput, toolStatus } from '../../lib/tool-presentation.ts'
@@ -317,6 +324,23 @@ export const Message = memo(function Message({
     )
   }
   const user = entry.role === 'user'
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(entry.text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+  const downloadReply = () => {
+    const url = URL.createObjectURL(new Blob([entry.text], { type: 'text/markdown;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'agent-response.md'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
   return (
     <article
       id={historyId}
@@ -329,6 +353,35 @@ export const Message = memo(function Message({
       data-search-target={searchTarget || undefined}
       aria-label={searchTarget ? '搜索命中消息' : undefined}
     >
+      {user && !streaming && (entry.text || onBranch) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="aw-action mt-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
+              title="用户消息操作"
+              aria-label="用户消息操作"
+            >
+              {copied ? <Check className="size-4" /> : <Ellipsis className="size-4" />}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {entry.text && (
+              <DropdownMenuItem onSelect={() => void copyMessage()}>
+                <Copy className="size-4" />
+                复制消息
+              </DropdownMenuItem>
+            )}
+            {onBranch && (
+              <DropdownMenuItem onSelect={onBranch}>
+                <GitBranch className="size-4" />
+                编辑并创建分支
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <div className={user ? 'min-w-0 max-w-[83%]' : 'min-w-0 flex-1'}>
         <div
           className={
@@ -405,97 +458,91 @@ export const Message = memo(function Message({
             </Suspense>
           )}
         </div>
-        {!streaming && (
-          <div className="mt-1 flex gap-0.5 text-muted-foreground">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="aw-action"
-              title="复制消息"
-              aria-label="复制消息"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(entry.text)
-                  setCopied(true)
-                  setTimeout(() => setCopied(false), 1800)
-                } catch {
-                  setCopied(false)
-                }
-              }}
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </Button>
-            {!user && entry.text && (
+        {!user && !streaming && (entry.text || onRetry || onBranch || versions) && (
+          <div
+            role="group"
+            aria-label="回复操作"
+            className="mt-1 flex flex-wrap items-center gap-0.5 text-muted-foreground"
+          >
+            {entry.text && (
               <Button
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
+                className="aw-action"
+                title="复制回复"
+                aria-label="复制回复"
+                onClick={() => void copyMessage()}
+              >
+                {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+              </Button>
+            )}
+            {entry.text && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 className="aw-action"
                 title="下载回复 Markdown"
                 aria-label="下载回复 Markdown"
-                onClick={() => {
-                  const url = URL.createObjectURL(
-                    new Blob([entry.text], { type: 'text/markdown;charset=utf-8' })
-                  )
-                  const link = document.createElement('a')
-                  link.href = url
-                  link.download = 'agent-response.md'
-                  link.click()
-                  setTimeout(() => URL.revokeObjectURL(url), 1000)
-                }}
+                onClick={downloadReply}
               >
-                <Download size={14} />
+                <Download className="size-4" />
               </Button>
+            )}
+            {(onRetry || onBranch) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="aw-action data-[state=open]:bg-accent"
+                    title="更多回复操作"
+                    aria-label="更多回复操作"
+                  >
+                    <Ellipsis className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="min-w-44">
+                  {onRetry && (
+                    <DropdownMenuItem onSelect={onRetry}>
+                      <RefreshCw className="size-4" />
+                      重试
+                    </DropdownMenuItem>
+                  )}
+                  {onBranch && (
+                    <DropdownMenuItem onSelect={onBranch}>
+                      <GitBranch className="size-4" />
+                      在新聊天中创建分支
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
             {versions && (
               <div className="flex items-center gap-0.5" aria-label="回答版本">
                 <Button
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon-sm"
                   className="aw-action"
                   aria-label="上一版本"
                   disabled={versions.index === 0}
                   onClick={() => versions.onSelect(versions.index - 1)}
                 >
-                  <ChevronLeft size={14} />
+                  <ChevronLeft className="size-4" />
                 </Button>
                 <span className="text-xs tabular-nums">
                   {versions.index + 1}/{versions.count}
                 </span>
                 <Button
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon-sm"
                   className="aw-action"
                   aria-label="下一版本"
                   disabled={versions.index === versions.count - 1}
                   onClick={() => versions.onSelect(versions.index + 1)}
                 >
-                  <ChevronRight size={14} />
+                  <ChevronRight className="size-4" />
                 </Button>
               </div>
-            )}
-            {onRetry && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="aw-action"
-                title="在新分支重新生成"
-                aria-label="在新分支重新生成"
-                onClick={onRetry}
-              >
-                <RefreshCw size={14} />
-              </Button>
-            )}
-            {onBranch && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="aw-action"
-                title="编辑并创建分支"
-                aria-label="编辑并创建分支"
-                onClick={onBranch}
-              >
-                <GitBranch size={14} />
-              </Button>
             )}
           </div>
         )}

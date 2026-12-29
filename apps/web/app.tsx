@@ -876,8 +876,12 @@ function App() {
       fail(error)
     }
   }
-  async function forkSession(id: string, before?: number, regenerate = false) {
-    if (busyRef.current) return
+  async function forkSession(
+    id: string,
+    before?: number,
+    mode: 'edit' | 'retry' | 'continue' = 'edit'
+  ) {
+    if (busyRef.current || !confirmArtifact()) return
     try {
       const result = await api<{
         session: Session
@@ -885,25 +889,29 @@ function App() {
         draftAttachments?: AttachmentPayload[]
         draftPreviews?: AttachmentView[]
       }>(paged(path(id) + '/fork'), before === undefined ? {} : { before })
+      artifactDirty.current = false
       resetFilter()
       await select(result.session.id)
-      setPrompt(result.draft ?? '')
-      const files = (result.draftAttachments ?? []).map((payload, index) => ({
-        payload,
-        preview: result.draftPreviews?.[index] ?? {
-          name: payload.name,
-          mediaType: 'text/plain',
-          size: Math.floor((payload.data.length * 3) / 4),
-        },
-      }))
+      if (currentRef.current?.id !== result.session.id) return
+      setPrompt(mode === 'continue' ? '' : (result.draft ?? ''))
+      const files = (mode === 'continue' ? [] : (result.draftAttachments ?? [])).map(
+        (payload, index) => ({
+          payload,
+          preview: result.draftPreviews?.[index] ?? {
+            name: payload.name,
+            mediaType: 'text/plain',
+            size: Math.floor((payload.data.length * 3) / 4),
+          },
+        })
+      )
       setAttachments(files)
-      if (result.draft) promptRef.current?.focus()
+      if (mode !== 'continue' && result.draft) promptRef.current?.focus()
       setNotice(
         files.some((file) => file.preview.workspaceReference || file.preview.artifactReference)
           ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区或产物'
           : '已创建独立分支；历史工具不会被自动重放'
       )
-      if (regenerate && (result.draft || files.length)) {
+      if (mode === 'retry' && (result.draft || files.length)) {
         setPrompt('')
         setAttachments([])
         await drive('send', result.draft ?? '', result.session, files)
@@ -1294,6 +1302,21 @@ function App() {
   const lastAnswerIndex =
     current?.historyPage?.lastAnswerIndex ??
     current?.history.findLastIndex((entry) => entry.role === 'assistant' || entry.role === 'user')
+  // 仅从已确认的一轮结束边界分支；分页看不到下一问题时不猜测历史边界。
+  const replyForkBoundaries = new Map<number, number | undefined>()
+  let nextQuestion: number | undefined
+  let canForkReply = !visibleWindow?.next
+  for (let index = visibleEntries.length - 1; index >= 0; index--) {
+    const entry = visibleEntries[index]
+    if (entry.role === 'user') {
+      nextQuestion = entry.messageIndex
+      canForkReply = nextQuestion !== undefined
+    } else if (entry.role === 'assistant' && canForkReply) {
+      if (nextQuestion !== undefined || lastAnswerIndex === historyStart + index)
+        replyForkBoundaries.set(index, nextQuestion)
+      canForkReply = false
+    }
+  }
   const versions = current?.responseVersions
   const versionIndex = versions && current ? versions.sessions.indexOf(current.id) : -1
   const actionable = !!current && !current.archived && !current.readOnly
@@ -2108,10 +2131,18 @@ function App() {
                           onBranch={
                             !busy &&
                             !current.readOnly &&
-                            current.state.status === 'idle' &&
-                            entry.role === 'user' &&
-                            entry.messageIndex !== undefined
-                              ? () => void forkSession(current.id, entry.messageIndex)
+                            !current.archived &&
+                            current.state.status === 'idle'
+                              ? entry.role === 'user' && entry.messageIndex !== undefined
+                                ? () => void forkSession(current.id, entry.messageIndex)
+                                : entry.role === 'assistant' && replyForkBoundaries.has(index)
+                                  ? () =>
+                                      void forkSession(
+                                        current.id,
+                                        replyForkBoundaries.get(index),
+                                        'continue'
+                                      )
+                                  : undefined
                               : undefined
                           }
                           versions={
@@ -2131,6 +2162,7 @@ function App() {
                           onRetry={
                             !busy &&
                             !current.readOnly &&
+                            !current.archived &&
                             current.state.status === 'idle' &&
                             entry.role === 'assistant' &&
                             lastAnswerIndex === historyStart + index
@@ -2139,7 +2171,7 @@ function App() {
                                     void forkSession(
                                       versions.origin.session,
                                       versions.origin.messageIndex,
-                                      true
+                                      'retry'
                                     )
                                   else {
                                     const previous =
@@ -2148,7 +2180,7 @@ function App() {
                                         .slice(0, index)
                                         .findLast((x) => x.role === 'user')?.messageIndex
                                     if (previous !== undefined)
-                                      void forkSession(current.id, previous, true)
+                                      void forkSession(current.id, previous, 'retry')
                                   }
                                 }
                               : undefined

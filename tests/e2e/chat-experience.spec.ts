@@ -100,6 +100,7 @@ test('模型选择器搜索与能力、普通对话实际推理、刷新后的�
 })
 
 test('回答版本切换保留原会话与独立的新分支；小屏工具入口不溢出', async ({ page }) => {
+  test.setTimeout(90_000)
   await page.goto('/')
   await freshBrowserSession(page)
   await page.getByRole('textbox', { name: '输入消息' }).fill('回答版本测试')
@@ -108,7 +109,19 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   const original = await page.locator('[data-role=assistant] .aw-message-text').innerText()
   const rootId = await page.evaluate(() => localStorage.getItem('aw-session'))
-  await page.getByRole('button', { name: '在新分支重新生成' }).click()
+  const actions = page.getByRole('group', { name: '回复操作' })
+  await expect(actions.getByRole('button')).toHaveCount(3)
+  await expect(actions.getByRole('button', { name: '复制回复' })).toBeVisible()
+  await expect(actions.getByRole('button', { name: '下载回复 Markdown' })).toBeVisible()
+  await actions.getByRole('button', { name: '更多回复操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '重试', exact: true })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: '在新聊天中创建分支' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: '复制回复' })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: '下载 Markdown' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await actions.getByRole('button', { name: '更多回复操作' }).click()
+  await page.getByRole('menuitem', { name: '重试', exact: true }).click()
   await expect(page.getByLabel('回答版本', { exact: true })).toContainText('2/2', {
     timeout: 30000,
   })
@@ -118,7 +131,8 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
   await expect(page.locator('[data-role=assistant] .aw-message-text')).toHaveText(original)
   await page.getByRole('button', { name: '下一版本' }).click()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('aw-session'))).toBe(childId)
-  await page.getByRole('button', { name: '在新分支重新生成' }).click()
+  await page.getByRole('button', { name: '更多回复操作' }).click()
+  await page.getByRole('menuitem', { name: '重试', exact: true }).click()
   await expect(page.getByLabel('回答版本', { exact: true })).toContainText('3/3', {
     timeout: 30000,
   })
@@ -127,9 +141,44 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
     timeout: 30000,
   })
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: '更多回复操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '在新聊天中创建分支' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await expect(page.getByRole('menuitem', { name: '添加附件' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.keyboard.press('Escape')
+  const sourceId = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const source = await authority(page, sourceId)
+  await page.getByRole('button', { name: '更多回复操作' }).click()
+  await page.getByRole('menuitem', { name: '在新聊天中创建分支' }).click()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('aw-session')))
+    .not.toBe(sourceId)
+  const branchId = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const branch = await authority(page, branchId)
+  expect(branch.history).toEqual(source.history)
+  expect(branch.runs).toEqual([])
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toHaveValue('')
+
+  await page.getByRole('textbox', { name: '输入消息' }).fill('第二个问题')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  const firstActions = page.getByRole('group', { name: '回复操作' }).first()
+  await firstActions.getByRole('button', { name: '更多回复操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '重试', exact: true })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: '在新聊天中创建分支' }).click()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('aw-session')))
+    .not.toBe(branchId)
+  const historical = await authority(
+    page,
+    (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  )
+  expect(historical.history).toEqual(branch.history)
+  expect(historical.runs).toEqual([])
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toHaveValue('')
 })
 
 test('移动端自动续接期间刷新恢复真实进度，停止后不发起后续模型请求', async ({ page }) => {
