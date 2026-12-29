@@ -68,7 +68,7 @@ export async function discoverProjectTests(workspace: Workspace) {
 }
 
 /** Git 仅限 C 已验证的有限状态，忽略时钟与展示差异。 */
-export function gitFingerprint(snapshot: GitSnapshot): string | null {
+function gitFingerprint(snapshot: GitSnapshot): string | null {
   if (
     snapshot.state !== 'available' ||
     !snapshot.head ||

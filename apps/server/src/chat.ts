@@ -54,7 +54,6 @@ import { saveSearchSettings } from '@agent-workbench/core/config/search'
 import { sessionScope, modelSelectionKey } from '@agent-workbench/core/storage/scope'
 import { mountArtifacts } from './artifacts.ts'
 import { visibleHistory, applyHistoryState } from '@agent-workbench/core/storage/history-projection'
-export { visibleHistory } from '@agent-workbench/core/storage/history-projection'
 import {
   committedView,
   indexedHistoryPage,

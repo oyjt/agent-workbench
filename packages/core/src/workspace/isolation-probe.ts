@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runProjectProcess } from './process.ts'
 
-export type IsolationProbeResult = {
+type IsolationProbeResult = {
   startup: 'verified' | 'failed' | 'unsupported'
   filesystem: 'verified' | 'failed' | 'not_tested'
   environment: 'verified' | 'failed' | 'not_tested'

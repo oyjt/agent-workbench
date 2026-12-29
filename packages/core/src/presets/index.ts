@@ -10,7 +10,7 @@ import type { ToolSet } from 'ai'
 export type { PresetId }
 import type { PromptSection } from '../agent/prompt.ts'
 import { stricter, type Policy } from '../policy/index.ts'
-export type AgentPreset = {
+type AgentPreset = {
   id: PresetId
   name: string
   section?: PromptSection

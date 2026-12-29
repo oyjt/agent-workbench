@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { configuredPreset } from '../presets/index.ts'
 
-export const DEFAULT_MAX_OUTPUT_TOKENS = 32768
+const DEFAULT_MAX_OUTPUT_TOKENS = 32768
 /** 单次运行的资源边界；Token 上限以供应商已报告的用量为准，而非计费保证。 */
 export function runLimits(env: NodeJS.ProcessEnv = process.env) {
   const number = (key: string, fallback: number, min: number, max: number) =>

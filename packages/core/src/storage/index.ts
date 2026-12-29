@@ -17,7 +17,7 @@ import {
   writeRunBounds,
 } from './history-index.ts'
 import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
-export { messageSearchLocator, searchRanges } from './session-search.ts'
+export { searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
 import {
   turnOptionsSchema,
@@ -216,10 +216,6 @@ export class AppStore {
         if (!rawMismatch) {
           samePrefix =
             raw === bytes || (boundProof && proof.data.canonical === historyDigest(bytes))
-          if (!samePrefix) {
-            // 兼容已有 schema2 活动 Run 或无效证明：相同 SDK canonical JSON 字节才可复用前缀。
-            samePrefix = JSON.stringify(decodeMessages(raw)) === bytes
-          }
         }
       }
       if (prefix && samePrefix) {

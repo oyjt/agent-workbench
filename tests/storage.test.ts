@@ -2,8 +2,6 @@ import { expect, it } from 'vitest'
 import { mkdtemp, appendFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, tool, type ModelMessage } from 'ai'
 import { z } from 'zod'
@@ -107,31 +105,6 @@ it('批准先落盘，重新打开 SQLite 后继续官方 Agent，已成功工�
     await rm(dir, { recursive: true, force: true })
   }
 })
-it('独立进程在副作用与结果记账之间退出：未知状态拒绝重跑', async () => {
-  const { dir, db, marker } = await paths()
-  execFileSync(process.execPath, [
-    fileURLToPath(new URL('./fixtures/storage-crash.ts', import.meta.url)),
-    db,
-    marker,
-  ])
-  const store = new AppStore(db)
-  try {
-    const run = store.claim('crash')
-    expect(run.status).toBe('reconcile')
-    expect(() => store.claimEffect(run.id, 'effect', 'mcp_mock_effect', { value: 'x' })).toThrow(
-      '所有权'
-    )
-    expect(
-      (await streamChat(store, run, answer(), environment(marker), 64_000, () => {})).status
-    ).toBe('reconcile')
-    expect(await readFile(marker, 'utf8')).toBe('effect\n')
-    store.abandon('crash')
-    expect(store.state('crash').status).toBe('idle')
-  } finally {
-    store.close()
-    await rm(dir, { recursive: true, force: true })
-  }
-}, 20_000)
 it('同一会话不允许并发 owner，配置作用域不混用，不确定工具结果明确阻塞', async () => {
   const { dir, db } = await paths(),
     a = new AppStore(db),

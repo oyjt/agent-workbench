@@ -13,7 +13,7 @@ const priceSchema = z
     cacheWrite: z.number().finite().nonnegative().optional(),
   })
   .strict()
-export type TokenPrices = z.infer<typeof priceSchema>
+type TokenPrices = z.infer<typeof priceSchema>
 export function metricConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     window: env.AGENT_CONTEXT_WINDOW

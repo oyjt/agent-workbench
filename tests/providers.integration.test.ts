@@ -104,11 +104,13 @@ it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与�
     })
     expect(await streamText({ model, prompt: 'hi', maxRetries: 0 }).text).toBe('流式 OK')
     await createAgent(model, {}, { env: {} }).generate({ prompt: 'hi' })
+    await createAgent(model, {}, { maxOutputTokens: 65536 }).generate({ prompt: 'hi' })
     await createAgent(model, {}, { maxOutputTokens: null }).generate({ prompt: 'hi' })
-    expect(requests.slice(-2).map((r) => r.maxTokens)).toEqual([32768, undefined])
+    expect(requests.slice(-3).map((r) => r.maxTokens)).toEqual([32768, 65536, undefined])
     expect(requests.map((r) => r.path)).toEqual([
       '/v1/chat/completions',
       '/v1/messages',
+      '/v1/chat/completions',
       '/v1/chat/completions',
       '/v1/chat/completions',
       '/v1/chat/completions',

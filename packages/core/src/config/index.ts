@@ -46,7 +46,7 @@ const profileSchema = baseConfig
     supportsImages: z.boolean().optional(),
   })
   .strict()
-export const modelCatalogSchema = z
+const modelCatalogSchema = z
   .object({ default: profileId, profiles: z.array(profileSchema).min(1).max(32) })
   .strict()
 export type ModelProfile = {

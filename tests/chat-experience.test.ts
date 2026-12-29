@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { createModel, modelReasoning } from '@agent-workbench/core/providers/index'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { streamChat } from '@agent-workbench/core/agent/chat'
-import { visibleHistory } from '../apps/server/src/chat.ts'
+import { visibleHistory } from '@agent-workbench/core/storage/history-projection'
 import { startWebModel } from './fixtures/web-model.ts'
 
 it('真实兼容 SDK：按声明发送 DeepSeek thinking，普通对话无本地 Agent 工具，截断续写不创建新 Run', async () => {

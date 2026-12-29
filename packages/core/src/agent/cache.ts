@@ -1,14 +1,14 @@
 import { z } from 'zod'
 import type { LanguageModel, ModelMessage } from 'ai'
 import { stableHash } from './prompt.ts'
-export const cacheConfigSchema = z.object({
+const cacheConfigSchema = z.object({
   mode: z.enum(['auto', 'off']).default('auto'),
   key: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,100}$/)
     .optional(),
 })
-export function cacheConfig(env: NodeJS.ProcessEnv = process.env) {
+function cacheConfig(env: NodeJS.ProcessEnv = process.env) {
   return cacheConfigSchema.parse({
     mode: env.AGENT_CACHE_MODE || 'auto',
     key: env.AGENT_CACHE_KEY || undefined,

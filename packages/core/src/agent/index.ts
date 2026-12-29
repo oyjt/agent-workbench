@@ -8,10 +8,9 @@ import {
 import { toolApproval, type Policy } from '../policy/index.ts'
 import { compactContext } from './context.ts'
 import { builtinTools } from '../tools/builtin.ts'
-import { stableInstructions, orderedTools, type PromptSection, instructions } from './prompt.ts'
+import { stableInstructions, orderedTools, type PromptSection } from './prompt.ts'
 import { cacheSettings } from './cache.ts'
 import { runLimits } from './limits.ts'
-export { instructions }
 type Options = {
   policy?: Policy
   budget?: number

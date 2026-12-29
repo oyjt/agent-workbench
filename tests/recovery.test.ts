@@ -270,6 +270,9 @@ it('真实独立进程副作用后记账前退出：reconcile 不打模型、不
   try {
     const crash = store.claim('crash')
     expect(crash.status).toBe('reconcile')
+    expect(() => store.claimEffect(crash.id, 'effect', 'mcp_mock_effect', { value: 'x' })).toThrow(
+      '所有权'
+    )
     expect((await streamChat(store, crash, http.model, env, 64000, () => {})).status).toBe(
       'reconcile'
     )
@@ -278,6 +281,8 @@ it('真实独立进程副作用后记账前退出：reconcile 不打模型、不
     expect(store.recovery(crash.id)).toContainEqual(
       expect.objectContaining({ strategy: 'reconcile', outcome: 'blocked' })
     )
+    store.abandon('crash')
+    expect(store.state('crash').status).toBe('idle')
     store.ensureSession('s', 'scope')
     const run = store.start('s', '人工恢复')
     store.attempt(run)

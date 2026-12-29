@@ -94,26 +94,3 @@ export function searchEntryMatch(
     }
   return titleRanges.length ? { titleRanges } : undefined
 }
-export function sessionSearchMatch(
-  session: string,
-  title: string,
-  messages: ModelMessage[],
-  query: string
-): SessionSearchMatch | undefined {
-  const target = query.trim()
-  if (!target) return undefined
-  const titleRanges = searchRanges(title, target)
-  for (const entry of searchableText(messages)) {
-    const first = searchRanges(entry.text, target)[0]
-    if (first)
-      return {
-        titleRanges,
-        message: {
-          ...excerpt(entry.text, first, target),
-          role: entry.role,
-          locator: messageSearchLocator(session, entry)!,
-        },
-      }
-  }
-  return titleRanges.length ? { titleRanges } : undefined
-}

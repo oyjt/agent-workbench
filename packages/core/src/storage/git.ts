@@ -21,7 +21,7 @@ function writes(store: AppStore, run: string): Native[] {
     .filter((proposal) => proposal.changed)
 }
 /** 仅实际完成的原生文件工具链可用于归因。Git 状态差异不能证明用户、命令或其他外部操作的作者。 */
-export function attributeGitChanges(
+function attributeGitChanges(
   baseline: GitSnapshot,
   latest: GitSnapshot,
   native: readonly Native[]
