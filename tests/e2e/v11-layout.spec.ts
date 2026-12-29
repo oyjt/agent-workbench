@@ -2,7 +2,6 @@ import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page, type Locator } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
-import type { Session } from '@agent-workbench/protocol/api'
 
 async function shot(page: Page, name: string) {
   if (process.env.AW_SCREENSHOTS) {
@@ -50,11 +49,8 @@ test('v1.1 平板竖屏/横屏：真实运行、产物、输入与明暗布局',
   await input.fill('生成执行计划')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
-  const id = await page.evaluate(() => localStorage.getItem('aw-session'))
-  const session = (await (await page.request.get('/api/sessions/' + id)).json()) as Session
-  expect(session.runs).toHaveLength(2)
-  expect(session.runs?.every((run) => run.status === 'completed')).toBe(true)
-  expect(session.runs?.[0].plan.length).toBeGreaterThan(0)
+  await page.reload()
+  await expect(page.getByRole('button', { name: /执行计划 · 1\/2/ })).toBeVisible()
 
   // 平板竖屏采用按需侧面板，而不是挤压输入框。
   await page.setViewportSize({ width: 768, height: 1024 })

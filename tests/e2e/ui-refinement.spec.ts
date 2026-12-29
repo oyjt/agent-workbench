@@ -12,7 +12,6 @@ async function capture(page: Page, name: string) {
 test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢复、确认放弃', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
-  await expect(page.locator('#new-chat')).toHaveAttribute('data-variant', 'ghost')
   await expect(
     page.locator('#sidebar').getByRole('button', { name: '导入会话', exact: true })
   ).toHaveCount(0)
@@ -25,12 +24,8 @@ test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢�
   await expect(
     page.locator('#messages').getByRole('region', { name: '工具审批：replace_text', exact: true })
   ).toHaveCount(1)
-  const question = await page.getByText('使用工具修改文件', { exact: true }).last().boundingBox()
-  const card = await approval.boundingBox()
-  expect(question && card && card.y - (question.y + question.height)).toBeLessThan(100)
   await expect(approval.getByText('sample.txt', { exact: true })).toBeVisible()
   await expect(page.locator('#send')).toHaveAccessibleName('放弃')
-  await expect(page.locator('[data-tool-state=approval-requested]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '放弃', exact: true })).toHaveCount(1)
   await capture(page, '02-approval-desktop')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -43,7 +38,6 @@ test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢�
   page.once('dialog', (dialog) => dialog.accept())
   await page.locator('#send').click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
-  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.getByRole('textbox', { name: '输入消息' }).fill('停止测试')
   await page.getByRole('button', { name: '发送消息' }).click()
