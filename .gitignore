@@ -15,7 +15,6 @@ playwright-report/
 # 旧运行生成物仅忽略，不加载或迁移。
 .workflow-data/
 .well-known/
-audit-workflow-manifest.json
 
 # 基准生成结果（原历史原始样本保留在 Git 固定提交）
 /benchmarks/results.json
