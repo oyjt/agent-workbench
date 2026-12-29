@@ -19,6 +19,7 @@ import {
 import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
 export { searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
+import { deliveryRequirement } from '../agent/completion.ts'
 import {
   turnOptionsSchema,
   type TurnOptions,
@@ -57,7 +58,12 @@ import {
   planSchema,
   runPauseReasonSchema,
   runBudgetReasonSchema,
+  deliveryRequirementSchema,
+  deliveryCheckSchema,
+  type DeliveryCheck,
   continuationMetadataSchema,
+  runActivitySchema,
+  type RunActivity,
   type ContinuationMetadata,
   type RunPauseReason,
   type RunBudgetReason,
@@ -720,6 +726,8 @@ export class AppStore {
     reason?: RunPauseReason
     budgetReason?: RunBudgetReason
     autoContinuation?: ContinuationMetadata['continuation']
+    completionRepair?: { run: string; count: 1; max: 1 }
+    activity?: RunActivity
   } {
     const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
@@ -752,6 +760,17 @@ export class AppStore {
         max: 2,
       },
     })
+    const observed =
+      status === 'running'
+        ? this.db
+            .prepare(
+              "SELECT type,data FROM run_events WHERE run=? AND type IN ('run.activity','run.attempt','run.resumed') ORDER BY id DESC LIMIT 1"
+            )
+            .get(id)
+        : undefined
+    const activity = runActivitySchema.safeParse(
+      observed?.type === 'run.activity' ? JSON.parse(String(observed.data)) : undefined
+    )
     return {
       status,
       id,
@@ -760,7 +779,20 @@ export class AppStore {
       ...(reason.success ? { reason: reason.data } : {}),
       ...(budgetReason.success ? { budgetReason: budgetReason.data } : {}),
       ...(progress.success ? { autoContinuation: progress.data.continuation } : {}),
+      ...(this.db
+        .prepare("SELECT 1 FROM run_events WHERE run=? AND type='run.completion_repair' LIMIT 1")
+        .get(id)
+        ? { completionRepair: { run: id, count: 1 as const, max: 1 as const } }
+        : {}),
+      ...(activity.success && activity.data.run === id ? { activity: activity.data } : {}),
     }
+  }
+  /** 只记录变化的阶段，调用者须持有原 Run。 */
+  recordActivity(run: string, activity: RunActivity) {
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'run.activity', runActivitySchema.parse(activity))
+    })
   }
   start(
     session: string,
@@ -824,7 +856,9 @@ export class AppStore {
       const userMessageIndex = messages.length - 1
       const userText =
         typeof input === 'string' ? input : input[0]?.type === 'text' ? input[0].text : ''
+      const delivery = deliveryRequirement(userText, options.chatMode === 'agent')
       this.event(id, 'run.started', {
+        ...(delivery ? { delivery } : {}),
         searchMode,
         ...turnOptionsSchema.parse(options),
         userMessageIndex,
@@ -972,7 +1006,7 @@ export class AppStore {
   continuationMode(run: string): 'answer' | 'replan' | undefined {
     const row = this.db
       .prepare(
-        "SELECT type,data FROM run_events WHERE run=? AND (type='run.auto_continued' OR (type='run.resumed' AND json_extract(data,'$.continuation')=1)) ORDER BY id DESC LIMIT 1"
+        "SELECT type,data FROM run_events WHERE run=? AND (type IN ('run.auto_continued','run.completion_repair') OR (type='run.resumed' AND json_extract(data,'$.continuation')=1)) ORDER BY id DESC LIMIT 1"
       )
       .get(run)
     if (!row) return undefined
@@ -987,6 +1021,87 @@ export class AppStore {
         .prepare("SELECT count(*) AS n FROM run_events WHERE run=? AND type='run.auto_continued'")
         .get(run)?.n
     )
+  }
+  deliveryUserIndex(run: string) {
+    const row = this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='run.started' ORDER BY id LIMIT 1")
+      .get(run)
+    const index = row ? JSON.parse(String(row.data)).userMessageIndex : undefined
+    return Number.isSafeInteger(index) && index >= 0 ? Number(index) : Number.MAX_SAFE_INTEGER
+  }
+  deliveryRequirement(run: ChatRun) {
+    const row = this.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='run.started' ORDER BY id LIMIT 1")
+      .get(run.id)
+    if (!row) return undefined
+    const data = JSON.parse(String(row.data))
+    const index = this.deliveryUserIndex(run.id)
+    if (data.delivery === undefined) return undefined
+    const message = run.messages[index]
+    if (message?.role !== 'user' || data.chatMode !== 'agent') throw Error('交付意图来源无法核实')
+    const raw =
+      typeof message.content === 'string'
+        ? message.content
+        : message.content[0]?.type === 'text'
+          ? message.content[0].text
+          : ''
+    if (data.userMessageHash !== stableHash([run.session, run.id, index, raw]))
+      throw Error('交付意图来源无法核实')
+    return deliveryRequirementSchema.parse(data.delivery)
+  }
+  recordDelivery(run: ChatRun, check: DeliveryCheck) {
+    this.transaction(() => {
+      this.own(run.id)
+      this.event(run.id, 'run.delivery_checked', check)
+    })
+  }
+  /** 补救只允许无外部效果/审批/后台任务的同一所有者；在再次请求之前持久化次数和正文。 */
+  completionRepair(
+    run: ChatRun,
+    messages: ModelMessage[],
+    reason: 'delivery-missing' | 'delivery-blocked' | 'completion-review'
+  ) {
+    return this.transaction(() => {
+      this.own(run.id)
+      if (
+        this.autoContinuationCount(run.id) >= 2 ||
+        this.deliveryUserIndex(run.id) >= run.messages.length ||
+        messages
+          .slice(this.deliveryUserIndex(run.id))
+          .some(
+            (m) =>
+              Array.isArray(m.content) &&
+              m.content.some((part) => 'providerExecuted' in part && part.providerExecuted === true)
+          ) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM run_events WHERE run=? AND type IN ('run.completion_repair','web.fetch.attempt','web.source') LIMIT 1"
+          )
+          .get(run.id) ||
+        this.db.prepare('SELECT 1 FROM effects WHERE run=? LIMIT 1').get(run.id) ||
+        this.db.prepare('SELECT 1 FROM chat_approvals WHERE run=? LIMIT 1').get(run.id) ||
+        this.db.prepare('SELECT 1 FROM run_children WHERE parent=? LIMIT 1').get(run.id) ||
+        this.db.prepare('SELECT 1 FROM background_jobs WHERE run=? LIMIT 1').get(run.id) ||
+        this.hasUnknown(run.id) ||
+        this.hasOrphanEffect(run.id, messages) ||
+        !validateModelMessages({ messages, allowTrailingPendingToolCalls: false }).valid
+      )
+        return undefined
+      const next: ModelMessage[] = [
+        ...messages,
+        {
+          role: 'user',
+          content:
+            '[Workbench 续写] 上一次模型结束，但本轮实际交付或计划尚未完成。按原用户需求实际完成剩余工作，使用已授权工具与验收，不重复已完成工作；无法执行请说明限制。',
+        },
+      ]
+      this.db
+        .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
+        .run(JSON.stringify(next), run.id)
+      this.event(run.id, 'run.completion_repair', { count: 1, mode: 'replan', reason })
+      this.updateHistoryView(run.session, run.id, next)
+      return { ...run, messages: next }
+    })
   }
   /** 只丢弃 SDK 明确未执行的末段工具意图；保留已完成结果及任何不确定的证据。 */
   prepareLengthContinuation(
@@ -1735,6 +1850,15 @@ export class AppStore {
         createdAt: Number(row.created),
       }))
   }
+  private latestDelivery(run: string): DeliveryCheck | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT data FROM run_events WHERE run=? AND type='run.delivery_checked' ORDER BY id DESC LIMIT 1"
+      )
+      .get(run)
+    const parsed = deliveryCheckSchema.safeParse(row ? JSON.parse(String(row.data)) : undefined)
+    return parsed.success ? parsed.data : undefined
+  }
   listRuns(session: string): RunSummary[] {
     return this.db
       .prepare(
@@ -1750,6 +1874,7 @@ export class AppStore {
         updatedAt: r.updated === null ? null : Number(r.updated),
         plan: this.plan(String(r.id)),
         verification: this.verification(String(r.id)),
+        delivery: this.latestDelivery(String(r.id)),
         recovery: this.recovery(String(r.id)),
         projectTests: projectTests(this, String(r.id)),
         children: this.children(String(r.id)),
@@ -1913,6 +2038,7 @@ export class AppStore {
       provider: string
       modelId: string
       toolCount: number
+      toolChoice?: string | null
       tools?: readonly Record<string, unknown>[]
       context?: Omit<RequestContextEstimate, 'callId' | 'run' | 'attempt' | 'createdAt'>
     }
@@ -1963,6 +2089,11 @@ export class AppStore {
         attempt: run.attempts,
         provider: call.provider,
         model: call.modelId,
+        declaredToolCount: call.toolCount,
+        toolChoice: call.toolChoice ?? null,
+        declaredTools: Object.keys(manifest)
+          .filter((name) => /^[a-zA-Z0-9_.-]{1,128}$/.test(name))
+          .slice(0, 64),
         ...(call.context
           ? {
               context: {
@@ -1977,7 +2108,19 @@ export class AppStore {
       })
     })
   }
-  finishModelCall(run: ChatRun, callId: string, usage: UsageMetric, finishReason?: string) {
+  finishModelCall(
+    run: ChatRun,
+    callId: string,
+    usage: UsageMetric,
+    finishReason?: string,
+    diagnostics?: {
+      firstEventMs: number | null
+      firstTextMs: number | null
+      requestedToolCount: number
+      providerToolCount: number
+      invalidToolCount: number
+    }
+  ) {
     this.transaction(() => {
       this.own(run.id)
       const updated = this.db
@@ -1993,6 +2136,7 @@ export class AppStore {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         ...(finishReason ? { finishReason } : {}),
+        ...diagnostics,
       })
     })
   }

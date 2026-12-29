@@ -7,6 +7,7 @@ import { tool } from 'ai'
 import { z } from 'zod'
 import { createModel, modelReasoning } from '@agent-workbench/core/providers/index'
 import { AppStore } from '@agent-workbench/core/storage/index'
+import { createArtifact } from '@agent-workbench/core/storage/artifacts'
 import { streamChat } from '@agent-workbench/core/agent/chat'
 import { visibleHistory } from '@agent-workbench/core/storage/history-projection'
 import { startWebModel } from './fixtures/web-model.ts'
@@ -462,3 +463,328 @@ it.each(['不返回流式用量', '拒绝流式用量参数'])(
     }
   }
 )
+
+it('真实 HTTP 慢首包、工具参数分片及仅推理：诊断不混淆声明、请求与执行', async () => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const model = createModel({
+    provider: 'compatible',
+    model: 'fixture',
+    baseURL: provider.url,
+    apiKey: 'fixture-only',
+  })
+  const seen: string[] = []
+  let executes = 0
+  const env = {
+    tools: {
+      current_time: tool({
+        description: '只读合成工具',
+        inputSchema: z.object({ label: z.string() }),
+        execute: ({ label }) => {
+          expect(label).toBe('fixture-fragment')
+          executes++
+          seen.push('execute')
+          return { ok: true }
+        },
+      }),
+    },
+    policy: {},
+    close: async () => {},
+  }
+  try {
+    store.ensureSession('diagnostic', 'scope')
+    const run = store.start('diagnostic', '参数分片验证', undefined, 'off')
+    expect((await streamChat(store, run, model, env, 64000, (p) => seen.push(p.type))).status).toBe(
+      'completed'
+    )
+    expect(executes).toBe(1)
+    expect(seen.indexOf('tool-input-start')).toBeGreaterThanOrEqual(0)
+    expect(seen.filter((p) => p === 'tool-input-delta').length).toBeGreaterThanOrEqual(2)
+    expect(seen.indexOf('execute')).toBeGreaterThan(seen.lastIndexOf('tool-input-delta'))
+    const events = store.events('diagnostic', run.id)
+    const calls = events.filter((e) => e.type === 'model.finished')
+    expect(calls).toHaveLength(2)
+    expect(events.find((e) => e.type === 'model.started')?.data).toMatchObject({
+      declaredToolCount: expect.any(Number),
+      declaredTools: expect.arrayContaining(['current_time']),
+    })
+    expect(calls[0].data).toMatchObject({
+      firstEventMs: expect.any(Number),
+      firstTextMs: null,
+      requestedToolCount: 1,
+      providerToolCount: 0,
+      invalidToolCount: 0,
+      finishReason: 'tool-calls',
+    })
+    expect(Number((calls[0].data as { firstEventMs: number }).firstEventMs)).toBeGreaterThanOrEqual(
+      30
+    )
+    expect(calls[1].data).toMatchObject({
+      firstTextMs: expect.any(Number),
+      requestedToolCount: 0,
+      finishReason: 'stop',
+    })
+    expect(JSON.stringify(calls)).not.toContain('fixture-fragment')
+    expect(store.modelCalls('diagnostic')).toHaveLength(2)
+    store.ensureSession('reasoning-only', 'scope')
+    const second = store.start('reasoning-only', '仅推理验证', undefined, 'off', {
+      chatMode: 'chat',
+    })
+    const parts: string[] = []
+    expect(
+      (await streamChat(store, second, model, env, 64000, (p) => parts.push(p.type))).status
+    ).toBe('completed')
+    expect(parts).toContain('reasoning-delta')
+    expect(parts).not.toContain('text-delta')
+    const finished = store
+      .events('reasoning-only', second.id)
+      .find((e) => e.type === 'model.finished')
+    expect(finished?.data).toMatchObject({
+      firstEventMs: expect.any(Number),
+      firstTextMs: null,
+      requestedToolCount: 0,
+      finishReason: 'stop',
+    })
+    expect(
+      store.events('reasoning-only', second.id).find((e) => e.type === 'model.started')?.data
+    ).toMatchObject({ declaredToolCount: 0, declaredTools: [] })
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+
+it('明确网页任务仅承诺不完成，同一 Run 补救一次并实际审批交付 HTML', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-delivery-')),
+    path = join(dir, 'run.sqlite')
+  const provider = await startWebModel()
+  let store = new AppStore(path)
+  try {
+    store.ensureSession('delivery', 'scope')
+    const run = store.start('delivery', '实现一个小米汽车展示网页', undefined, 'off')
+    const config = {
+      provider: 'compatible' as const,
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    }
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    const phases: string[] = []
+    const result = await streamChat(
+      store,
+      run,
+      createModel(config),
+      env,
+      64000,
+      () => {},
+      undefined,
+      { onActivity: (a) => phases.push(a.phase) }
+    )
+    expect(result.status, result.message).toBe('awaiting')
+    expect(
+      store.events('delivery', run.id).filter((e) => e.type === 'run.completion_repair')
+    ).toHaveLength(1)
+    expect(phases).toContain('repair')
+    expect(store.state('delivery').completionRepair).toEqual({ run: run.id, count: 1, max: 1 })
+    expect(
+      store.events('delivery', run.id).find((e) => e.type === 'run.delivery_checked')?.data
+    ).toMatchObject({ category: 'webpage', outcome: 'missing' })
+    expect(store.db.prepare('SELECT count(*) AS n FROM artifacts').get()?.n).toBe(0)
+    const approvals = store.pending(run.id)
+    expect(approvals).toHaveLength(1)
+    expect(approvals[0].tool).toBe('artifact_create')
+    const other = new AppStore(path)
+    try {
+      expect(other.claim('delivery').status).toBe('awaiting')
+    } finally {
+      other.close()
+    }
+    store.close()
+    store = new AppStore(path)
+    store.decide('delivery', approvals[0].id, true)
+    const resumed = store.claim('delivery')
+    expect(resumed.id).toBe(run.id)
+    const complete = await streamChat(store, resumed, createModel(config), env, 64000, () => {})
+    expect(complete.status, complete.message).toBe('completed')
+    expect(store.listRuns('delivery')[0]).toMatchObject({
+      id: run.id,
+      status: 'completed',
+      delivery: { category: 'webpage', outcome: 'verified', kind: 'artifact' },
+    })
+    const artifact = store.db
+      .prepare('SELECT id,origin_run,name,content,version FROM artifacts WHERE session=?')
+      .get('delivery')
+    expect(artifact).toMatchObject({ origin_run: run.id, name: 'xiaomi-demo.html', version: 1 })
+    expect(String(artifact?.content)).toContain('<h1>小米汽车展示</h1>')
+    expect(
+      store.events('delivery', run.id).filter((e) => e.type === 'run.completion_repair')
+    ).toHaveLength(1)
+    expect(
+      store
+        .events('delivery', run.id)
+        .filter((e) => e.type === 'run.delivery_checked')
+        .at(-1)?.data
+    ).toMatchObject({ outcome: 'verified', kind: 'artifact', artifactId: artifact?.id })
+    expect(
+      store.db
+        .prepare(
+          "SELECT count(*) AS n FROM effects WHERE run=? AND tool='artifact_create' AND status='done'"
+        )
+        .get(run.id)?.n
+    ).toBe(1)
+  } finally {
+    store.close()
+    await provider.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+it.each([
+  { text: '实现一个小米汽车展示网页 补救失败', reason: 'delivery-missing', calls: 2, repair: 1 },
+  {
+    text: '实现一个小米汽车展示网页',
+    reason: 'delivery-blocked',
+    calls: 1,
+    repair: 0,
+    denied: true,
+  },
+  { text: '实现一个小米汽车展示网页', reason: 'budget-steps', calls: 1, repair: 0, limited: true },
+])('缺少交付不伪装完成：$reason', async (entry) => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  try {
+    store.ensureSession('missing', 'scope')
+    if (entry.repair) {
+      const prior = store.start('missing', '旧轮次')
+      createArtifact(store, prior, {
+        name: 'old.html',
+        content: '<main><h1>旧轮次文件</h1></main>',
+      })
+      store.complete(prior, [...prior.messages, { role: 'assistant', content: '旧文件' }])
+    }
+    const run = store.start('missing', entry.text, undefined, 'off')
+    const env = {
+      tools: {},
+      policy: entry.denied
+        ? { tools: { artifact_create: 'deny' as const, artifact_update: 'deny' as const } }
+        : {},
+      close: async () => {},
+    }
+    const model = createModel({
+      provider: 'compatible',
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    const limits = entry.limited
+      ? { steps: 1, tokens: 200000, timeout: 180000, output: 32768 }
+      : undefined
+    const result = await streamChat(store, run, model, env, 64000, () => {}, undefined, { limits })
+    expect(result.status, result.message).toBe('paused')
+    expect(store.state('missing')).toMatchObject({
+      status: 'paused',
+      reason: entry.reason,
+      id: run.id,
+    })
+    expect(store.modelCalls('missing')).toHaveLength(entry.calls)
+    expect(
+      store.events('missing', run.id).filter((e) => e.type === 'run.completion_repair')
+    ).toHaveLength(entry.repair)
+    expect(store.events('missing', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+    if (entry.repair) {
+      const resumed = store.claim('missing')
+      expect((await streamChat(store, resumed, model, env, 64000, () => {})).status).toBe('paused')
+      expect(
+        store.events('missing', run.id).filter((e) => e.type === 'run.completion_repair')
+      ).toHaveLength(1)
+    }
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+it.each([
+  { text: '实现一个小米汽车展示网页', chatMode: 'chat' as const },
+  { text: '生成一个小米汽车展示网页的 HTML 源码', chatMode: 'agent' as const },
+  { text: '请生成一个 HTML 网页的代码示例', chatMode: 'agent' as const },
+  { text: '如何实现一个小米汽车展示网页？', chatMode: 'agent' as const },
+  { text: '小米汽车有什么特点？', chatMode: 'agent' as const },
+  { text: '生成 Markdown 文本', chatMode: 'agent' as const },
+  { text: '实现一个小米汽车展示网页，不要使用工具，只在对话里回答', chatMode: 'agent' as const },
+])('普通文本请求不强制交付：$text ($chatMode)', async (entry) => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  try {
+    store.ensureSession('text', 'scope')
+    const run = store.start('text', entry.text, undefined, 'off', { chatMode: entry.chatMode })
+    expect(store.deliveryRequirement(run)).toBeUndefined()
+    const result = await streamChat(
+      store,
+      run,
+      createModel({
+        provider: 'compatible',
+        model: 'mock',
+        baseURL: provider.url,
+        apiKey: 'fixture-only',
+      }),
+      { tools: {}, policy: {}, close: async () => {} },
+      64000,
+      () => {}
+    )
+    expect(result.status, result.message).toBe('completed')
+    expect(store.modelCalls('text')).toHaveLength(1)
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+
+it.each([
+  { suffix: '', expected: '<script>', blankReference: false },
+  { suffix: ' 空白引用', expected: 'href="demo.css"', blankReference: true },
+])('实际审批的无效 HTML 不是网页交付，已有确定效果不再自动补救：$expected', async (entry) => {
+  const store = new AppStore(),
+    provider = await startWebModel()
+  try {
+    store.ensureSession('bad-html', 'scope')
+    if (entry.blankReference) {
+      const prior = store.start('bad-html', '旧轮次')
+      createArtifact(store, prior, { name: 'demo.css', content: '   \n' })
+      store.complete(prior, [...prior.messages, { role: 'assistant', content: '空白样式文件' }])
+    }
+    const run = store.start(
+      'bad-html',
+      '实现一个小米汽车展示网页 直接无效网页' + entry.suffix,
+      undefined,
+      'off'
+    )
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    const model = createModel({
+      provider: 'compatible',
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    expect((await streamChat(store, run, model, env, 64000, () => {})).status).toBe('awaiting')
+    store.decide('bad-html', store.pending(run.id)[0].id, true)
+    const result = await streamChat(store, store.claim('bad-html'), model, env, 64000, () => {})
+    expect(result.status, result.message).toBe('paused')
+    expect(store.state('bad-html')).toMatchObject({ reason: 'delivery-missing' })
+    expect(
+      store.db
+        .prepare(
+          "SELECT count(*) AS n FROM effects WHERE run=? AND status='done' AND tool='artifact_create'"
+        )
+        .get(run.id)?.n
+    ).toBe(1)
+    expect(
+      store.db.prepare('SELECT content FROM artifacts WHERE origin_run=?').get(run.id)?.content
+    ).toContain(entry.expected)
+    expect(store.events('bad-html', run.id).some((e) => e.type === 'run.completion_repair')).toBe(
+      false
+    )
+    expect(store.events('bad-html', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})

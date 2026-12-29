@@ -155,7 +155,8 @@ export async function verifyConditions(
   allowed?: readonly string[],
   signal?: AbortSignal,
   only?: readonly string[],
-  final = false
+  final = false,
+  observe?: (running: boolean) => void
 ) {
   const items = store.verification(run.id).items
   for (const item of items) {
@@ -163,9 +164,14 @@ export async function verifyConditions(
       continue
     signal?.throwIfAborted()
     if (!store.beginVerification(run.id, item.condition.id, final)) continue
-    const checked = await evaluateCondition(store, run, env, item.condition, allowed, signal)
-    signal?.throwIfAborted()
-    store.finishVerification(run.id, item.condition.id, checked.status, checked.evidence)
+    observe?.(true)
+    try {
+      const checked = await evaluateCondition(store, run, env, item.condition, allowed, signal)
+      signal?.throwIfAborted()
+      store.finishVerification(run.id, item.condition.id, checked.status, checked.evidence)
+    } finally {
+      observe?.(false)
+    }
   }
   return store.verification(run.id)
 }

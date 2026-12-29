@@ -99,6 +99,9 @@ export const runPauseReasonSchema = z.enum([
   'length',
   'length-unsafe',
   'continuation-review',
+  'completion-review',
+  'delivery-missing',
+  'delivery-blocked',
   'verification',
   'uncertain-effect-or-checkpoint',
 ])
@@ -115,6 +118,53 @@ export const continuationMetadataSchema = z
   })
   .strict()
 export type ContinuationMetadata = z.infer<typeof continuationMetadataSchema>
+
+/** 只观察已发生的运行阶段，不携带参数、推理正文或供应商原始数据。 */
+export const runActivityPhaseSchema = z.enum([
+  'waiting',
+  'text',
+  'reasoning',
+  'tool-input',
+  'tool-ready',
+  'tool-executing',
+  'tool-finished',
+  'verification',
+  'verification-finished',
+  'repair',
+])
+export type RunActivityPhase = z.infer<typeof runActivityPhaseSchema>
+export const runActivitySchema = z
+  .object({
+    run: z.string().min(1),
+    phase: runActivityPhaseSchema,
+    at: z.number().int().nonnegative(),
+  })
+  .strict()
+export type RunActivity = z.infer<typeof runActivitySchema>
+
+export const deliveryRequirementSchema = z
+  .object({
+    category: z.enum(['webpage', 'document', 'code', 'online']),
+    format: z.enum(['pdf', 'docx', 'xlsx', 'md']).optional(),
+    testRequired: z.boolean().optional(),
+    targetHashes: z
+      .array(z.string().regex(/^[a-f0-9]{64}$/))
+      .max(8)
+      .optional(),
+    targetUncertain: z.boolean().optional(),
+  })
+  .strict()
+export type DeliveryRequirement = z.infer<typeof deliveryRequirementSchema>
+/** 仅投影已持久化的交付检查，不推断模型正文或浏览器运行结果。 */
+export const deliveryCheckSchema = z
+  .object({
+    category: deliveryRequirementSchema.shape.category,
+    outcome: z.enum(['verified', 'missing', 'blocked']),
+    kind: z.enum(['artifact', 'workspace', 'source']).optional(),
+    artifactId: z.string().min(1).max(128).optional(),
+  })
+  .strict()
+export type DeliveryCheck = z.infer<typeof deliveryCheckSchema>
 
 export type RecoveryCause =
   | 'provider_connection'
@@ -167,6 +217,7 @@ export type RunSummary = {
   children?: ChildSummary[]
   verification?: VerificationSummary
   recovery?: RecoveryRecord[]
+  delivery?: DeliveryCheck
   projectTests?: ProjectTestResult[]
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }

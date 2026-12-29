@@ -17,7 +17,12 @@ import { CodeOutput } from '../code-output.tsx'
 import { ProjectTestResults } from './project-test-results.tsx'
 import { Button } from '../ui/button.tsx'
 
-import { mergeRunEvents, timelineItem } from '../../lib/run-timeline.ts'
+import {
+  deliveredNotice,
+  deliveryDetail,
+  mergeRunEvents,
+  timelineItem,
+} from '../../lib/run-timeline.ts'
 function TimelineRow({ event }: { event: RunEvent }) {
   const item = timelineItem(event)
   const [expanded, setExpanded] = useState(false)
@@ -143,6 +148,11 @@ export function RunInspector({
             <span>运行状态：{statusName(run.status)}</span>
             <span>尝试 {run.attempts} 次</span>
           </div>
+          {run.delivery && (
+            <p className="mb-3 text-xs text-muted-foreground" aria-label="交付检查结果">
+              {deliveredNotice(run) || deliveryDetail(run.delivery)}
+            </p>
+          )}
           {!!run.plan.length && (
             <section className="mb-4">
               <h3 className="mb-2 flex items-center gap-1.5 font-medium">

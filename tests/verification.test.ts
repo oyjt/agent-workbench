@@ -143,7 +143,7 @@ it('真实经批准工作区修改才有变更证据，外部编辑和模型声�
       tools: workspace.tools(),
     }
     store.ensureSession('s', 'scope')
-    const run = store.start('s', '修改')
+    const run = store.start('s', '修改 a.txt 文件')
     const old = await workspace.read('a.txt')
     const change = { path: 'a.txt', expectedSha: old.sha256, oldText: 'before', newText: 'after' }
     const condition = (sha256: string): VerificationCondition => ({
@@ -162,6 +162,9 @@ it('真实经批准工作区修改才有变更证据，外部编辑和模型声�
     expect((await streamChat(store, store.claim('s'), model(), env, 64000, () => {})).status).toBe(
       'completed'
     )
+    expect(
+      store.events('s', run.id).find((e) => e.type === 'run.delivery_checked')?.data
+    ).toMatchObject({ category: 'code', outcome: 'verified', kind: 'workspace' })
     const after = await workspace.read('a.txt')
     expect(after.text).toBe('after')
     expect((await evaluateCondition(store, run, env, condition(after.sha256))).status).toBe(
@@ -175,6 +178,30 @@ it('真实经批准工作区修改才有变更证据，外部编辑和模型声�
     const next = store.start('s', '新一轮')
     expect((await evaluateCondition(store, next, env, condition(after.sha256))).status).toBe(
       'failed'
+    )
+    store.ensureSession('wrong', 'scope')
+    const wrong = store.start('wrong', '修改 b.txt 文件')
+    const current = await workspace.read('a.txt')
+    const wrongChange = {
+      path: 'a.txt',
+      expectedSha: current.sha256,
+      oldText: current.text,
+      newText: 'wrong target edited',
+    }
+    expect(
+      (await streamChat(store, wrong, model('replace_text', wrongChange), env, 64000, () => {}))
+        .status
+    ).toBe('awaiting')
+    store.decide('wrong', store.pending(wrong.id)[0].id, true)
+    expect(
+      (await streamChat(store, store.claim('wrong'), model(), env, 64000, () => {})).status
+    ).toBe('paused')
+    expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('wrong target edited')
+    expect(
+      store.events('wrong', wrong.id).find((e) => e.type === 'run.delivery_checked')?.data
+    ).toMatchObject({ category: 'code', outcome: 'missing' })
+    expect(store.events('wrong', wrong.id).some((e) => e.type === 'run.completion_repair')).toBe(
+      false
     )
   } finally {
     store.close()

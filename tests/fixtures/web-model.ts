@@ -2,6 +2,7 @@ import { htmlArtifact, svgArtifact, jsArtifact, cssArtifact } from './static-art
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 export const fixtureText = 'version=1\n'
 const fixtureHash = createHash('sha256').update(fixtureText).digest('hex')
@@ -269,7 +270,28 @@ export async function startWebModel() {
       body.tools?.some(
         (t: { function?: { name?: string } }) => t.function?.name === 'project_command'
       )
-    const wantsPlan = last?.role === 'user' && String(last.content).includes('执行计划')
+    // 真实计划先登记待检查事项；只在实际 update_plan 工具返回后提交终态。
+    const previousPlan =
+      last?.role === 'tool'
+        ? body.messages.findLast(
+            (message: {
+              role: string
+              tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]
+            }) =>
+              message.role === 'assistant' &&
+              message.tool_calls?.some(
+                (item) => item.id === last.tool_call_id && item.function?.name === 'update_plan'
+              )
+          )
+        : undefined
+    const previousPlanCall = previousPlan?.tool_calls?.find(
+      (item: { id: string }) => item.id === last.tool_call_id
+    )
+    const finishesPlan =
+      typeof previousPlanCall?.function?.arguments === 'string' &&
+      previousPlanCall.function.arguments.includes('"status":"pending"')
+    const wantsPlan =
+      finishesPlan || (last?.role === 'user' && String(last.content).includes('执行计划'))
     const wantsCreateFile = last?.role === 'user' && String(last.content).includes('真实变更测试')
     const wantsHistoryRead =
       last?.role === 'user' &&
@@ -332,9 +354,13 @@ export async function startWebModel() {
                           ? {
                               items: [
                                 { id: 'read', title: '阅读需求', status: 'succeeded' },
-                                { id: 'verify', title: '检查结果', status: 'pending' },
+                                {
+                                  id: 'verify',
+                                  title: '检查结果',
+                                  status: finishesPlan ? 'succeeded' : 'pending',
+                                },
                               ],
-                              ...(String(last?.content).includes('验收执行计划')
+                              ...(!finishesPlan && String(last?.content).includes('验收执行计划')
                                 ? {
                                     acceptance: [
                                       {
@@ -430,85 +456,199 @@ export async function startWebModel() {
     if (res.destroyed) return
     const wantsVersion = last?.role === 'user' && String(last.content).includes('回答版本测试')
 
+    const actualDeliveryUser = body.messages.findLast(
+      (m: { role: string; content: unknown }) =>
+        m.role === 'user' &&
+        !String(m.content).startsWith('[Workbench 续写]') &&
+        !String(m.content).startsWith('[Workbench 当前运行上下文数据')
+    )
+    const deliveryOriginal =
+      actualDeliveryUser && String(actualDeliveryUser.content).includes('实现一个小米汽车展示网页')
+        ? actualDeliveryUser
+        : undefined
+    const repairing = last?.role === 'user' && String(last.content).includes('上一次模型结束')
+    const deliveryFailure =
+      !!deliveryOriginal && String(deliveryOriginal.content).includes('补救失败')
+    const invalidDelivery =
+      !!deliveryOriginal && String(deliveryOriginal.content).includes('直接无效网页')
+    const deliver =
+      !!deliveryOriginal &&
+      (repairing || (invalidDelivery && last?.role === 'user')) &&
+      !deliveryFailure &&
+      body.tools?.some(
+        (t: { function?: { name?: string } }) => t.function?.name === 'artifact_create'
+      )
+    const deliveryCall = {
+      index: 0,
+      id: 'delivery_' + requests,
+      type: 'function',
+      function: {
+        name: 'artifact_create',
+        arguments: JSON.stringify({
+          name: 'xiaomi-demo.html',
+          content: invalidDelivery
+            ? String(deliveryOriginal?.content).includes('空白引用')
+              ? '<html><head><link rel="stylesheet" href="demo.css"></head><body><main><h1>小米汽车展示</h1></main></body></html>'
+              : '<html><body><script>/* only synthetic script, no page */</script></body></html>'
+            : '<!doctype html><html><body><main><h1>小米汽车展示</h1><p>合成测试内容，不代表实际车型参数。</p></main></body></html>',
+        }),
+      },
+    }
     const failedFetch =
       last?.role === 'tool' &&
       body.messages.some(
         (m: { role: string; content: unknown }) =>
           m.role === 'user' && String(m.content).includes('网页读取失败测试')
       )
-    const text = triple
-      ? '正文片段 ' + (continuationMarkers + 1)
-      : failedFetch
-        ? '网页读取失败，未获得正文。'
-        : wantsContinuation
-          ? '后半部分已继续'
-          : wantsTruncated
-            ? '前半部分'
-            : wantsVersion
-              ? '回答版本 ' + requests
-              : wantsMarkdown
-                ? [
-                    '## Markdown 验证',
-                    '**重点文字** 与中文。',
-                    '',
-                    '| 项目 | 状态 |',
-                    '| --- | --- |',
-                    '| 渲染 | 完成 |',
-                    '',
-                    '`inline`',
-                    '',
-                    '```typescript',
-                    'const result = 42',
-                    '```',
-                    '',
-                    '$x^2+y^2$',
-                    '',
-                    '```mermaid',
-                    'graph TD',
-                    'A[开始] --> B[完成]',
-                    '```',
-                    '',
-                    '![远程图片](https://evil.example/pixel.png)',
-                    '<img src="https://evil.example/raw.png" onerror="alert(1)">',
-                  ].join('\n')
-                : last?.role === 'tool' && String(last.content).includes('方案 B')
-                  ? '已选择：方案 B'
-                  : '任务完成：已处理'
+    const text = deliveryOriginal
+      ? last?.role === 'tool'
+        ? '已交付展示网页。'
+        : '我将为您制作一个小米汽车展示网页。'
+      : triple
+        ? '正文片段 ' + (continuationMarkers + 1)
+        : failedFetch
+          ? '网页读取失败，未获得正文。'
+          : wantsContinuation
+            ? '后半部分已继续'
+            : wantsTruncated
+              ? '前半部分'
+              : wantsVersion
+                ? '回答版本 ' + requests
+                : wantsMarkdown
+                  ? [
+                      '## Markdown 验证',
+                      '**重点文字** 与中文。',
+                      '',
+                      '| 项目 | 状态 |',
+                      '| --- | --- |',
+                      '| 渲染 | 完成 |',
+                      '',
+                      '`inline`',
+                      '',
+                      '```typescript',
+                      'const result = 42',
+                      '```',
+                      '',
+                      '$x^2+y^2$',
+                      '',
+                      '```mermaid',
+                      'graph TD',
+                      'A[开始] --> B[完成]',
+                      '```',
+                      '',
+                      '![远程图片](https://evil.example/pixel.png)',
+                      '<img src="https://evil.example/raw.png" onerror="alert(1)">',
+                    ].join('\n')
+                  : last?.role === 'tool' && String(last.content).includes('方案 B')
+                    ? '已选择：方案 B'
+                    : '任务完成：已处理'
     if (body.stream) {
+      const stagedFlow = last?.role === 'user' && String(last.content).includes('流式阶段验证')
+      if (stagedFlow) await delay(1200)
+      if (res.destroyed) return
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const rounds = partialTool
+      const fragmented = last?.role === 'user' && String(last.content).includes('参数分片验证')
+      const reasoningOnly = last?.role === 'user' && String(last.content).includes('仅推理验证')
+      const rounds = deliver
         ? [
             [{ role: 'assistant' }, null],
-            [{ tool_calls: [partialCall] }, null],
-            [{}, continuationMarkers ? 'tool_calls' : 'length'],
+            [{ tool_calls: [deliveryCall] }, null],
+            [{}, 'tool_calls'],
           ]
-        : wantsProjectTest ||
-            wantsDocumentSkill ||
-            wantsDocument ||
-            wantsHistoryRead ||
-            wantsFetch ||
-            wantsTool ||
-            wantsPlan ||
-            wantsJob ||
-            wantsQuestion ||
-            wantsArtifact ||
-            wantsArtifactReadForUpdate ||
-            wantsArtifactUpdate ||
-            wantsCreateFile
+        : deliveryOriginal
           ? [
               [{ role: 'assistant' }, null],
-              [{ tool_calls: [call] }, null],
-              [{}, 'tool_calls'],
+              [{ content: text }, null],
+              [{}, 'stop'],
             ]
-          : [
-              [{ role: 'assistant' }, null],
-              ...(wantsReasoning && body.thinking?.type === 'enabled'
-                ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
-                : []),
-              ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
-              [{}, wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop'],
-            ]
-      for (const [delta, finish] of rounds)
+          : stagedFlow
+            ? [
+                [{ role: 'assistant' }, null],
+                [{ reasoning_content: '实际阶段推理' }, null],
+                [{ content: '首段正文已到达' }, null],
+                [
+                  {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'progress_' + requests,
+                        type: 'function',
+                        function: { name: 'project_command', arguments: '{"name":"progress_' },
+                      },
+                    ],
+                  },
+                  null,
+                ],
+                [{ tool_calls: [{ index: 0, function: { arguments: 'probe"}' } }] }, null],
+                [{}, 'tool_calls'],
+              ]
+            : fragmented
+              ? [
+                  [{ role: 'assistant' }, null],
+                  [
+                    {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'fragment_' + requests,
+                          type: 'function',
+                          function: { name: 'current_time', arguments: '{"label":' },
+                        },
+                      ],
+                    },
+                    null,
+                  ],
+                  [
+                    { tool_calls: [{ index: 0, function: { arguments: '"fixture-fragment"}' } }] },
+                    null,
+                  ],
+                  [{}, 'tool_calls'],
+                ]
+              : reasoningOnly
+                ? [
+                    [{ role: 'assistant' }, null],
+                    [{ reasoning_content: '实际可见推理' }, null],
+                    [{}, 'stop'],
+                  ]
+                : partialTool
+                  ? [
+                      [{ role: 'assistant' }, null],
+                      [{ tool_calls: [partialCall] }, null],
+                      [{}, continuationMarkers ? 'tool_calls' : 'length'],
+                    ]
+                  : wantsProjectTest ||
+                      wantsDocumentSkill ||
+                      wantsDocument ||
+                      wantsHistoryRead ||
+                      wantsFetch ||
+                      wantsTool ||
+                      wantsPlan ||
+                      wantsJob ||
+                      wantsQuestion ||
+                      wantsArtifact ||
+                      wantsArtifactReadForUpdate ||
+                      wantsArtifactUpdate ||
+                      wantsCreateFile
+                    ? [
+                        [{ role: 'assistant' }, null],
+                        [{ tool_calls: [call] }, null],
+                        [{}, 'tool_calls'],
+                      ]
+                    : [
+                        [{ role: 'assistant' }, null],
+                        ...(wantsReasoning && body.thinking?.type === 'enabled'
+                          ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
+                          : []),
+                        ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
+                        [
+                          {},
+                          wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop',
+                        ],
+                      ]
+      for (const [delta, finish] of rounds) {
+        if (stagedFlow) await delay(900)
+        else if (fragmented || reasoningOnly) await delay(35)
+        if (res.destroyed) return
         res.write(
           'data: ' +
             JSON.stringify({
@@ -520,6 +660,7 @@ export async function startWebModel() {
             }) +
             '\n\n'
         )
+      }
       if (
         body.stream_options?.include_usage === true &&
         !String(last?.content).includes('不返回流式用量')

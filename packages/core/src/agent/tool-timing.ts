@@ -5,7 +5,12 @@ import type { ToolTiming } from '@agent-workbench/protocol/usage'
 import { recoveryCause } from './recovery.ts'
 
 /** 仅测量实际本地 execute，不记录输入输出、缓存重放或供应商原生调用。 */
-export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolSet {
+export function timedTools(
+  tools: ToolSet,
+  store: AppStore,
+  run: ChatRun,
+  onExecution?: (id: string, running: boolean) => void
+): ToolSet {
   return Object.fromEntries(
     Object.entries(tools).map(([name, definition]) => {
       const execute = definition.execute
@@ -17,7 +22,8 @@ export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolS
           execute: async (input: unknown, options: Parameters<NonNullable<typeof execute>>[1]) => {
             const start = performance.now()
             store.startToolTiming(run, options.toolCallId, name)
-            const finish = (status: 'completed' | 'failed' | 'cancelled') =>
+            onExecution?.(options.toolCallId, true)
+            const finish = (status: 'completed' | 'failed' | 'cancelled') => {
               store.finishToolTiming(
                 run,
                 options.toolCallId,
@@ -25,6 +31,8 @@ export function timedTools(tools: ToolSet, store: AppStore, run: ChatRun): ToolS
                 status,
                 Math.max(0, Math.round(performance.now() - start))
               )
+              onExecution?.(options.toolCallId, false)
+            }
             try {
               const result = await execute(input, options)
               finish(

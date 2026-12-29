@@ -13,8 +13,14 @@ import {
 } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
-import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
+import {
+  planSchema,
+  verificationConditionsSchema,
+  type RunActivity,
+  type RunActivityPhase,
+} from '@agent-workbench/protocol/run'
 import { verifyConditions } from './verification.ts'
+import { checkDelivery, deliveryToolsAvailable } from './completion.ts'
 import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
@@ -86,11 +92,36 @@ export async function streamChat(
     limits?: ReturnType<typeof runLimits>
     modelConfig?: Config
     onAutoContinuation?: (count: number) => void
+    onActivity?: (activity: RunActivity) => void
   } = {}
 ): Promise<ChatResult> {
   if (run.status === 'reconcile')
     return { status: 'reconcile', message: '工具结果不确定，请人工核实后放弃任务。' }
   if (run.status === 'awaiting') return { status: 'awaiting' }
+  let lastPhase: RunActivityPhase | undefined
+  const executing = new Set<string>()
+  const executed = new Set<string>()
+  const observe = (phase: RunActivityPhase) => {
+    if (phase === lastPhase) return
+    lastPhase = phase
+    const activity = { run: run.id, phase, at: Date.now() }
+    // 观测失败不能改变执行、审批或已提交效果。
+    try {
+      store.recordActivity(run.id, activity)
+      options.onActivity?.(activity)
+    } catch {
+      /* 仅观测 */
+    }
+  }
+  const onExecution = (id: string, running: boolean) => {
+    if (running) {
+      executing.add(id)
+      executed.add(id)
+    } else executing.delete(id)
+    observe(executing.size ? 'tool-executing' : 'tool-finished')
+  }
+  const onVerification = (running: boolean) =>
+    observe(running ? 'verification' : executing.size ? 'tool-executing' : 'verification-finished')
   const allowedTools =
     env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined)
   const limits = options.limits ?? runLimits(env.harness?.env)
@@ -250,7 +281,9 @@ export async function streamChat(
                               env,
                               allowedTools,
                               o.abortSignal,
-                              verify
+                              verify,
+                              false,
+                              onVerification
                             )
                           : store.verification(run.id)
                         return { plan, verification }
@@ -262,7 +295,8 @@ export async function streamChat(
             allowedTools
           ),
           store,
-          run
+          run,
+          onExecution
         ),
         store,
         run.id,
@@ -298,6 +332,8 @@ export async function streamChat(
       // SDK v7 同一 ToolLoop 中多个实际请求可能使用同一 callId；独立数据库请求 ID。
       let requestId: string | undefined
       let promptOverhead = 0
+      let firstEventMs: number | null = null
+      let firstTextMs: number | null = null
       let checkpointResponses: ModelMessage[] = []
       // SDK notify 吞回调异常；真正 provider 请求必须取得一次性许可。
       const recovered = modelWithRecovery(model, store, run, !!retryEnabled, () => {
@@ -314,6 +350,31 @@ export async function streamChat(
         model: recovered,
         middleware: {
           specificationVersion: 'v4',
+          // 只观察 SDK 解析后的事件类型与时间，不记录流式正文或工具参数。
+          wrapStream: async ({ doStream }) => {
+            firstEventMs = null
+            firstTextMs = null
+            const started = performance.now()
+            const result = await doStream()
+            return {
+              ...result,
+              stream: result.stream.pipeThrough(
+                new TransformStream({
+                  transform(part, controller) {
+                    const elapsed = Math.max(0, Math.round(performance.now() - started))
+                    if (
+                      firstEventMs === null &&
+                      !['stream-start', 'response-metadata', 'raw'].includes(part.type)
+                    )
+                      firstEventMs = elapsed
+                    if (firstTextMs === null && part.type === 'text-delta' && part.delta)
+                      firstTextMs = elapsed
+                    controller.enqueue(part)
+                  },
+                })
+              ),
+            }
+          },
           transformParams: async ({ params }) => {
             if (blocked) throw blocked
             active.throwIfAborted()
@@ -321,8 +382,10 @@ export async function streamChat(
             const { cap, call } = permit
             permit = undefined
             remaining()
-            store.beginModelCall(run, call)
+            store.beginModelCall(run, { ...call, toolChoice: params.toolChoice?.type ?? null })
             requestId = call.callId
+            lastPhase = undefined
+            observe('waiting')
             return { ...params, maxOutputTokens: cap }
           },
         },
@@ -345,7 +408,7 @@ export async function streamChat(
                 {
                   id: 'staged-progress',
                   order: 85,
-                  text: '复杂任务分阶段执行并保存阶段性结果；续接时根据实际检查点继续剩余工作，不重复已完成的操作。',
+                  text: '明确的执行任务使用已授权工具实际完成交付并提供真实证据；复杂任务制定计划、分阶段保存结果并按客观条件验收，不能执行时说明限制，不只承诺。普通问答直接回答；续接时依据真实检查点继续剩余工作，不重复已完成操作。',
                 },
               ]
             : [
@@ -369,7 +432,7 @@ export async function streamChat(
                 {
                   id: 'continue-replan',
                   order: 90,
-                  text: '本轮上次输出截断，拆分剩余任务，重新生成未执行的工具参数，不重复已完成工作。',
+                  text: '依据本轮真实运行检查点与已记录的未完成原因，拆分剩余工作，仅重新生成尚未执行的工具参数，不重复已完成操作。',
                 },
               ]
             : []),
@@ -478,7 +541,14 @@ export async function streamChat(
               config.prices
             )
             if (!requestId) throw Error('缺少模型请求记录')
-            store.finishModelCall(run, requestId, usage, event.finishReason)
+            const requests = event.content.filter((p) => p.type === 'tool-call')
+            store.finishModelCall(run, requestId, usage, event.finishReason, {
+              firstEventMs,
+              firstTextMs,
+              requestedToolCount: requests.length,
+              providerToolCount: requests.filter((p) => p.providerExecuted === true).length,
+              invalidToolCount: requests.filter((p) => p.invalid === true).length,
+            })
             store.modelIntent(
               run,
               requestId,
@@ -546,6 +616,22 @@ export async function streamChat(
           // 恢复时重放当前 Run 已持久化的来源事件，而不是重新搜索。
           if (segment === 0) for (const item of store.webRunSources(run.id)) emitSource(item)
           continue
+        }
+        if (!executing.size) {
+          if (part.type === 'text-delta' && part.text) observe('text')
+          if (part.type === 'reasoning-delta' && part.text) observe('reasoning')
+          if (
+            (part.type === 'tool-input-start' || part.type === 'tool-input-delta') &&
+            !executed.has(part.id)
+          )
+            observe('tool-input')
+          if (
+            part.type === 'tool-call' &&
+            !part.invalid &&
+            !part.providerExecuted &&
+            !executed.has(part.toolCallId)
+          )
+            observe('tool-ready')
         }
         if (part.type === 'text-start') textParts.set(part.id, '')
         if (part.type === 'text-delta' && part.text) emittedText = true
@@ -773,8 +859,8 @@ export async function streamChat(
           }
         }
       }
-      if (emittedFinish) emit(emittedFinish)
       if (finishReason !== 'stop') {
+        if (emittedFinish) emit(emittedFinish)
         remaining()
         throw Error('执行预算或模型未正常结束')
       }
@@ -785,6 +871,7 @@ export async function streamChat(
         verification.status === 'unconfigured' &&
         store.plan(run.id).some((item) => !['succeeded', 'skipped'].includes(item.status))
       ) {
+        if (emittedFinish) emit(emittedFinish)
         store.pause(run, 'continuation-review', messages, {
           cause: 'verification',
           strategy: 'escalate',
@@ -812,9 +899,11 @@ export async function streamChat(
           allowedTools,
           active,
           undefined,
-          true
+          true,
+          onVerification
         )
         if (finalVerification.status !== 'passed') {
+          if (emittedFinish) emit(emittedFinish)
           store.pause(run, 'verification', messages, {
             cause: 'verification',
             strategy: 'replan',
@@ -823,6 +912,106 @@ export async function streamChat(
           return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
         }
       }
+      if (!plain && !options.child) {
+        const requirement = store.deliveryRequirement(run)
+        const unfinished = store
+          .plan(run.id)
+          .some((item) => !['succeeded', 'skipped'].includes(item.status))
+        // 已授权不等于实际注册原生搜索；不支持原生搜索的兼容接口不因此阻断安全补救。
+        const externalProviderTools =
+          !!native ||
+          !!dashScopeSearch ||
+          Object.values(tools).some((tool) => tool.type === 'provider')
+        const available = deliveryToolsAvailable(
+          requirement,
+          guarded,
+          env,
+          allowedTools,
+          !!native || !!dashScopeSearch
+        )
+        let delivery = requirement
+          ? await (async () => {
+              onVerification(true)
+              try {
+                return await checkDelivery(
+                  store,
+                  run,
+                  messages,
+                  requirement,
+                  env,
+                  allowedTools,
+                  active
+                )
+              } finally {
+                onVerification(false)
+              }
+            })()
+          : undefined
+        if (delivery && delivery.outcome !== 'verified' && !available)
+          delivery = { ...delivery, outcome: 'blocked' }
+        if (delivery) store.recordDelivery(run, delivery)
+        if (unfinished || (delivery && delivery.outcome !== 'verified')) {
+          finalCheckpoint = messages
+          active.throwIfAborted()
+          const reason =
+            delivery?.outcome === 'blocked'
+              ? 'delivery-blocked'
+              : delivery && delivery.outcome !== 'verified'
+                ? 'delivery-missing'
+                : 'completion-review'
+          if (
+            !continuing &&
+            !externalProviderTools &&
+            available &&
+            (!unfinished || permission('update_plan', guarded, env.policy) !== 'deny')
+          ) {
+            // 同一 Run 的剩余预算/真实 provider 许可继续生效，不重新开启任务。
+            const used = remaining()
+            const projected = prepareContext(
+              store,
+              { ...run, messages },
+              canReadContext(env.policy, env.harness?.env, allowedTools)
+            )
+            if (contextChars(projected) > budget) throw new ContextLimitError()
+            const input = estimatedContextTokens(projected) + promptOverhead
+            if (
+              input >= limits.tokens - used.tokens ||
+              (config.window !== null && input >= config.window)
+            )
+              throw new BudgetError(
+                '剩余预算不足，无法安全补救。',
+                config.window !== null && input >= config.window
+                  ? 'budget-context'
+                  : 'budget-tokens'
+              )
+            const repaired = store.completionRepair(run, messages, reason)
+            if (repaired) {
+              run = repaired
+              finalCheckpoint = undefined
+              segment++
+              observe('repair')
+              continue
+            }
+          }
+          if (emittedFinish) emit(emittedFinish)
+          store.pause(run, reason, messages, {
+            cause: 'verification',
+            strategy: 'escalate',
+            outcome: 'blocked',
+          })
+          return {
+            status: 'paused',
+            message:
+              reason === 'delivery-blocked'
+                ? '当前工具或权限不足，未能验证实际交付；请检查能力后恢复或放弃。'
+                : reason === 'delivery-missing'
+                  ? '未确认本轮实际交付，安全补救不可再执行；请核实后恢复或放弃。'
+                  : '执行计划仍有未完成事项，请核实后恢复或放弃。',
+          }
+        }
+      }
+      active.throwIfAborted()
+      if (emittedFinish) emit(emittedFinish)
       store.complete(run, messages)
       return { status: 'completed' }
     }

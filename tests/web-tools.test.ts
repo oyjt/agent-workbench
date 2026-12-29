@@ -402,7 +402,18 @@ it('百炼 DeepSeek 原生搜索的真实 SDK HTTP 参数仅首次启用，受�
           modelConfig,
           child: 'child' in entry,
         })
-        expect(result.status).toBe('completed')
+        // 该本地 fixture 不返回任何网页正文或真实来源。明确 URL 读取不再伪装成功。
+        expect(result.status).toBe('urlOnly' in entry ? 'paused' : 'completed')
+        if ('urlOnly' in entry) {
+          expect(store.events('s', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+          const checked = store.events('s', run.id).filter((e) => e.type === 'run.delivery_checked')
+          expect(checked.length).toBeGreaterThan(0)
+          expect(
+            checked.every((e) =>
+              ['missing', 'blocked'].includes((e.data as { outcome: string }).outcome)
+            )
+          ).toBe(true)
+        }
         expect(bodies.length).toBeGreaterThan(0)
         expect(bodies[0].enable_search).toBe(entry.expected ? true : undefined)
         expect(bodies[0].search_options).toEqual(

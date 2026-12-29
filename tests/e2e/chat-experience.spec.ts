@@ -2,6 +2,8 @@ import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 import { mkdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
 import type { Session } from '@agent-workbench/protocol/api'
 import type { RunEvent } from '@agent-workbench/protocol/run'
 
@@ -225,4 +227,219 @@ test('连续三次实际 length 后暂停，刷新保留两次自动续接上限
   await expect(
     page.locator('[data-role=user]').filter({ hasText: '连续三次输出上限' })
   ).toHaveCount(1)
+})
+
+test('真实慢首包、推理、正文与分片参数，批准后才执行；重载等待并停止不重发', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
+  await chooseOption(page.getByRole('combobox', { name: '深度思考' }), 'high')
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '流式阶段验证')
+  const progress = page.getByRole('status', { name: '执行进度' })
+  await expect(progress).toContainText('等待模型响应')
+  await expect(
+    page.locator('#notice').locator('..').getByText('执行中', { exact: true })
+  ).toBeVisible()
+  await expect(page.getByText('首段正文已到达', { exact: true })).toHaveCount(0)
+  await evidence(page, 'reliability-waiting')
+  await expect(progress).toContainText('正在接收模型推理')
+  await expect(page.locator('[data-role=reasoning] summary')).toBeVisible()
+  await expect(progress).toContainText('正在接收正文')
+  await expect(page.getByText('首段正文已到达', { exact: true })).toBeVisible()
+  await expect(progress).toContainText('正在生成工具参数')
+  const card = page.locator('[data-tool-state="input-streaming"]')
+  await expect(card).toBeVisible()
+  await card.locator('summary').click()
+  await expect(card.getByText('输入', { exact: true })).toHaveCount(0)
+  await expect(card).not.toContainText('progress_')
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(0)
+  await evidence(page, 'reliability-tool-input')
+  const approval = page.getByRole('region', { name: '工具审批：project_command' })
+  await expect(approval).toBeVisible()
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(0)
+  await approval.getByRole('button', { name: '批准' }).click()
+  await expect(progress).toContainText('正在执行工具')
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(1)
+  await evidence(page, 'reliability-tool-executing')
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  const completed = await authority(page, id)
+  expect(completed.runs?.[0]).toMatchObject({ id: run, status: 'completed' })
+  const timeline = await events(page, id, run)
+  const phases = timeline
+    .filter((event) => event.type === 'run.activity')
+    .map((event) => (event.data as { phase: string }).phase)
+  expect(phases).toEqual(
+    expect.arrayContaining([
+      'waiting',
+      'reasoning',
+      'text',
+      'tool-input',
+      'tool-executing',
+      'tool-finished',
+    ])
+  )
+  expect(timeline.filter((event) => event.type === 'tool.execution.finished')).toHaveLength(1)
+  await expect(page.getByText('首段正文已到达', { exact: true })).toHaveCount(1)
+  const stopRun = await sendRun(page, '停止测试')
+  await expect(progress).toContainText('等待模型响应')
+  await page.reload()
+  await expect(progress).toContainText('等待模型响应')
+  await page.getByRole('button', { name: '停止', exact: true }).click()
+  await expect.poll(async () => (await authority(page, id)).state.status).toBe('paused')
+  expect(
+    (await authority(page, id)).usage.calls.filter((call) => call.run === stopRun)
+  ).toHaveLength(1)
+  await expect(progress).toHaveCount(0)
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+})
+
+test('网页承诺触发同一 Run 的真实补救，批准实际产物后才显示已交付', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '实现一个小米汽车展示网页')
+  const approval = page.getByRole('region', { name: '工具审批：artifact_create' })
+  await expect(approval).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('#notice')).toContainText('自动补救已使用 1/1')
+  await expect(page.locator('#notice')).not.toContainText('已交付')
+  const root = '/api/sessions/' + id + '/artifacts'
+  expect(await (await page.request.get(root)).json()).toEqual([])
+  await evidence(page, 'reliability-delivery-pending')
+  const pending = await authority(page, id)
+  expect(pending.state).toMatchObject({
+    id: run,
+    status: 'awaiting',
+    completionRepair: { run, count: 1, max: 1 },
+  })
+  expect(pending.runs?.[0]).toMatchObject({ id: run, delivery: { outcome: 'missing' } })
+  await approval.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
+  await expect(page.locator('#notice')).toContainText('已交付 · 网页')
+  expect((await authority(page, id)).runs?.[0]).toMatchObject({
+    id: run,
+    status: 'completed',
+    delivery: { outcome: 'verified', kind: 'artifact' },
+  })
+  const completed = await authority(page, id)
+  expect(completed.runs).toHaveLength(1)
+  const timeline = await events(page, id, run)
+  expect(timeline.filter((event) => event.type === 'run.completion_repair')).toHaveLength(1)
+  expect(timeline.filter((event) => event.type === 'model.started')).toHaveLength(3)
+  expect(
+    timeline.filter(
+      (event) =>
+        event.type === 'tool.execution.started' &&
+        (event.data as { tool?: string }).tool === 'artifact_create'
+    )
+  ).toHaveLength(1)
+  expect(timeline.filter((event) => event.type === 'run.completed')).toHaveLength(1)
+  const artifacts = (await (await page.request.get(root)).json()) as ArtifactMeta[]
+  expect(artifacts).toHaveLength(1)
+  expect(artifacts[0]).toMatchObject({ name: 'xiaomi-demo.html', version: 1 })
+  expect(completed.runs?.[0].delivery).toMatchObject({ artifactId: artifacts[0].id })
+  const artifact = (await (await page.request.get(root + '/' + artifacts[0].id)).json()) as Artifact
+  expect(artifact.content).toBe(
+    '<!doctype html><html><body><main><h1>小米汽车展示</h1><p>合成测试内容，不代表实际车型参数。</p></main></body></html>'
+  )
+  await page.reload()
+  await expect(page.locator('#notice')).toContainText('已交付 · 网页')
+  await expect(
+    page.locator('[data-role=user]').filter({ hasText: '实现一个小米汽车展示网页' })
+  ).toHaveCount(1)
+  await evidence(page, 'reliability-delivery-completed')
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  await expect(page.getByLabel('交付检查结果')).toContainText('已交付 · 网页')
+  await expect(page.getByText('模型调用开始', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/声明工具 \d+/).first()).toBeVisible()
+  await expect(page.getByText(/首事件 .*首正文 .*模型请求工具/).first()).toBeVisible()
+  await expect(page.getByText('发现交付缺口，启动自动补救', { exact: true })).toBeVisible()
+  await evidence(page, 'reliability-delivery-inspector')
+  await page.getByRole('button', { name: '关闭运行详情' }).click()
+  await page.getByRole('button', { name: '会话产物' }).click()
+  await page.getByRole('button', { name: 'xiaomi-demo.html' }).click()
+  const iframe = page.locator('iframe[title="隔离产物预览"]')
+  await expect(
+    page.frameLocator('iframe[title="隔离产物预览"]').getByRole('heading', { name: '小米汽车展示' })
+  ).toBeVisible()
+  await expect(iframe).toHaveAttribute('sandbox', '')
+  expect(await iframe.evaluate((node: HTMLIFrameElement) => node.contentDocument === null)).toBe(
+    true
+  )
+  await evidence(page, 'reliability-delivery-preview')
+  await page.getByRole('button', { name: '源码', exact: true }).click()
+  await expect(page.getByLabel('产物正文')).toContainText(artifact.content!)
+  const download = page.waitForEvent('download')
+  await page.getByRole('link', { name: '下载' }).click()
+  const file = await download
+  expect(file.suggestedFilename()).toBe('xiaomi-demo.html')
+  expect(await readFile(await file.path(), 'utf8')).toBe(artifact.content)
+})
+
+test('移动深色网页补救未交付时真实暂停：刷新与手动恢复均不再自动补救', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
+  await page.getByRole('button', { name: '外观', exact: true }).click()
+  await page.getByRole('menuitemradio', { name: '深色', exact: true }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neutral-dark')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '实现一个小米汽车展示网页 补救失败')
+  const notice = page.locator('#notice')
+  await expect
+    .poll(async () => (await authority(page, id)).state)
+    .toMatchObject({ id: run, status: 'paused', reason: 'delivery-missing' })
+  await expect(notice).toContainText('未核实本轮实际交付')
+  await expect(notice).toContainText('自动补救已使用 1/1')
+  await expect(notice).not.toContainText('已交付')
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  const root = '/api/sessions/' + id + '/artifacts'
+  const verifyPaused = async (calls: number) => {
+    const session = await authority(page, id)
+    expect(session.runs).toHaveLength(1)
+    expect(session.state).toMatchObject({
+      id: run,
+      status: 'paused',
+      reason: 'delivery-missing',
+      completionRepair: { run, count: 1, max: 1 },
+    })
+    expect(session.usage.calls.filter((call) => call.run === run)).toHaveLength(calls)
+    const timeline = await events(page, id, run)
+    expect(timeline.filter((event) => event.type === 'model.started')).toHaveLength(calls)
+    expect(timeline.filter((event) => event.type === 'run.completion_repair')).toHaveLength(1)
+    expect(timeline.filter((event) => event.type === 'run.completed')).toHaveLength(0)
+    expect(await (await page.request.get(root)).json()).toEqual([])
+  }
+  await verifyPaused(2)
+  await page.reload()
+  await expect(notice).toContainText('未核实本轮实际交付')
+  await expect(notice).toContainText('自动补救已使用 1/1')
+  await verifyPaused(2)
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await evidence(page, 'reliability-delivery-mobile-dark-paused')
+  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect
+    .poll(
+      async () => (await authority(page, id)).usage.calls.filter((call) => call.run === run).length
+    )
+    .toBe(3)
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  await verifyPaused(3)
+  await expect(
+    page.locator('[data-role=user]').filter({ hasText: '实现一个小米汽车展示网页 补救失败' })
+  ).toHaveCount(1)
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
 })

@@ -65,7 +65,11 @@ export function liveEntries(message: UIMessage): Entry[] {
       role: 'tool',
       text: '工具 ' + getToolName(part) + ' · ' + toolStatus(part.state),
       toolName: getToolName(part),
-      input: ['replace_text', 'create_file'].includes(getToolName(part)) ? undefined : part.input,
+      input:
+        part.state === 'input-streaming' ||
+        ['replace_text', 'create_file'].includes(getToolName(part))
+          ? undefined
+          : part.input,
       toolState: part.state,
       callId: part.toolCallId,
     }

@@ -394,22 +394,32 @@ scenario(
       const next = store.claim(session)
       expect(next.id).toBe(run.id)
       expect(JSON.stringify(next.messages)).toContain('tool-result')
+      let resumedCalls = 0
       expect(
         (
           await streamChat(
             store,
             next,
-            new MockLanguageModelV4({ doStream: async () => streamReply() }),
+            new MockLanguageModelV4({
+              doStream: async () =>
+                ++resumedCalls === 1
+                  ? streamCall(
+                      'update_plan',
+                      { items: plan.map((item) => ({ ...item, status: 'succeeded' })) },
+                      'plan-finished'
+                    )
+                  : streamReply(),
+            }),
             isolated,
             64000,
             () => {}
           )
         ).status
       ).toBe('completed')
-      expect(store.events(session, run.id).filter((e) => e.type === 'plan.updated')).toHaveLength(1)
-      expect(store.modelCalls(session)).toHaveLength(3)
-      expect(new Set(store.modelCalls(session).map((c) => c.id)).size).toBe(3)
-      expect(store.usage(session).turn.totals.totalTokens).toBe(15)
+      expect(store.events(session, run.id).filter((e) => e.type === 'plan.updated')).toHaveLength(2)
+      expect(store.modelCalls(session)).toHaveLength(4)
+      expect(new Set(store.modelCalls(session).map((c) => c.id)).size).toBe(4)
+      expect(store.usage(session).turn.totals.totalTokens).toBe(20)
       return runUsage(store, session)
     } finally {
       store.close()

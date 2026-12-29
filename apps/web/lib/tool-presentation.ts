@@ -74,8 +74,8 @@ export function toolStatus(state?: string) {
   return (
     (
       {
-        'input-streaming': '准备中',
-        'input-available': '执行中',
+        'input-streaming': '正在生成工具参数',
+        'input-available': '参数已生成，等待执行或授权',
         'approval-requested': '等待审批',
         'approval-responded': '审批已记录',
         'output-available': '已完成',

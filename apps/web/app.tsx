@@ -48,11 +48,17 @@ import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
 import { useTaskPulse } from './hooks/use-task-pulse.ts'
 import { reminderText } from './lib/task-reminders.ts'
-import { continuationMetadataSchema, type TaskFilter } from '@agent-workbench/protocol/run'
+import {
+  continuationMetadataSchema,
+  runActivitySchema,
+  type RunActivity,
+  type TaskFilter,
+} from '@agent-workbench/protocol/run'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
+import { activityLabels, deliveredNotice } from './lib/run-timeline.ts'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
 import type {
@@ -80,6 +86,31 @@ import { api, path, paged, statusName, type Session, type Listing, type Usage } 
 import { latestWindow, refreshWindow, type HistoryWindow } from './lib/history-window.ts'
 
 /** 只展示冻结的服务端原因；预算优先于长度标记。 */
+/** 局部时钟只显示等待耗时，不推测执行百分比。 */
+function ActivityStatus({ activity }: { activity?: RunActivity }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (activity?.phase !== 'waiting') return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [activity?.at, activity?.phase])
+  const label = activity ? activityLabels[activity.phase] : '正在准备请求'
+  const elapsed =
+    activity?.phase === 'waiting' ? Math.max(0, Math.floor((now - activity.at) / 1000)) : undefined
+  return (
+    <div
+      role="status"
+      aria-label="执行进度"
+      className="flex items-center gap-2 text-xs text-muted-foreground"
+    >
+      <span className="size-2 animate-pulse rounded-full bg-primary" />
+      {label}
+      {elapsed !== undefined && <span> · {elapsed} 秒</span>}
+    </div>
+  )
+}
+
 function runNotice(state: Session['state']) {
   if (state.status === 'reconcile') return '结果待核实，不会自动重放；请人工核实后放弃。'
   if (state.status === 'running' && state.autoContinuation?.run === state.id) {
@@ -101,6 +132,12 @@ function runNotice(state: Session['state']) {
       return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
     case 'continuation-review':
       return '执行计划仍有未完成事项；请查看任务计划，核实后放弃并开启新任务。'
+    case 'delivery-missing':
+      return '未核实本轮实际交付；请核实原因后恢复或放弃。'
+    case 'delivery-blocked':
+      return '当前工具或权限不足，实际交付受阻；请检查能力后恢复或放弃。'
+    case 'completion-review':
+      return '执行计划仍有未完成事项；请核实计划后恢复或放弃。'
     case 'verification':
       return '任务验收尚未全部通过，请查看运行详情并恢复或放弃。'
     case 'length':
@@ -154,6 +191,7 @@ function App() {
     [chatMode, setChatMode] = useState<ChatMode>('agent'),
     [reasoning, setReasoning] = useState<ReasoningEffort>(),
     [notice, setNotice] = useState(''),
+    [repairRun, setRepairRun] = useState<string | null>(null),
     [sidebar, setSidebar] = useState(false),
     [desktopCollapsed, setDesktopCollapsed] = useState(
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
@@ -260,6 +298,7 @@ function App() {
     workspaceChoice = useRef<string>(''),
     presetChoice = useRef<PresetId | undefined>(undefined),
     busyRef = useRef(false),
+    streamRun = useRef<string | null>(null),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -626,6 +665,8 @@ function App() {
     ownedSend.current = mode === 'send'
     stopIntent.current = false
     setBusy(true)
+    streamRun.current = null
+    setRepairRun(null)
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
     setSentAttachments(files.map((f) => f.preview))
@@ -638,8 +679,10 @@ function App() {
       api: path(id) + '/chat',
       fetch: async (input, init) => {
         const response = await fetch(input, init)
-        if (response.ok) acceptedRun = response.headers.get('x-workbench-run-id')
-        else rejectedResponse = [409, 413, 429].includes(response.status)
+        if (response.ok) {
+          acceptedRun = response.headers.get('x-workbench-run-id')
+          streamRun.current = acceptedRun
+        } else rejectedResponse = [409, 413, 429].includes(response.status)
         return response
       },
       prepareSendMessagesRequest: () => ({
@@ -689,7 +732,15 @@ function App() {
         },
       })) {
         setLive(structuredClone(message))
-        const progress = continuationMetadataSchema.safeParse(message.metadata)
+        const raw = message.metadata as { continuation?: unknown; activity?: unknown } | undefined
+        const observed = runActivitySchema.safeParse(raw?.activity)
+        if (
+          observed.success &&
+          observed.data.run === acceptedRun &&
+          observed.data.phase === 'repair'
+        )
+          setRepairRun(acceptedRun)
+        const progress = continuationMetadataSchema.safeParse({ continuation: raw?.continuation })
         if (
           progress.success &&
           progress.data.continuation.run === acceptedRun &&
@@ -1271,7 +1322,21 @@ function App() {
     ['budget-unknown', 'continuation-review'].includes(
       current.state.budgetReason ?? current.state.reason ?? ''
     )
-  const displayNotice = !busy && current ? runNotice(current.state) || notice : notice
+  const baseNotice =
+    !busy && current
+      ? runNotice(current.state) ||
+        (current.state.status === 'idle' && (!notice || notice === '运行状态已同步')
+          ? deliveredNotice(current.runs?.[0]) || notice
+          : notice)
+      : notice
+  const repairUsed = busy
+    ? !!streamRun.current &&
+      (repairRun === streamRun.current ||
+        current?.state.completionRepair?.run === streamRun.current)
+    : current?.state.completionRepair?.run === current?.state.id && !!current?.state.id
+  const displayNotice = repairUsed
+    ? [baseNotice, '自动补救已使用 1/1'].filter(Boolean).join(' · ')
+    : baseNotice
   const primaryAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'
@@ -1315,6 +1380,16 @@ function App() {
                 : chatMode === 'agent'
                   ? '给 Agent Workbench 发送任务'
                   : '给 Agent Workbench 发送消息'
+  const liveActivity = runActivitySchema.safeParse(
+    (live?.metadata as { activity?: unknown } | undefined)?.activity
+  )
+  const activity = busy
+    ? liveActivity.success && liveActivity.data.run === streamRun.current
+      ? liveActivity.data
+      : undefined
+    : current?.state.activity?.run === current?.state.id
+      ? current?.state.activity
+      : undefined
   const streamingEntries = live ? liveEntries(live) : []
   const currentTurnStart =
     (current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1) +
@@ -2128,11 +2203,8 @@ function App() {
                       )}
                     </div>
                   )}
-                  {busy && !live && (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className="size-2 animate-pulse rounded-full bg-primary" />
-                      正在接收模型响应
-                    </div>
+                  {(busy || current?.state.status === 'running') && (
+                    <ActivityStatus activity={activity} />
                   )}
                 </div>
               </div>
@@ -2692,7 +2764,7 @@ function App() {
                 <span className="hidden sm:inline">
                   {primaryAction === 'send'
                     ? 'Enter 发送 · Shift+Enter 换行'
-                    : statusName(current?.state.status ?? 'running')}
+                    : statusName(busy ? 'running' : (current?.state.status ?? 'running'))}
                 </span>
               </div>
             </div>
