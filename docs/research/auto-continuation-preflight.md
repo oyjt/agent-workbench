@@ -39,3 +39,7 @@ OpenCode dev 固定 [dd14a178cea51da1a3ac3a581ad4776750fc555c 源码](https://gi
 - 默认 32768、Run Token 200000、Steps 8 和 Timeout 180 秒不变；实际请求 cap 取已配置上限（auto 无固定上限）、累计已知剩余额度减去本地输入估计、已声明上下文窗口减去估计的最小值。字符与 Token 估算不是供应商精确 tokenizer 或计费承诺；费用仍只做指标。明确 HTTP 429 拒绝计请求而非伪造 Token；SDK `addTokenCounts` 会把缺失一侧当零计算 total，故必须输入及输出都报告才认作完整消耗；其他缺失/部分报告无后续请求，最终正常 stop 仍可以合法结束。用户可放弃当前任务后开始新 Run；已知预算不足可调整实际生效配置后恢复。
 - 时间按持久化开始/恢复至暂停/审批/结束区间累计，明确人工等待不计；进程异常而无结束记录的时间保守计入。既有独立审批研究子 Agent 是单独 Run，有各自限制；父 Run 不冒充聚合计费。
 - 真实 SDK 请求前的一次性许可和 middleware 是准入边界，禁止仅依赖会吞异常的生命周期回调。已知预算不足不会领取自动续接；下一段真实输入最终以 SDK 标准化的消息、指令、工具定义重新校验。安全 length 保存仍使用既有 `reason:length` 并附 `budgetReason`（`budget-tokens`、`budget-steps`、`budget-time`、`budget-unknown`、`budget-context`），确保手动恢复检查点识别与刷新后的真实说明。其他预算暂停直接记录相应 reason。无验收条件但计划仍未完成时，只读回答续接不会假装任务完成。
+
+## 阶段 D 最终验收补充
+
+- 锁定的 `@ai-sdk/openai-compatible` 官方源码 `src/openai-compatible-provider.ts:179,279` 与 `src/chat/openai-compatible-chat-language-model.ts:585–586` 实际仅在 `includeUsage` 为 true 时发送 `stream_options.include_usage:true`。基线未开启此设置。[AI SDK 文档](https://ai-sdk.dev/providers/openai-compatible-providers)、[DeepSeek API](https://api-docs.deepseek.com/api/create-chat-completion/) 与 [百炼兼容流式用量文档](https://help.aliyun.com/zh/model-studio/stream) 确认此请求选项；百炼协议默认不返回流式用量。现仅开启官方 SDK 配置、不猜模型名，实际本地 HTTP fixture 在真实 opt-in 时返回用量；若参数被拒绝或仍缺用量，仅一次请求并暂停，不自动降级重试。不推断真实中转供应商一定支持。

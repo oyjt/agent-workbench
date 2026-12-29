@@ -24,6 +24,8 @@ export function createModel(value: Config): LanguageModel {
         ...options,
         baseURL: config.baseURL!,
         name: 'workbench-compatible',
+        // 兼容协议默认可能不返回流式用量；使用 SDK 官方选项请求真实统计。
+        includeUsage: true,
       })(config.model)
   }
 }

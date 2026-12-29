@@ -55,6 +55,7 @@ it('真实兼容 SDK：按声明发送 DeepSeek thinking，普通对话无本地
     expect(provider.body()).toMatchObject({
       thinking: { type: 'enabled' },
       reasoning_effort: 'high',
+      stream_options: { include_usage: true },
     })
     expect(provider.body().tools ?? []).toEqual([])
     expect(executions).toBe(0)
@@ -78,7 +79,10 @@ it('真实兼容 SDK：按声明发送 DeepSeek thinking，普通对话无本地
     expect(store.autoContinuationCount(truncated.id)).toBe(1)
     expect(store.state('chat')).toMatchObject({ status: 'idle' })
     expect(store.turnOptions(truncated.id)).toEqual({ chatMode: 'chat', reasoning: 'none' })
-    expect(provider.body()).toMatchObject({ thinking: { type: 'disabled' } })
+    expect(provider.body()).toMatchObject({
+      thinking: { type: 'disabled' },
+      stream_options: { include_usage: true },
+    })
     expect(provider.body()).not.toHaveProperty('reasoning_effort')
     const history = visibleHistory(store.history('chat'))
     expect(
@@ -420,3 +424,41 @@ it.each([false, true])('回答续接正常 stop 仍核验未完成工作（客�
     await provider.close()
   }
 })
+
+it.each(['不返回流式用量', '拒绝流式用量参数'])(
+  '真实兼容 HTTP %s：请求用量但安全暂停且不降级重试',
+  async (kind) => {
+    const provider = await startWebModel(),
+      store = new AppStore()
+    const model = createModel({
+      provider: 'compatible',
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    try {
+      store.ensureSession('usage-boundary', 'scope')
+      const run = store.start('usage-boundary', '截断测试 ' + kind, undefined, 'off', {
+        chatMode: 'chat',
+      })
+      const result = await streamChat(store, run, model, env, 64000, () => {})
+      expect(result.status).toBe('paused')
+      expect(provider.body()).toMatchObject({ stream_options: { include_usage: true } })
+      expect(provider.requestCount()).toBe(1)
+      expect(store.autoContinuationCount(run.id)).toBe(0)
+      expect(store.modelCalls('usage-boundary')).toHaveLength(1)
+      expect(store.usage('usage-boundary').turn.totals.totalTokens).toBeNull()
+      if (kind === '不返回流式用量') {
+        expect(store.state('usage-boundary')).toMatchObject({
+          reason: 'length',
+          budgetReason: 'budget-unknown',
+        })
+        expect(JSON.stringify(store.sessionMessages('usage-boundary'))).toContain('前半部分')
+      }
+    } finally {
+      store.close()
+      await provider.close()
+    }
+  }
+)

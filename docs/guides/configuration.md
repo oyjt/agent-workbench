@@ -20,6 +20,8 @@ Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic
 
 ### 单次输出预算
 
+兼容 OpenAI Chat Completions 的 Provider 默认通过官方 SDK 请求流式用量（`stream_options.include_usage=true`），以便累计真实 Token 与安全续接。若服务拒绝此标准参数、返回的用量缺失或不完整，不会自动换参数重新请求或猜测用量；需要核实该服务支持情况，必要时更换兼容提供方。
+
 默认每次模型请求的单次输出配置为 `32768` Token，包括普通对话、工具循环和子 Agent。推理模型可能将思考 Token 计入该预算。
 
 - 全局：`AGENT_MAX_OUTPUT_TOKENS=32768`；设为 `auto` 时不设置独立单次上限；SDK / Provider 实际能力和下述累计预算仍有效。

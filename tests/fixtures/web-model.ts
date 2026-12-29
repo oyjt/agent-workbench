@@ -96,6 +96,16 @@ export async function startWebModel() {
     lastMessages = body.messages
     lastBody = body
     const last = body.messages.at(-1)
+    const refusesUsage = last?.role === 'user' && String(last.content).includes('拒绝流式用量参数')
+    if (refusesUsage && body.stream_options?.include_usage === true) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { message: 'Unsupported stream_options', type: 'invalid_request_error' },
+        })
+      )
+      return
+    }
     if (last?.role === 'user' && String(last.content).includes('恢复限流测试')) {
       res
         .writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' })
@@ -510,24 +520,28 @@ export async function startWebModel() {
             }) +
             '\n\n'
         )
-      res.write(
-        'data: ' +
-          JSON.stringify({
-            id: 'mock',
-            object: 'chat.completion.chunk',
-            created: 1,
-            model: 'mock',
-            choices: [],
-            usage: {
-              prompt_tokens: 100,
-              completion_tokens: 20,
-              total_tokens: 120,
-              prompt_tokens_details: { cached_tokens: 60 },
-              completion_tokens_details: { reasoning_tokens: 5 },
-            },
-          }) +
-          '\n\n'
+      if (
+        body.stream_options?.include_usage === true &&
+        !String(last?.content).includes('不返回流式用量')
       )
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              id: 'mock',
+              object: 'chat.completion.chunk',
+              created: 1,
+              model: 'mock',
+              choices: [],
+              usage: {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                prompt_tokens_details: { cached_tokens: 60 },
+                completion_tokens_details: { reasoning_tokens: 5 },
+              },
+            }) +
+            '\n\n'
+        )
       res.end('data: [DONE]\n\n')
     } else {
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -556,6 +570,7 @@ export async function startWebModel() {
   return {
     url: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
     messages: () => lastMessages,
+    requestCount: () => requests,
     body: () => lastBody,
     async close() {
       server.closeAllConnections()

@@ -5,7 +5,7 @@
 ## 根因与实证
 
 - 默认 `AGENT_MAX_OUTPUT_TOKENS=32768` 是单次模型输出请求限制；累计 Run Token 默认 200000，Steps 默认 8，活跃时间默认 180000 ms，彼此独立。用户报告的 Run 没有提供可核实的 ID/记录，不能判定每次暂停都因长度；实际 SDK 标准化 `finishReason=length` 才进入截断策略，Token 数值相近不能替代证据。
-- 基线实际代码在 length 时保存完整 SDK responseMessages，却直接暂停等待手动继续。旧 SDK 单次循环 callId 被复用，存储 `INSERT OR IGNORE` 实际漏计后续模型请求；旧逐步 checkpoint 错把单步 response.messages 当累计，后续异常步骤可能覆盖之前工具结果。通过实际 HTTP 多步记录与 SDK 安装源码核实，两项均修正。旧库原始历史不回填、不推测未记录的用量。
+- 基线实际代码在 length 时保存完整 SDK responseMessages，却直接暂停等待手动继续。旧 SDK 单次循环 callId 被复用，存储 `INSERT OR IGNORE` 实际漏计后续模型请求；旧逐步 checkpoint 错把单步 response.messages 当累计，后续异常步骤可能覆盖之前工具结果。通过实际 HTTP 多步记录与 SDK 安装源码核实，两项均修正。最终验收另发现官方 Compatible Provider 的 `includeUsage` 默认未开启；原请求可能不会拿到供应商流式 usage，安全准入因此无法续接。旧库原始历史不回填、不推测未记录的用量。
 - [阶段 0 预审](./auto-continuation-preflight.md) 包含最新基线代码路径、官方 SDK 本地源码与固定 [OpenCode 参考实现](https://github.com/anomalyco/opencode/blob/dd14a178cea51da1a3ac3a581ad4776750fc555c/packages/core/src/session/runner/llm.ts#L494-L523)。只借鉴有限 length 续接，不引入另一个调度器或重写 ToolLoopAgent。
 
 ## 实施结果
@@ -16,7 +16,8 @@
 | A | 同 Run 有限续接、事务计数、模型调用真实 length 证据、审批/未知结果保护、完整工具链 | [f95dd8d](https://github.com/oyjt/agent-workbench/commit/f95dd8d9ca5930f8f969b40206bdf252d488fde5) |
 | B | 累计预算、真实请求唯一 ID、SDK 逐步及初始审批结果检查点、剩余输出 cap、未知用量安全暂停 | [a09008a](https://github.com/oyjt/agent-workbench/commit/a09008a98e608797788a4e9614887587352fafb3) |
 | C | 官方 SSE metadata、权威进度与原因、Agent 指令、现有停止/恢复控制和中文指南 | [455d788](https://github.com/oyjt/agent-workbench/commit/455d788d74487999be37aae0758c8b50dd351ae7) |
-| D | 核心实际回归、桌面/小屏真实验证、验收报告 | [分支提交](https://github.com/oyjt/agent-workbench/commits/fix/agent-auto-continuation) |
+| D | 核心实际回归、桌面/小屏真实验证、验收报告 | [6e8ada3](https://github.com/oyjt/agent-workbench/commit/6e8ada32538ffd95f61f45e940f0703cd912f411) |
+| D 补充 | SDK 官方 Compatible 流用量请求，实际 wire 验证并保留缺失/拒绝保护 | [分支提交](https://github.com/oyjt/agent-workbench/commits/fix/agent-auto-continuation) |
 
 ### 运行行为
 
@@ -29,6 +30,7 @@ SDK 只在允许的 finish reason 下运行客户端工具；截断产生的无�
 ### 资源边界
 
 - 每次 SDK 请求以一次性准入许可通过真实 middleware，检查 SQLite 持久累计。未准入不写模型开始记录、不发请求；已经准入的记录是请求发起边界，不是绝对网络送达证明（崩溃窗口保守视为未知）。明确 HTTP 429 拒绝另计请求、不猜测 Token，既有受限重试也占请求次数及时间。
+- 官方 Compatible Provider 开启 `includeUsage:true`，由 SDK 在流式 Chat Completions 发 `stream_options.include_usage:true`。这是实际统计的标准请求选项，不推定任意第三方中转必然支持；[AI SDK 官方文档](https://ai-sdk.dev/providers/openai-compatible-providers)、[DeepSeek API](https://api-docs.deepseek.com/api/create-chat-completion/)、[百炼流式文档](https://help.aliyun.com/zh/model-studio/stream) 明确此机制，百炼兼容接口默认不返回流式用量。实际本地 HTTP fixture 仅在收到此参数时返回末尾 usage；另外真实测试服务拒绝该参数或仍不返回 usage 时，仅一次请求并安全暂停，不降级或重试，不假造数据。
 - 每次请求采用独立本地 ID，所有模型开始/结束/意图/检查点关联；同一 SDK step ID 重复不会漏记。累计 Token 仅使用完整实际供应商用量，不向 output 再加 reasoning；输入/输出缺一时 SDK 可能合成 total，因此总量显示未知并阻止进一步请求。正常 stop 不需再请求且无待执行工具时可以结束；已发请求后未知用量不再允许手动或自动发新请求，已有批准效果与检查点保留，此时应核实并放弃后新建明确任务。此项是为了安全有意收紧旧版可按缺失用量恢复的行为。
 - 单次输出上限保留配置默认 32768，按剩余 Run Token、已声明窗口与本地实际请求输入估计取较小可用值；未知模型能力不根据名称猜测。auto 表示无独立配置输出上限，但仍受累计/已知窗口限制。估计不是精确供应商 tokenizer；供应商可有协议/计费差异。存在有效且有权限读取的安全 Compact 快照才复用，不能静默压缩用户、工具、审批链；无法安全投影即暂停。
 - Steps 以实际请求（包括已明确拒绝的 429）累计，不随 SDK 重启而重置。活跃时间累计已持久化运行区间，明确人工等待排除，失去进程且无终点的间隔保守计入；取消/超时信号跨自动段。既有经批准的独立只读子 Agent 是不同 Run，各自额度，不宣称父 Run 汇总支付上限。原系统只有费用估算，没有独立费用硬预算配置；没有新增或虚构此配置。
@@ -42,10 +44,10 @@ SDK 只在允许的 finish reason 下运行客户端工具；截断产生的无�
 | --- | --- |
 | Node / pnpm / SQLite | Node 22.23.2、pnpm 11.25.0；原生 SQLite 3.51.3 |
 | 冻结安装 | `CI=true pnpm install --frozen-lockfile` 通过，依赖与 lockfile 不变 |
-| 格式 / 类型 / Lint / 构建 | `pnpm check` 通过；最终 CLI 历史及文案调整另行全仓格式/类型/Lint 和真实 CLI 专项通过 |
-| Vitest | 45 个测试文件、174/174 通过（原 154），主要新增真实协议边界的参数化必要用例 |
+| 格式 / 类型 / Lint / 构建 | `pnpm check` 通过；最终 Provider 补充及 CLI 历史均包含在完整 check，另有真实 CLI 专项通过 |
+| Vitest | 45 个测试文件、176/176 通过（原 154），主要新增真实协议边界的参数化必要用例 |
 | 确定性 Agent Eval | 9/9，原 Eval 的异常恢复场景明确使用已报告 usage 的异常 finish；验证三请求、三个唯一 ID、累计 15 Token；未知请求被阻断由核心负向回归覆盖 |
-| Playwright | 56/56（原 54），真实 Chromium 连实际 Hono/SQLite 服务，2.7 分钟；核心对话/续接 4/4 重跑截图 |
+| Playwright | 56/56（原 54），真实 Chromium 连实际 Hono/SQLite 服务，2.6 分钟；核心对话/续接 4/4 重跑截图 |
 | 实际 CLI | `pnpm chat` 兼容 HTTP 三轮含工具、多轮上下文与自动续接，实际共 5 请求；交互/非交互历史重开不显示内部伪用户标记，2/2 专项通过 |
 | 安全隔离 | 普通环境缺少符合要求的 Bubblewrap，既有 fail-closed 测试通过；本次不修改隔离能力或宿主权限 |
 
@@ -64,6 +66,6 @@ SDK 只在允许的 finish reason 下运行客户端工具；截断产生的无�
 
 ## 限制与交付
 
-真实供应商的 maxOutputTokens 参数映射、原生搜索、签名推理、多模态计费可能有差异；没有测试任何真实用户模型请求，不能声称所有模型都遵守估计或同样继续生成。自动续接仅是一项有界的 length 处理，不是无限任务规划或外部效果重试机制。未知/不合法历史或预算不足时仍可能需要人工操作。已发生在外部工具与数据库事务之间的不确定副作用保持待核实。没有历史迁移、备份、修复用户真实数据或 Release。
+真实供应商的 maxOutputTokens 参数映射、原生搜索、签名推理、多模态计费可能有差异；某些不完全兼容的中转可能拒绝标准 usage 请求，此时不擅自二次请求或自动降级。没有测试任何真实用户模型请求，不能声称所有模型都遵守估计或同样继续生成。自动续接仅是一项有界的 length 处理，不是无限任务规划或外部效果重试机制。未知/不合法历史或预算不足时仍可能需要人工操作。已发生在外部工具与数据库事务之间的不确定副作用保持待核实。没有历史迁移、备份、修复用户真实数据或 Release。
 
 PR：[oyjt/agent-workbench #21](https://github.com/oyjt/agent-workbench/pull/21)；[完整分支提交](https://github.com/oyjt/agent-workbench/commits/fix/agent-auto-continuation)。最终 Commit 与远端 CI 链接以 PR 实际 Head/Checks 为准；PR 不自行合并、不发布 Release，等待用户确认。
