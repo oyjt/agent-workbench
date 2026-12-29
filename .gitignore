@@ -16,3 +16,8 @@ playwright-report/
 .workflow-data/
 .well-known/
 audit-workflow-manifest.json
+
+# 基准生成结果（原历史原始样本保留在 Git 固定提交）
+/benchmarks/results.json
+/benchmarks/history-results.json
+/history-benchmark-result.json

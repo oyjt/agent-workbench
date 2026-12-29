@@ -6,6 +6,7 @@
 - 同一脚本 `benchmarks/history-benchmark.ts`，100 / 1,000 / 5,000 条**原始模型消息**：每 10 条含有效附件元数据及文本、Markdown、代码片段、真实工具调用与结果结构；工具结果大小周期变化，合并为 90 / 900 / 4,500 条可见历史。每组独立干净浏览器 Context 重复 3 次，报告中位数。
 - 同一执行环境：Node 22.23.2、SQLite 3.51.3、Chromium 158.0.8127.0；Linux 6.18.64 x64、9 逻辑 CPU、9.73 GiB 内存；1440×900。真实 Hono、SQLite、浏览器与本地 HTTP fixture，模型调用数 0；无真实服务商计费或用户资料。
 - 重现：先 `pnpm build:web`，再 `CHROMIUM_PATH=/path/to/chromium AW_E2E_PORT=3237 AW_HISTORY_REPORT=/tmp/history-results.json node benchmarks/history-benchmark.ts`。默认重复 3 次；隔离的临时数据库会在测试结束后清理。
+- 原始基线与优化样本：[固定 Git 提交保存的历史 JSON](https://github.com/oyjt/agent-workbench/blob/38581f26321220788675b8162a901752e15a8a97/benchmarks/history-results.json)。该历史产物不再随当前代码检出；重跑结果仍按上面的输出参数保存。
 - 首次可视耗时：浏览器导航启动到指定最后一个实际消息可见；API 数据量为该页面初始稳定后的所有 API 响应**解码后字节**之和（不是线上的压缩流量）。总请求包含静态资源；DOM 节点为消息容器内部节点。滚动为 48 帧固定步长 rAF 的 p95。早页耗时为点击到 DOM 条数增加、再等待两帧；锚点为同一原消息的垂直视口位移。
 
 ## 前后实测（每组 3 次）

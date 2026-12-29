@@ -1,6 +1,6 @@
 # Harness Cache Benchmark（本地可重复实验）
 
-运行方式：`pnpm benchmark`（Node 24、AI SDK 7.1.20，完全本地 MockLanguageModelV4，无网络、无计费）。基线代码版本：`4c15c5c5cf1ff80971a139d20ad8068acbfc3ffc`。详见 [实验源码](../../benchmarks/cache-benchmark.ts) 与 [逐场景结果](../../benchmarks/results.json)。
+运行方式：`pnpm benchmark`（Node 24、AI SDK 7.1.20，完全本地 MockLanguageModelV4，无网络、无计费）。基线代码版本：`4c15c5c5cf1ff80971a139d20ad8068acbfc3ffc`。详见 [实验源码](../../benchmarks/cache-benchmark.ts) 与 [该次逐场景历史原始结果](https://github.com/oyjt/agent-workbench/blob/0ef6a41876eec1580260c09b0be6dd9e89eaac9d/benchmarks/results.json)。
 
 ## 方法
 
@@ -36,6 +36,6 @@ Playwright 使用 158 系列 Chromium、本地模型 HTTP 服务、临时 SQLite
 
 ## 生产改造回归（Phase 3）
 
-求和演示工具已从产品删除。本次将 Benchmark 的纯模拟工具替换为固定时间 fixture，保持 8×7 个场景与真实 SDK loop。此次数据不可与上一版跨实验直接比较：本次基线模拟输入 333,517，组合 21,964；平均暴露工具 21.00 → 2.09；56/56 通过。模拟缓存命中率 80.32% → 75.69%。当前 results.json 保存这一轮实测，依然不代表真实 Provider 缓存/成本。
+求和演示工具已从产品删除。本次将 Benchmark 的纯模拟工具替换为固定时间 fixture，保持 8×7 个场景与真实 SDK loop。此次数据不可与上一版跨实验直接比较：本次基线模拟输入 333,517，组合 21,964；平均暴露工具 21.00 → 2.09；56/56 通过。模拟缓存命中率 80.32% → 75.69%。该轮[历史原始结果](https://github.com/oyjt/agent-workbench/blob/656b292853255008e6c9ced1dd0a745fc3f4f0c4/benchmarks/results.json)与此表对应；[最后纳入版本控制的后续实验结果](https://github.com/oyjt/agent-workbench/blob/38581f26321220788675b8162a901752e15a8a97/benchmarks/results.json)亦保留在固定 Git 提交中，二者不是同一采样；运行 benchmark 会生成本地 `benchmarks/results.json`，不纳入版本控制。仍不代表真实 Provider 缓存/成本。
 
 > v1.0 注：历史 benchmark 的 compaction/combined 变体保留旧实验算法（含截断旧助手文字），用于同一 fixture 的前后对比，并不代表当前生产手动压缩；产品仅归档大型已完成工具输出，不会截断决定文本。
