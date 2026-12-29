@@ -355,51 +355,68 @@ scenario('Eval 代码：实际文件修改审批前零写入，批准后版本�
   }
 })
 
-scenario('Eval 长任务：真实计划检查点、请求失败、关闭重开后继续且不重放', 'sdk-mock', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'aw-eval-run-')),
-    db = join(dir, 'db.sqlite')
-  let store = new AppStore(db),
-    calls = 0
-  const plan = [
-    { id: 'read', title: '核对需求', status: 'succeeded' },
-    { id: 'verify', title: '验证结果', status: 'pending' },
-  ]
-  try {
-    store.ensureSession(session, 'scope')
-    const run = store.start(session, '完成多步任务')
-    const model = new MockLanguageModelV4({
-      doStream: async () => {
-        if (++calls > 1) throw Error('测试连接中断')
-        return streamCall('update_plan', { items: plan }, 'plan')
-      },
-    })
-    expect((await streamChat(store, run, model, isolated, 64000, () => {})).status).toBe('paused')
-    expect(store.plan(run.id)).toEqual(plan)
-    expect(store.history(session)).toEqual([])
-    store.close()
-    store = new AppStore(db)
-    const next = store.claim(session)
-    expect(next.id).toBe(run.id)
-    expect(JSON.stringify(next.messages)).toContain('tool-result')
-    expect(
-      (
-        await streamChat(
-          store,
-          next,
-          new MockLanguageModelV4({ doStream: async () => streamReply() }),
-          isolated,
-          64000,
-          () => {}
-        )
-      ).status
-    ).toBe('completed')
-    expect(store.events(session, run.id).filter((e) => e.type === 'plan.updated')).toHaveLength(1)
-    return runUsage(store, session)
-  } finally {
-    store.close()
-    await rm(dir, { recursive: true, force: true })
+scenario(
+  'Eval 长任务：真实计划检查点、已报告用量的异常结束、关闭重开后继续且不重放',
+  'sdk-mock',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aw-eval-run-')),
+      db = join(dir, 'db.sqlite')
+    let store = new AppStore(db),
+      calls = 0
+    const plan = [
+      { id: 'read', title: '核对需求', status: 'succeeded' },
+      { id: 'verify', title: '验证结果', status: 'pending' },
+    ]
+    try {
+      store.ensureSession(session, 'scope')
+      const run = store.start(session, '完成多步任务')
+      const model = new MockLanguageModelV4({
+        doStream: async () => {
+          if (++calls > 1)
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'text-start', id: 'partial' },
+                  { type: 'text-delta', id: 'partial', delta: '本步未正常完成' },
+                  { type: 'text-end', id: 'partial' },
+                  { type: 'finish', finishReason: { unified: 'other', raw: 'other' }, usage },
+                ],
+              }),
+            }
+          return streamCall('update_plan', { items: plan }, 'plan')
+        },
+      })
+      expect((await streamChat(store, run, model, isolated, 64000, () => {})).status).toBe('paused')
+      expect(store.plan(run.id)).toEqual(plan)
+      expect(store.history(session)).toEqual([])
+      store.close()
+      store = new AppStore(db)
+      const next = store.claim(session)
+      expect(next.id).toBe(run.id)
+      expect(JSON.stringify(next.messages)).toContain('tool-result')
+      expect(
+        (
+          await streamChat(
+            store,
+            next,
+            new MockLanguageModelV4({ doStream: async () => streamReply() }),
+            isolated,
+            64000,
+            () => {}
+          )
+        ).status
+      ).toBe('completed')
+      expect(store.events(session, run.id).filter((e) => e.type === 'plan.updated')).toHaveLength(1)
+      expect(store.modelCalls(session)).toHaveLength(3)
+      expect(new Set(store.modelCalls(session).map((c) => c.id)).size).toBe(3)
+      expect(store.usage(session).turn.totals.totalTokens).toBe(15)
+      return runUsage(store, session)
+    } finally {
+      store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
   }
-})
+)
 
 scenario(
   'Eval 异常恢复：子进程提交副作用后崩溃，未知结果禁止盲重放',

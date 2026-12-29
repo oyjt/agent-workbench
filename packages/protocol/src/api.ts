@@ -4,7 +4,14 @@ import type { ContextChange, RequestContextEstimate } from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
-import type { PlanItem, RunSummary, JobSummary } from './run.ts'
+import type {
+  PlanItem,
+  RunSummary,
+  JobSummary,
+  RunPauseReason,
+  RunBudgetReason,
+  ContinuationMetadata,
+} from './run.ts'
 export const reasoningEffortSchema = z.enum([
   'none',
   'minimal',
@@ -292,7 +299,15 @@ export type Session = SessionMeta & {
   history: Entry[]
   historyPage?: HistoryPageInfo
   resumeTools?: Approval[]
-  state: { status: string; id?: string; approvals?: Approval[]; truncated?: boolean }
+  state: {
+    status: string
+    id?: string
+    approvals?: Approval[]
+    truncated?: boolean
+    reason?: RunPauseReason
+    budgetReason?: RunBudgetReason
+    autoContinuation?: ContinuationMetadata['continuation']
+  }
   responseVersions?: { sessions: string[]; origin: { session: string; messageIndex: number } }
   usage: Usage
   plan?: PlanItem[]

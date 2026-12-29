@@ -24,6 +24,7 @@ import { streamChat, contextForTurn } from '@agent-workbench/core/agent/chat'
 import { runLimits } from '@agent-workbench/core/agent/limits'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { openStore, type Approval } from '@agent-workbench/core/storage/index'
+import { actualUser } from '@agent-workbench/core/storage/history-projection'
 import { sessionScope, modelBinding } from '@agent-workbench/core/storage/scope'
 
 const help =
@@ -61,7 +62,7 @@ async function main() {
       for (const message of store.history(
         values.session || process.env.AGENT_SESSION || 'default'
       )) {
-        if (message.role === 'user' || message.role === 'assistant') {
+        if (actualUser(message) || message.role === 'assistant') {
           const text =
             typeof message.content === 'string'
               ? message.content
@@ -245,7 +246,7 @@ async function main() {
         if (input === '/exit') break
         if (input === '/history') {
           for (const message of store.history(session)) {
-            if (message.role !== 'user' && message.role !== 'assistant') continue
+            if (!actualUser(message) && message.role !== 'assistant') continue
             const text =
               typeof message.content === 'string'
                 ? message.content

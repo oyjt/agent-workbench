@@ -42,9 +42,10 @@ export function modelWithRecovery(
   model: LanguageModel,
   store: AppStore,
   run: ChatRun,
-  enabled: boolean
+  enabled: boolean,
+  beforeRetry?: () => void
 ): LanguageModel {
-  if (!enabled || typeof model === 'string') return model
+  if (typeof model === 'string') return model
   return wrapLanguageModel({
     model,
     middleware: {
@@ -53,13 +54,11 @@ export function modelWithRecovery(
         try {
           return await doStream()
         } catch (error) {
-          if (
-            !APICallError.isInstance(error) ||
-            error.statusCode !== 429 ||
-            error.isRetryable === false ||
-            params.abortSignal?.aborted
-          )
+          if (!APICallError.isInstance(error) || error.statusCode !== 429) throw error
+          if (!enabled || error.isRetryable === false || params.abortSignal?.aborted) {
+            store.rejectRateLimitedModelCall(run)
             throw error
+          }
           // 供应商 Retry-After 较长则交给用户显式恢复，而非等待或违反限流指令。
           const headers = Object.fromEntries(
             Object.entries(error.responseHeaders ?? {}).map(([key, value]) => [
@@ -85,12 +84,17 @@ export function modelWithRecovery(
               /^\d+$/.test(headers['retry-after-ms']) ? Number(headers['retry-after-ms']) : NaN
             )
           const wait = Math.max(...waits)
-          if (!Number.isFinite(wait) || wait > 2000 || !store.claimRateLimitRetry(run.id))
+          if (!Number.isFinite(wait) || wait > 2000 || !store.claimRateLimitRetry(run.id)) {
+            store.rejectRateLimitedModelCall(run)
             throw error
+          }
+          let retryIssued = false
           try {
             await delay(Math.max(0, wait), undefined, { signal: params.abortSignal })
             params.abortSignal?.throwIfAborted()
+            beforeRetry?.()
             store.beginRateLimitRetryRequest(run.id)
+            retryIssued = true
             const response = await doStream()
             store.recordRecovery(run.id, {
               cause: 'provider_rate_limit',
@@ -99,6 +103,8 @@ export function modelWithRecovery(
             })
             return response
           } catch (next) {
+            if (!retryIssued || (APICallError.isInstance(next) && next.statusCode === 429))
+              store.rejectRateLimitedModelCall(run)
             store.recordRecovery(run.id, {
               cause: recoveryCause(next),
               strategy: 'retry',

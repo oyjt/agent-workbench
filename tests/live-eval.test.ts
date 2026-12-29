@@ -49,7 +49,7 @@ it('真实评测入口未确认不请求、尊重权限与预算、严格验证�
     AGENT_PERMISSIONS: JSON.stringify({ tools: { '*': 'deny' } }),
     AGENT_MAX_OUTPUT_TOKENS: '64',
     AGENT_MAX_STEPS: '1',
-    AGENT_RUN_MAX_TOKENS: '200',
+    AGENT_RUN_MAX_TOKENS: '4096',
     AGENT_PRESET: 'general',
   }
   const invoke = (args: string[]) =>

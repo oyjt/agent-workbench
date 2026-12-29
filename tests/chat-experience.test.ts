@@ -1,4 +1,8 @@
 import { expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { createModel, modelReasoning } from '@agent-workbench/core/providers/index'
@@ -51,6 +55,7 @@ it('真实兼容 SDK：按声明发送 DeepSeek thinking，普通对话无本地
     expect(provider.body()).toMatchObject({
       thinking: { type: 'enabled' },
       reasoning_effort: 'high',
+      stream_options: { include_usage: true },
     })
     expect(provider.body().tools ?? []).toEqual([])
     expect(executions).toBe(0)
@@ -70,27 +75,15 @@ it('真实兼容 SDK：按声明发送 DeepSeek thinking，普通对话无本地
           modelConfig: actual,
         })
       ).status
-    ).toBe('paused')
-    expect(store.state('chat')).toMatchObject({
-      status: 'paused',
-      truncated: true,
-      id: truncated.id,
-    })
-    expect(provider.body()).toMatchObject({ thinking: { type: 'disabled' } })
-    expect(provider.body()).not.toHaveProperty('reasoning_effort')
-    expect(store.sessionMessages('chat').some((m) => JSON.stringify(m).includes('前半部分'))).toBe(
-      true
-    )
-    const resumed = store.claim('chat')
-    expect(resumed.id).toBe(truncated.id)
-    expect(store.turnOptions(resumed.id)).toEqual({ chatMode: 'chat', reasoning: 'none' })
-    expect(
-      (
-        await streamChat(store, resumed, model, env, 64000, () => {}, undefined, {
-          modelConfig: actual,
-        })
-      ).status
     ).toBe('completed')
+    expect(store.autoContinuationCount(truncated.id)).toBe(1)
+    expect(store.state('chat')).toMatchObject({ status: 'idle' })
+    expect(store.turnOptions(truncated.id)).toEqual({ chatMode: 'chat', reasoning: 'none' })
+    expect(provider.body()).toMatchObject({
+      thinking: { type: 'disabled' },
+      stream_options: { include_usage: true },
+    })
+    expect(provider.body()).not.toHaveProperty('reasoning_effort')
     const history = visibleHistory(store.history('chat'))
     expect(
       history.filter((entry) => entry.role === 'user' && entry.text === '截断测试')
@@ -149,15 +142,10 @@ it('已审批工具结果与截断续写：原 Run 只执行一次副作用，�
     const approval = store.pending(run.id)[0]
     store.decide('agent', approval.id, true)
     const resumed = store.claim('agent')
-    expect((await streamChat(store, resumed, model, env, 64000, () => {})).status).toBe('paused')
-    expect(store.state('agent')).toMatchObject({ status: 'paused', truncated: true, id: run.id })
-    expect(effects).toBe(1)
+    expect((await streamChat(store, resumed, model, env, 64000, () => {})).status).toBe('completed')
+    expect(store.autoContinuationCount(run.id)).toBe(1)
     expect(store.pending(run.id)).toHaveLength(0)
-    const continued = store.claim('agent')
     expect(store.isContinuation(run.id)).toBe(true)
-    expect((await streamChat(store, continued, model, env, 64000, () => {})).status).toBe(
-      'completed'
-    )
     expect(provider.body().tools ?? []).toEqual([])
     expect(effects).toBe(1)
     expect(store.hasUnknown(run.id)).toBe(false)
@@ -168,3 +156,309 @@ it('已审批工具结果与截断续写：原 Run 只执行一次副作用，�
     await provider.close()
   }
 }, 30000)
+
+it('同一 Run 最多续接两次，第三次暂停，手动继续不重置持久化计数', async () => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const config = {
+    provider: 'compatible' as const,
+    model: 'mock',
+    baseURL: provider.url,
+    apiKey: 'fixture-only',
+  }
+  const model = createModel(config),
+    env = { tools: {}, policy: {}, close: async () => {} }
+  try {
+    store.ensureSession('triple', 'scope')
+    const run = store.start('triple', '连续三次输出上限', undefined, 'off', { chatMode: 'chat' })
+    const parts: string[] = []
+    const observed: number[] = []
+    expect(
+      (
+        await streamChat(store, run, model, env, 64000, (p) => parts.push(p.type), undefined, {
+          onAutoContinuation: (count) => {
+            expect(store.state('triple')).toMatchObject({
+              status: 'running',
+              autoContinuation: { run: run.id, count, max: 2 },
+            })
+            observed.push(count)
+            throw Error('模拟断开 UI，已保存续接不受通知影响')
+          },
+        })
+      ).status
+    ).toBe('paused')
+    expect(observed).toEqual([1, 2])
+    expect(store.autoContinuationCount(run.id)).toBe(2)
+    expect(store.modelCalls('triple').filter((c) => c.run === run.id)).toHaveLength(3)
+    expect(parts.filter((p) => p === 'start')).toHaveLength(1)
+    expect(parts.filter((p) => p === 'finish')).toHaveLength(1)
+    expect(store.state('triple')).toMatchObject({
+      status: 'paused',
+      truncated: true,
+      id: run.id,
+      reason: 'length',
+    })
+    expect(store.state('triple').autoContinuation).toBeUndefined()
+    const calls = store.events('triple', run.id).filter((e) => e.type === 'run.auto_continued')
+    expect(calls.map((c) => (c.data as { count: number }).count)).toEqual([1, 2])
+    const claimed = store.claim('triple')
+    expect(store.state('triple').autoContinuation).toBeUndefined()
+    expect((await streamChat(store, claimed, model, env, 64000, () => {})).status).toBe('completed')
+    expect(store.autoContinuationCount(run.id)).toBe(2)
+    expect(
+      visibleHistory(store.history('triple'))
+        .filter((e) => e.role === 'assistant')
+        .map((e) => e.text)
+    ).toEqual(['正文片段 1', '正文片段 2', '正文片段 3', '正文片段 4'])
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+it.each(['无效', '合法'])('真实 SDK length 参数截断%s，未执行意图仅重新生成一次', async (kind) => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const config = {
+    provider: 'compatible' as const,
+    model: 'mock',
+    baseURL: provider.url,
+    apiKey: 'fixture-only',
+  }
+  const model = createModel(config)
+  let executions = 0
+  const env = {
+    tools: {
+      current_time: tool({
+        description: '仅合成计数',
+        inputSchema: z.object({ label: z.string() }),
+        execute: () => ({ count: ++executions }),
+      }),
+    },
+    policy: {},
+    close: async () => {},
+  }
+  try {
+    store.ensureSession('partial', 'scope')
+    const run = store.start('partial', '参数截断' + kind, undefined, 'off')
+    const result = await streamChat(store, run, model, env, 64000, () => {})
+    expect(result.status, result.message).toBe('completed')
+    expect(executions).toBe(1)
+    expect(store.autoContinuationCount(run.id)).toBe(1)
+    const calls = store.modelCalls('partial')
+    expect(calls).toHaveLength(3)
+    expect(new Set(calls.map((c) => c.id)).size).toBe(3)
+    expect(calls.every((c) => c.usage?.totalTokens === 120)).toBe(true)
+    expect(
+      store.events('partial', run.id).find((e) => e.type === 'run.auto_continued')?.data
+    ).toMatchObject({ mode: 'replan' })
+    const entries = visibleHistory(store.history('partial'))
+    expect(entries.filter((e) => e.role === 'tool' && e.toolName === 'current_time')).toHaveLength(
+      1
+    )
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+
+it('实际 length 时已有工具审批优先，不自动执行或绕过', async () => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const config = {
+    provider: 'compatible' as const,
+    model: 'mock',
+    baseURL: provider.url,
+    apiKey: 'fixture-only',
+  }
+  let executions = 0
+  const env = {
+    tools: {
+      current_time: tool({
+        description: '审批计数',
+        inputSchema: z.object({ label: z.string() }),
+        execute: () => ++executions,
+      }),
+    },
+    policy: { tools: { current_time: 'ask' as const } },
+    close: async () => {},
+  }
+  try {
+    store.ensureSession('ask', 'scope')
+    const run = store.start('ask', '参数截断审批', undefined, 'off')
+    expect((await streamChat(store, run, createModel(config), env, 64000, () => {})).status).toBe(
+      'awaiting'
+    )
+    expect(executions).toBe(0)
+    expect(store.pending(run.id)).toHaveLength(1)
+    expect(store.autoContinuationCount(run.id)).toBe(0)
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+it('真实子进程退出后的同一 Run 保留自动续接计数、所有权及原始输出', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-continuation-crash-')),
+    path = join(dir, 'run.sqlite')
+  const provider = await startWebModel()
+  const moduleUrl = new URL('../packages/core/src/storage/index.ts', import.meta.url).href
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+ const {AppStore}=await import(${JSON.stringify(moduleUrl)})
+ const store=new AppStore(process.argv[1])
+ store.ensureSession('crash','scope')
+ const run=store.start('crash','截断测试',undefined,'off',{chatMode:'chat'})
+ store.attempt(run)
+ const prepared=store.prepareLengthContinuation(run,[...run.messages,{role:'assistant',content:'前半部分'}],[],false)
+ const next=store.autoContinue(run,prepared)
+ if(!next||store.autoContinuationCount(run.id)!==1) process.exit(99)
+ let blocked=false
+ const other=new AppStore(process.argv[1]);try{other.claim('crash')}catch{blocked=true}finally{other.close()}
+ if(!blocked)process.exit(98)
+ store.ensureSession('fenced','scope')
+ const interrupted=store.start('fenced','未完成末段')
+ store.attempt(interrupted)
+ store.beginModelCall(interrupted,{callId:'length-call',provider:'fixture',modelId:'fixture',toolCount:1})
+ const usage=Object.fromEntries(['inputTokens','outputTokens','cachedInputTokens','cacheReadTokens','cacheWriteTokens','nonCachedInputTokens','reasoningTokens','totalTokens','ttftMs','durationMs','estimatedCostUsd','contextWindowTokens'].map(k=>[k,null]))
+ store.finishModelCall(interrupted,'length-call',usage,'length')
+ // 在最终安全检查点/续接事件前真实退出；即使没有执行副作用也不能重新执行不确定请求。
+ process.exit(37)
+ `,
+      path,
+    ],
+    { encoding: 'utf8', timeout: 10000 }
+  )
+  const store = new AppStore(path)
+  try {
+    expect(child.status, child.stderr).toBe(37)
+    expect(store.claim('fenced').status).toBe('reconcile')
+    expect(store.autoContinuationCount(store.activeRow('fenced')!.id as string)).toBe(0)
+    const run = store.claim('crash')
+    expect(store.autoContinuationCount(run.id)).toBe(1)
+    expect(
+      (
+        await streamChat(
+          store,
+          run,
+          createModel({
+            provider: 'compatible',
+            model: 'mock',
+            baseURL: provider.url,
+            apiKey: 'fixture-only',
+          }),
+          { tools: {}, policy: {}, close: async () => {} },
+          64000,
+          () => {}
+        )
+      ).status
+    ).toBe('completed')
+    expect(store.autoContinuationCount(run.id)).toBe(1)
+    expect(
+      visibleHistory(store.history('crash'))
+        .filter((e) => e.role === 'assistant')
+        .map((e) => e.text)
+    ).toEqual(['前半部分', '后半部分已继续'])
+  } finally {
+    store.close()
+    await provider.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+it('已有不完整 length 检查点不可经人工恢复执行未配对工具', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('unsafe', 'scope')
+    const run = store.start('unsafe', '未配对工具')
+    store.pause(run, 'length', [
+      ...run.messages,
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool-call', toolCallId: 'partial', toolName: 'current_time', input: {} },
+        ],
+      },
+    ])
+    expect(store.claim('unsafe').status).toBe('reconcile')
+    expect(store.autoContinuationCount(run.id)).toBe(0)
+  } finally {
+    store.close()
+  }
+})
+
+it.each([false, true])('回答续接正常 stop 仍核验未完成工作（客观验收：%s）', async (configured) => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  try {
+    store.ensureSession('unfinished', 'scope')
+    const run = store.start('unfinished', '截断测试', undefined, 'off')
+    store.updatePlan(run.id, [{ id: 'pending', title: '必须完成的工作', status: 'pending' }])
+    if (configured)
+      store.declareVerification(run.id, [
+        { id: 'accept', title: '应有文件', kind: 'file_exists', path: 'missing.txt' },
+      ])
+    const model = createModel({
+      provider: 'compatible',
+      model: 'fixture',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    const result = await streamChat(
+      store,
+      run,
+      model,
+      { tools: {}, policy: {}, close: async () => {} },
+      64000,
+      () => {}
+    )
+    expect(result.status, result.message).toBe('paused')
+    expect(store.autoContinuationCount(run.id)).toBe(1)
+    expect(
+      store.events('unfinished', run.id).find((e) => e.type === 'run.paused')?.data
+    ).toMatchObject({ reason: configured ? 'verification' : 'continuation-review' })
+    expect(store.events('unfinished', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+
+it.each(['不返回流式用量', '拒绝流式用量参数'])(
+  '真实兼容 HTTP %s：请求用量但安全暂停且不降级重试',
+  async (kind) => {
+    const provider = await startWebModel(),
+      store = new AppStore()
+    const model = createModel({
+      provider: 'compatible',
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    })
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    try {
+      store.ensureSession('usage-boundary', 'scope')
+      const run = store.start('usage-boundary', '截断测试 ' + kind, undefined, 'off', {
+        chatMode: 'chat',
+      })
+      const result = await streamChat(store, run, model, env, 64000, () => {})
+      expect(result.status).toBe('paused')
+      expect(provider.body()).toMatchObject({ stream_options: { include_usage: true } })
+      expect(provider.requestCount()).toBe(1)
+      expect(store.autoContinuationCount(run.id)).toBe(0)
+      expect(store.modelCalls('usage-boundary')).toHaveLength(1)
+      expect(store.usage('usage-boundary').turn.totals.totalTokens).toBeNull()
+      if (kind === '不返回流式用量') {
+        expect(store.state('usage-boundary')).toMatchObject({
+          reason: 'length',
+          budgetReason: 'budget-unknown',
+        })
+        expect(JSON.stringify(store.sessionMessages('usage-boundary'))).toContain('前半部分')
+      }
+    } finally {
+      store.close()
+      await provider.close()
+    }
+  }
+)

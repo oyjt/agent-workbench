@@ -47,6 +47,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   modelMessageSchema,
+  validateModelMessages,
   type ModelMessage,
   type ToolApprovalResponse,
   type UserContent,
@@ -54,6 +55,12 @@ import {
 import { z } from 'zod'
 import {
   planSchema,
+  runPauseReasonSchema,
+  runBudgetReasonSchema,
+  continuationMetadataSchema,
+  type ContinuationMetadata,
+  type RunPauseReason,
+  type RunBudgetReason,
   verificationConditionsSchema,
   verificationConditionSchema,
   type VerificationSummary,
@@ -705,17 +712,54 @@ export class AppStore {
     const row = this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session)
     return row ? String(row.hash) : undefined
   }
-  state(session: string) {
+  state(session: string): {
+    status: Status | 'idle'
+    id?: string
+    approvals?: Approval[]
+    truncated?: boolean
+    reason?: RunPauseReason
+    budgetReason?: RunBudgetReason
+    autoContinuation?: ContinuationMetadata['continuation']
+  } {
     const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
     const storedStatus = z.enum(statuses).parse(row.status)
     const status = storedStatus === 'running' && !isProcessAlive(row.pid) ? 'paused' : storedStatus
     const id = String(row.id)
+    const pause = ['paused', 'reconcile'].includes(storedStatus)
+      ? this.db
+          .prepare('SELECT data FROM run_events WHERE run=? AND type=? ORDER BY id DESC LIMIT 1')
+          .get(id, 'run.' + storedStatus)
+      : undefined
+    const raw = pause ? JSON.parse(String(pause.data)) : {}
+    const reason = runPauseReasonSchema.safeParse(raw?.reason)
+    const budgetReason = runBudgetReasonSchema.safeParse(raw?.budgetReason)
+    const automatic =
+      status === 'running'
+        ? this.db
+            .prepare(
+              "SELECT type,data FROM run_events WHERE run=? AND type IN ('run.auto_continued','run.resumed') ORDER BY id DESC LIMIT 1"
+            )
+            .get(id)
+        : undefined
+    const progress = continuationMetadataSchema.safeParse({
+      continuation: {
+        run: id,
+        count:
+          automatic?.type === 'run.auto_continued'
+            ? JSON.parse(String(automatic.data)).count
+            : undefined,
+        max: 2,
+      },
+    })
     return {
       status,
       id,
       approvals: this.pending(id),
       truncated: status === 'paused' && this.truncated(id),
+      ...(reason.success ? { reason: reason.data } : {}),
+      ...(budgetReason.success ? { budgetReason: budgetReason.data } : {}),
+      ...(progress.success ? { autoContinuation: progress.data.continuation } : {}),
     }
   }
   start(
@@ -814,7 +858,14 @@ export class AppStore {
       this.db
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(run.id)
+      // 长度结束已持久化，但安全末段尚未提交时，绝不能把不完整工具链交给 SDK。
+      const uncommittedLength = this.db
+        .prepare(
+          "SELECT 1 FROM run_events e WHERE e.run=? AND e.type='model.finished' AND json_extract(e.data,'$.finishReason')='length' AND NOT EXISTS(SELECT 1 FROM run_events boundary WHERE boundary.run=e.run AND boundary.id>e.id AND (boundary.type IN ('model.finished','run.auto_continued','run.awaiting','run.completed') OR (boundary.type='run.paused' AND json_extract(boundary.data,'$.reason')='length'))) LIMIT 1"
+        )
+        .get(run.id)
       if (
+        uncommittedLength ||
         run.status === 'reconcile' ||
         this.hasUnknown(run.id) ||
         this.hasOrphanEffect(run.id, run.messages)
@@ -834,6 +885,24 @@ export class AppStore {
       if (approvals.some((a) => a.decision === undefined)) return { ...run, status: 'awaiting' }
       let messages = run.messages
       const continuation = this.truncated(run.id)
+      if (
+        continuation &&
+        !validateModelMessages({
+          messages,
+          allowTrailingPendingToolCalls: false,
+        }).valid
+      ) {
+        this.db
+          .prepare("UPDATE chat_runs SET status='reconcile',owner=NULL,pid=NULL WHERE id=?")
+          .run(run.id)
+        this.event(run.id, 'recovery.observed', {
+          cause: 'checkpoint_incomplete',
+          strategy: 'reconcile',
+          outcome: 'blocked',
+        } satisfies RecoveryObservation)
+        this.event(run.id, 'run.reconcile', { reason: 'length-unsafe' })
+        return { ...run, status: 'reconcile' }
+      }
       if (continuation) {
         // 显式恢复已截断回答；保留已检查点的产物，不能重新发起原始用户任务。
         messages = [
@@ -869,7 +938,17 @@ export class AppStore {
         strategy: 'resume',
         outcome: 'resumed',
       } satisfies RecoveryObservation)
-      this.event(run.id, 'run.resumed', continuation ? { continuation: true } : {})
+      const previousContinuation = this.continuationMode(run.id)
+      const executedAfterReplan =
+        previousContinuation === 'replan' &&
+        !!this.db.prepare('SELECT 1 FROM tool_timings WHERE run=? LIMIT 1').get(run.id)
+      this.event(
+        run.id,
+        'run.resumed',
+        continuation || (executedAfterReplan && !approvals.length)
+          ? { continuation: true, mode: 'answer' }
+          : {}
+      )
       this.updateHistoryView(session, run.id, messages)
       return { ...run, status: 'running', messages }
     })
@@ -889,13 +968,160 @@ export class AppStore {
     const value = first ? JSON.parse(String(first.data)) : {}
     return turnOptionsSchema.parse({ chatMode: value.chatMode, reasoning: value.reasoning })
   }
-  /** 长度截断后的续写只生成回答，不再注册工具；等待/取消恢复仍走原有运行逻辑。 */
-  isContinuation(run: string) {
-    return !!this.db
+  /** 自动续接事件和原始检查点同事务提交；整个过程保留当前执行所有权。 */
+  continuationMode(run: string): 'answer' | 'replan' | undefined {
+    const row = this.db
       .prepare(
-        "SELECT 1 FROM run_events WHERE run=? AND type='run.resumed' AND json_extract(data,'$.continuation')=1 LIMIT 1"
+        "SELECT type,data FROM run_events WHERE run=? AND (type='run.auto_continued' OR (type='run.resumed' AND json_extract(data,'$.continuation')=1)) ORDER BY id DESC LIMIT 1"
       )
       .get(run)
+    if (!row) return undefined
+    return JSON.parse(String(row.data)).mode === 'replan' ? 'replan' : 'answer'
+  }
+  isContinuation(run: string) {
+    return !!this.continuationMode(run)
+  }
+  autoContinuationCount(run: string) {
+    return Number(
+      this.db
+        .prepare("SELECT count(*) AS n FROM run_events WHERE run=? AND type='run.auto_continued'")
+        .get(run)?.n
+    )
+  }
+  /** 只丢弃 SDK 明确未执行的末段工具意图；保留已完成结果及任何不确定的证据。 */
+  prepareLengthContinuation(
+    run: ChatRun,
+    messages: ModelMessage[],
+    candidates: readonly string[],
+    needsReplan: boolean
+  ) {
+    this.own(run.id)
+    if (
+      this.pending(run.id).length ||
+      this.hasUnknown(run.id) ||
+      this.hasOrphanEffect(run.id, messages)
+    )
+      return null
+    const done = this.db.prepare('SELECT call_id,status FROM effects WHERE run=?').all(run.id)
+    const results = new Set(
+      messages.flatMap((m) =>
+        Array.isArray(m.content)
+          ? m.content.flatMap((p) => (p.type === 'tool-result' ? [p.toolCallId] : []))
+          : []
+      )
+    )
+    if (done.some((r) => r.status !== 'done' || !results.has(String(r.call_id)))) return null
+    const generated = messages.slice(run.messages.length)
+    const removed = new Set(candidates)
+    const callIds = new Set<string>()
+    for (const m of generated)
+      if (Array.isArray(m.content))
+        for (const part of m.content) {
+          if (part.type === 'tool-call') {
+            if (
+              callIds.has(part.toolCallId) ||
+              (part.providerExecuted && removed.has(part.toolCallId))
+            )
+              return null
+            callIds.add(part.toolCallId)
+            if (!results.has(part.toolCallId) && !removed.has(part.toolCallId)) return null
+          }
+          if (part.type === 'tool-approval-request' && removed.has(part.toolCallId)) return null
+        }
+    for (const id of removed) {
+      if (
+        !callIds.has(id) ||
+        done.some((r) => r.call_id === id) ||
+        this.db
+          .prepare('SELECT 1 FROM tool_timings WHERE run=? AND call_id=? LIMIT 1')
+          .get(run.id, id) ||
+        this.db
+          .prepare('SELECT 1 FROM chat_approvals WHERE run=? AND call_id=? LIMIT 1')
+          .get(run.id, id)
+      )
+        return null
+    }
+    const latestUser = messages.findLastIndex(
+      (m) =>
+        m.role === 'user' &&
+        !(typeof m.content === 'string' && m.content.startsWith('[Workbench 续写]'))
+    )
+    const completedTool = messages
+      .slice(latestUser + 1)
+      .some(
+        (m) =>
+          Array.isArray(m.content) &&
+          m.content.some((p) => p.type === 'tool-result' && !removed.has(p.toolCallId))
+      )
+    // 仅在本轮尚无执行结果时允许重新规划；已执行任务只能续写回答。
+    const mode =
+      needsReplan && !completedTool && !done.length ? ('replan' as const) : ('answer' as const)
+    if (removed.size && mode !== 'replan') return null
+    const cleaned = [
+      ...messages.slice(0, run.messages.length),
+      ...generated.flatMap<ModelMessage>((m) => {
+        if (m.role === 'assistant' && Array.isArray(m.content)) {
+          const content = m.content.filter(
+            (p) => p.type !== 'tool-call' || !removed.has(p.toolCallId)
+          )
+          return content.length ? [{ ...m, content }] : []
+        }
+        if (m.role === 'tool') {
+          const content = m.content.filter(
+            (p) => p.type !== 'tool-result' || !removed.has(p.toolCallId)
+          )
+          return content.length ? [{ ...m, content }] : []
+        }
+        return [m]
+      }),
+    ]
+    const parsed = messageSchema.parse(cleaned)
+    if (
+      !validateModelMessages({
+        messages: parsed,
+        allowTrailingPendingToolCalls: false,
+      }).valid
+    )
+      return null
+    return { messages: parsed, mode, removed: [...removed] }
+  }
+  autoContinue(
+    run: ChatRun,
+    prepared: NonNullable<ReturnType<AppStore['prepareLengthContinuation']>>
+  ) {
+    return this.transaction(() => {
+      this.own(run.id)
+      const count = this.autoContinuationCount(run.id)
+      if (
+        count >= 2 ||
+        this.pending(run.id).length ||
+        this.hasUnknown(run.id) ||
+        this.hasOrphanEffect(run.id, prepared.messages) ||
+        this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status!='done' LIMIT 1").get(run.id)
+      )
+        return undefined
+      const messages: ModelMessage[] = [
+        ...prepared.messages,
+        {
+          role: 'user',
+          content:
+            prepared.mode === 'replan'
+              ? '[Workbench 续写] 单次输出截断，请拆分剩余任务，重新生成未执行的工具参数；不要重复已完成工作。'
+              : '[Workbench 续写] 请从上一条被截断的回答继续，不重复已生成内容，不重放历史工具。',
+        },
+      ]
+      this.db
+        .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
+        .run(JSON.stringify(messages), run.id)
+      this.event(run.id, 'run.auto_continued', {
+        count: count + 1,
+        mode: prepared.mode,
+        reason: 'length',
+        discardedUnexecuted: prepared.removed.length,
+      })
+      this.updateHistoryView(run.session, run.id, messages)
+      return { ...run, messages }
+    })
   }
   private truncated(run: string) {
     const latest = this.db
@@ -1190,7 +1416,8 @@ export class AppStore {
     run: ChatRun,
     reason?: string,
     finalCheckpoint?: ModelMessage[],
-    recovery?: RecoveryObservation
+    recovery?: RecoveryObservation,
+    budgetReason?: string
   ) {
     this.transaction(() => {
       this.own(run.id)
@@ -1204,6 +1431,7 @@ export class AppStore {
         .prepare("UPDATE effects SET status='unknown' WHERE run=? AND status='executing'")
         .run(run.id)
       const state =
+        reason === 'length-unsafe' ||
         this.hasUnknown(run.id) ||
         this.hasOrphanEffect(
           run.id,
@@ -1223,7 +1451,10 @@ export class AppStore {
           outcome: 'blocked',
         } satisfies RecoveryObservation)
       else if (recovery) this.event(run.id, 'recovery.observed', recovery)
-      this.event(run.id, 'run.' + state, reason ? { reason } : {})
+      this.event(run.id, 'run.' + state, {
+        ...(reason ? { reason } : {}),
+        ...(budgetReason ? { budgetReason } : {}),
+      })
       if (finalCheckpoint) this.updateHistoryView(run.session, run.id, finalCheckpoint)
     })
   }
@@ -1243,15 +1474,15 @@ export class AppStore {
     })
   }
   /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
-  checkpoint(run: ChatRun, messages: ModelMessage[], callId: string) {
+  checkpoint(run: ChatRun, messages: ModelMessage[], callId?: string) {
     this.transaction(() => {
       this.own(run.id)
       const parsed = messageSchema.parse(messages)
       this.db
         .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
         .run(JSON.stringify(parsed), run.id)
-      this.event(run.id, 'model.checkpoint', {
-        callId,
+      this.event(run.id, callId ? 'model.checkpoint' : 'tool.checkpoint', {
+        ...(callId ? { callId } : {}),
         attempt: run.attempts,
         messages: parsed.length,
       })
@@ -1654,6 +1885,26 @@ export class AppStore {
     return !!this.db.prepare("SELECT 1 FROM effects WHERE run=? AND status='unknown'").get(run)
   }
 
+  /** 供应商明确拒绝 HTTP 429：保留实际请求，不能虚报 Token。 */
+  rejectRateLimitedModelCall(run: ChatRun) {
+    this.transaction(() => {
+      this.own(run.id)
+      const call = this.db
+        .prepare("SELECT call_id FROM model_calls WHERE run=? AND attempt=? AND status='started'")
+        .get(run.id, run.attempts)
+      if (!call) return
+      this.db
+        .prepare(
+          "UPDATE model_calls SET status='rejected' WHERE run=? AND attempt=? AND call_id=? AND status='started'"
+        )
+        .run(run.id, run.attempts, call.call_id)
+      this.event(run.id, 'model.rejected', {
+        callId: String(call.call_id),
+        attempt: run.attempts,
+        reason: 'provider_rate_limit',
+      })
+    })
+  }
   /** 模型调用开始/结束是独立的实际用量边界；不保存 prompt 或 raw provider metadata。 */
   beginModelCall(
     run: ChatRun,
@@ -1706,27 +1957,27 @@ export class AppStore {
           JSON.stringify(manifest),
           delta ? JSON.stringify(delta) : null
         )
-      if (inserted.changes === 1)
-        this.event(run.id, 'model.started', {
-          callId: call.callId,
-          attempt: run.attempts,
-          provider: call.provider,
-          model: call.modelId,
-          ...(call.context
-            ? {
-                context: {
-                  ...call.context,
-                  callId: call.callId,
-                  run: run.id,
-                  attempt: run.attempts,
-                  createdAt: Date.now(),
-                },
-              }
-            : {}),
-        })
+      if (inserted.changes !== 1) throw Error('重复模型调用记录')
+      this.event(run.id, 'model.started', {
+        callId: call.callId,
+        attempt: run.attempts,
+        provider: call.provider,
+        model: call.modelId,
+        ...(call.context
+          ? {
+              context: {
+                ...call.context,
+                callId: call.callId,
+                run: run.id,
+                attempt: run.attempts,
+                createdAt: Date.now(),
+              },
+            }
+          : {}),
+      })
     })
   }
-  finishModelCall(run: ChatRun, callId: string, usage: UsageMetric) {
+  finishModelCall(run: ChatRun, callId: string, usage: UsageMetric, finishReason?: string) {
     this.transaction(() => {
       this.own(run.id)
       const updated = this.db
@@ -1734,14 +1985,15 @@ export class AppStore {
           "UPDATE model_calls SET status='completed',usage=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
         )
         .run(JSON.stringify(metricSchema.parse(usage)), run.id, run.attempts, callId)
-      if (updated.changes === 1)
-        this.event(run.id, 'model.finished', {
-          callId,
-          attempt: run.attempts,
-          durationMs: usage.durationMs,
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-        })
+      if (updated.changes !== 1) throw Error('模型请求记录无法确认')
+      this.event(run.id, 'model.finished', {
+        callId,
+        attempt: run.attempts,
+        durationMs: usage.durationMs,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        ...(finishReason ? { finishReason } : {}),
+      })
     })
   }
   /** 事件只记录本地执行边界；无输入/输出或凭据，未知结束状态不推测。 */
@@ -1777,6 +2029,40 @@ export class AppStore {
           durationMs,
         })
     })
+  }
+  /** 持久化 Run 的实际请求数、已报告用量与活跃时长；崩溃间隔保守计入。 */
+  runBudget(run: string, now = Date.now()) {
+    this.own(run)
+    const calls = this.db.prepare('SELECT status,usage FROM model_calls WHERE run=?').all(run)
+    let tokens = 0
+    let unknown = false
+    for (const call of calls) {
+      // 明确 HTTP 429 拒绝单独计请求，不推测其计费；除此之外未知用量不能继续。
+      if (call.status === 'rejected') continue
+      const usage = call.usage ? metricSchema.parse(JSON.parse(String(call.usage))) : null
+      const total =
+        usage?.inputTokens != null && usage.outputTokens != null
+          ? (usage.totalTokens ?? usage.inputTokens + usage.outputTokens)
+          : null
+      if (total === null) unknown = true
+      else tokens += total
+    }
+    let elapsed = 0
+    let started: number | undefined
+    for (const event of this.db
+      .prepare(
+        "SELECT type,created FROM run_events WHERE run=? AND type IN ('run.started','run.resumed','run.awaiting','run.paused','run.reconcile','run.completed','run.abandoned') ORDER BY id"
+      )
+      .all(run)) {
+      const time = Number(event.created)
+      if (event.type === 'run.started' || event.type === 'run.resumed') started ??= time
+      else if (started !== undefined) {
+        elapsed += Math.max(0, time - started)
+        started = undefined
+      }
+    }
+    if (started !== undefined) elapsed += Math.max(0, now - started)
+    return { calls: calls.length, tokens, unknown, elapsed }
   }
   modelCalls(session: string): CallMetric[] {
     return this.db

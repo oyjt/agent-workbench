@@ -1,8 +1,38 @@
 import { chooseOption } from '../fixtures/select-field.ts'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
+import { mkdirSync } from 'node:fs'
+import type { Session } from '@agent-workbench/protocol/api'
+import type { RunEvent } from '@agent-workbench/protocol/run'
 
-test('模型选择器搜索与能力、普通对话实际推理、刷新后的折叠和继续生成', async ({ page }) => {
+async function evidence(page: Page, name: string) {
+  if (!process.env.AW_SCREENSHOTS) return
+  mkdirSync(process.env.AW_SCREENSHOTS, { recursive: true })
+  await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/' + name + '.png' })
+}
+async function authority(page: Page, id: string): Promise<Session> {
+  const response = await page.request.get('/api/sessions/' + id)
+  expect(response.ok()).toBe(true)
+  return await response.json()
+}
+async function events(page: Page, id: string, run: string): Promise<RunEvent[]> {
+  const response = await page.request.get(`/api/sessions/${id}/runs/${run}/events`)
+  expect(response.ok()).toBe(true)
+  return await response.json()
+}
+async function sendRun(page: Page, prompt: string) {
+  const accepted = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && response.url().endsWith('/chat') && response.ok()
+  )
+  await page.getByRole('textbox', { name: '输入消息' }).fill(prompt)
+  await page.getByRole('button', { name: '发送消息' }).click()
+  const run = (await accepted).headers()['x-workbench-run-id']
+  expect(run).toBeTruthy()
+  return run!
+}
+
+test('模型选择器搜索与能力、普通对话实际推理、刷新后的折叠和自动续接', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
@@ -26,16 +56,32 @@ test('模型选择器搜索与能力、普通对话实际推理、刷新后的�
   ).toHaveCount(0)
   await page.reload()
   await expect(page.locator('[data-role=reasoning] summary')).toContainText(/思考过程 · \d+\.\d 秒/)
-  await page.getByRole('textbox', { name: '输入消息' }).fill('截断测试')
-  await page.getByRole('button', { name: '发送消息' }).click()
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '截断测试 慢续接')
   await expect(page.getByText('前半部分', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '继续生成', exact: true }).click()
+  await expect(page.locator('#notice')).toHaveText('达到单次输出上限，自动续接中（1/2）')
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
+  await expect(page.getByText('前半部分', { exact: true })).toHaveCount(1)
+  await evidence(page, 'auto-desktop-progress')
   await expect(page.getByText('后半部分已继续', { exact: true })).toBeVisible()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  const complete = await authority(page, id)
+  expect(complete.runs?.[0]).toMatchObject({ id: run, status: 'completed' })
+  expect(complete.usage.calls.filter((call) => call.run === run)).toHaveLength(2)
+  const timeline = await events(page, id, run)
+  expect(timeline.filter((event) => event.type === 'run.auto_continued')).toHaveLength(1)
+  expect(timeline.filter((event) => event.type === 'model.started')).toHaveLength(2)
+  await evidence(page, 'auto-desktop-completed')
   await page.reload()
   await expect(page.getByText('前半部分', { exact: true })).toBeVisible()
-  await expect(page.getByText('后半部分已继续', { exact: true })).toBeVisible()
+  await expect(page.getByText('后半部分已继续', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('前半部分', { exact: true })).toHaveCount(1)
+  await expect(page.locator('[data-role=user]').filter({ hasText: '截断测试 慢续接' })).toHaveCount(
+    1
+  )
+  await expect(page.getByText('[Workbench 续写]', { exact: false })).toHaveCount(0)
+  await expect(page.getByText('已请求继续生成', { exact: true })).toHaveCount(0)
 })
 
 test('回答版本切换保留原会话与独立的新分支；小屏工具入口不溢出', async ({ page }) => {
@@ -69,4 +115,114 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await expect(page.getByRole('menuitem', { name: '添加附件' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('移动端自动续接期间刷新恢复真实进度，停止后不发起后续模型请求', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'chat')
+  await page.getByRole('button', { name: '外观', exact: true }).click()
+  await page.getByRole('menuitemradio', { name: '深色', exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '截断测试 慢续接 移动停止')
+  const notice = page.locator('#notice')
+  await expect(notice).toHaveText('达到单次输出上限，自动续接中（1/2）')
+  await expect
+    .poll(
+      async () => (await authority(page, id)).usage.calls.filter((call) => call.run === run).length
+    )
+    .toBe(2)
+  await page.reload()
+  await expect(notice).toHaveText('达到单次输出上限，自动续接中（1/2）')
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
+  await expect(page.getByText('前半部分', { exact: true })).toHaveCount(1)
+  expect((await authority(page, id)).state).toMatchObject({
+    status: 'running',
+    id: run,
+    autoContinuation: { run, count: 1, max: 2 },
+  })
+  await evidence(page, 'auto-mobile-reloaded-progress')
+  await page.getByRole('button', { name: '停止', exact: true }).click()
+  await expect.poll(async () => (await authority(page, id)).state.status).toBe('paused')
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  const paused = await authority(page, id)
+  expect(paused.state).toMatchObject({ id: run, status: 'paused' })
+  expect(paused.state.autoContinuation).toBeUndefined()
+  const timeline = await events(page, id, run)
+  expect(timeline.filter((event) => event.type === 'model.started')).toHaveLength(2)
+  expect(timeline.filter((event) => event.type === 'run.auto_continued')).toHaveLength(1)
+  expect(timeline.filter((event) => event.type === 'run.completed')).toHaveLength(0)
+  expect(paused.usage.calls.filter((call) => call.run === run)).toHaveLength(2)
+  await expect(page.getByText('后半部分已继续', { exact: true })).toHaveCount(0)
+  await expect(
+    page.locator('[data-role=user]').filter({ hasText: '截断测试 慢续接 移动停止' })
+  ).toHaveCount(1)
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await evidence(page, 'auto-mobile-stopped')
+  // 用户显式尝试恢复时，已发出但未报告用量的第二段仍不能申请第三个模型请求。
+  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect(notice).toContainText('供应商用量未完整报告')
+  await expect(page.locator('#send')).toHaveAccessibleName('放弃')
+  const blocked = await authority(page, id)
+  expect(blocked.state).toMatchObject({ id: run, status: 'paused', budgetReason: 'budget-unknown' })
+  expect(blocked.usage.calls.filter((call) => call.run === run)).toHaveLength(2)
+  await evidence(page, 'auto-mobile-unknown-usage')
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  expect((await authority(page, id)).usage.calls.filter((call) => call.run === run)).toHaveLength(2)
+})
+
+test('连续三次实际 length 后暂停，刷新保留两次自动续接上限，手动继续同一 Run', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'chat')
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '连续三次输出上限')
+  await expect(page.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled()
+  const paused = await authority(page, id)
+  expect(paused.state).toMatchObject({
+    id: run,
+    status: 'paused',
+    truncated: true,
+    reason: 'length',
+  })
+  expect(paused.runs).toHaveLength(1)
+  expect(paused.usage.calls.filter((call) => call.run === run)).toHaveLength(3)
+  const timeline = await events(page, id, run)
+  expect(
+    timeline.filter((event) => event.type === 'model.finished').map((event) => event.data)
+  ).toEqual([
+    expect.objectContaining({ finishReason: 'length' }),
+    expect.objectContaining({ finishReason: 'length' }),
+    expect.objectContaining({ finishReason: 'length' }),
+  ])
+  expect(
+    timeline.filter((event) => event.type === 'run.auto_continued').map((event) => event.data)
+  ).toEqual([expect.objectContaining({ count: 1 }), expect.objectContaining({ count: 2 })])
+  await page.reload()
+  await expect(page.locator('#notice')).toContainText('当前无法自动续接')
+  await expect(page.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled()
+  for (const i of [1, 2, 3])
+    await expect(page.getByText('正文片段 ' + i, { exact: true })).toHaveCount(1)
+  await evidence(page, 'auto-desktop-third-pause')
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  await expect(page.getByText('达到单次输出上限，自动续接', { exact: true })).toHaveCount(2)
+  await evidence(page, 'auto-desktop-timeline')
+  await page.getByRole('button', { name: '关闭运行详情' }).click()
+  await page.getByRole('button', { name: '继续生成', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  const done = await authority(page, id)
+  expect(done.runs).toHaveLength(1)
+  expect(done.runs?.[0]).toMatchObject({ id: run, status: 'completed' })
+  expect(done.usage.calls.filter((call) => call.run === run)).toHaveLength(4)
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'run.auto_continued')
+  ).toHaveLength(2)
+  await expect(page.getByText('正文片段 4', { exact: true })).toHaveCount(1)
+  await expect(
+    page.locator('[data-role=user]').filter({ hasText: '连续三次输出上限' })
+  ).toHaveCount(1)
 })

@@ -38,7 +38,18 @@ it('真实 SDK 计划工具、逐步持久化检查点与 SQLite 重开恢复', 
     let calls = 0
     const model = new MockLanguageModelV4({
       doStream: async () => {
-        if (++calls > 1) throw Error('模型暂时失败')
+        // 已报告用量的异常结束可安全人工恢复；未知请求由 storage/limits 测试覆盖。
+        if (++calls > 1)
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'text-start', id: 'partial' },
+                { type: 'text-delta', id: 'partial', delta: '暂时无法完成' },
+                { type: 'text-end', id: 'partial' },
+                { type: 'finish', finishReason: { unified: 'other', raw: 'other' }, usage },
+              ],
+            }),
+          }
         return {
           stream: simulateReadableStream({
             chunks: [

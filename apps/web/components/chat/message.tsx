@@ -248,7 +248,7 @@ export const Message = memo(function Message({
               <span className="font-medium">
                 {entry.role === 'context'
                   ? entry.text.startsWith('[Workbench 续写]')
-                    ? '已请求继续生成'
+                    ? '系统续接上下文'
                     : '运行上下文增量'
                   : name
                     ? toolLabel(name)

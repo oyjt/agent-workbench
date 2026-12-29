@@ -90,15 +90,22 @@ it('批准先落盘，重新打开 SQLite 后继续官方 Agent，已成功工�
       'paused'
     )
     expect(await readFile(marker, 'utf8')).toBe('effect\n')
+    expect(store.events('s', run.id).some((e) => e.type === 'tool.checkpoint')).toBe(true)
+    expect(JSON.stringify(store.sessionMessages('s'))).toContain('tool-result')
     store.close()
     store = new AppStore(db)
     run = store.claim('s')
     const resumed = await streamChat(store, run, answer(), env, 64_000, () => {})
-    expect(resumed).toEqual({ status: 'completed' })
+    expect(resumed).toMatchObject({
+      status: 'paused',
+      message: expect.stringContaining('用量未完整报告'),
+    })
     expect(await readFile(marker, 'utf8')).toBe('effect\n')
-    expect(store.history('s').some((m) => m.role === 'assistant')).toBe(true)
+    expect(store.sessionMessages('s').some((m) => m.role === 'assistant')).toBe(true)
     store.decide('s', pending[0].id, true) // 客户端丢响应后的同一批准是幂等的
     expect(() => store.decide('s', pending[0].id, false)).toThrow()
+    expect(store.state('s').status).toBe('paused')
+    store.abandon('s')
     expect(store.state('s').status).toBe('idle')
   } finally {
     store.close()

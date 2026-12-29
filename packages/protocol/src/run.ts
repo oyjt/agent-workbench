@@ -85,6 +85,37 @@ export type VerificationSummary = {
   status: 'unconfigured' | 'pending' | 'passed' | 'partial' | 'failed' | 'blocked'
   items: VerificationItem[]
 }
+/** 只投影已持久的固定暂停分类，不透传供应商异常。 */
+export const runBudgetReasonSchema = z.enum([
+  'budget-tokens',
+  'budget-steps',
+  'budget-time',
+  'budget-unknown',
+  'budget-context',
+])
+export type RunBudgetReason = z.infer<typeof runBudgetReasonSchema>
+export const runPauseReasonSchema = z.enum([
+  ...runBudgetReasonSchema.options,
+  'length',
+  'length-unsafe',
+  'continuation-review',
+  'verification',
+  'uncertain-effect-or-checkpoint',
+])
+export type RunPauseReason = z.infer<typeof runPauseReasonSchema>
+export const continuationMetadataSchema = z
+  .object({
+    continuation: z
+      .object({
+        run: z.string().min(1),
+        count: z.union([z.literal(1), z.literal(2)]),
+        max: z.literal(2),
+      })
+      .strict(),
+  })
+  .strict()
+export type ContinuationMetadata = z.infer<typeof continuationMetadataSchema>
+
 export type RecoveryCause =
   | 'provider_connection'
   | 'provider_rate_limit'

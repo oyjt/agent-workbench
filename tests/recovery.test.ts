@@ -380,3 +380,31 @@ it('真实已批准子进程超时：终止后记录超时和 reconcile，不自
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('真实 HTTP 429 也计入请求上限，Steps=1 不得发出第二请求', async () => {
+  const http = await fixture([{ status: 429, retryAfter: '0' }, { status: 200 }])
+  const store = new AppStore()
+  try {
+    store.ensureSession('one', 'scope')
+    const run = store.start('one', '测试拒绝')
+    const limits = { steps: 1, tokens: 200000, timeout: 180000, output: 32768 }
+    expect(
+      (await streamChat(store, run, http.model, env, 64000, () => {}, undefined, { limits })).status
+    ).toBe('paused')
+    expect(http.calls()).toBe(1)
+    expect(store.modelCalls('one')).toEqual([
+      expect.objectContaining({ status: 'rejected', usage: null }),
+    ])
+    expect(
+      (
+        await streamChat(store, store.claim('one'), http.model, env, 64000, () => {}, undefined, {
+          limits,
+        })
+      ).message
+    ).toContain('Steps')
+    expect(http.calls()).toBe(1)
+  } finally {
+    store.close()
+    await http.close()
+  }
+})

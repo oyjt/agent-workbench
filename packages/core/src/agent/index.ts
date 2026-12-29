@@ -40,7 +40,10 @@ export function createAgent(model: LanguageModel, tools: ToolSet, options: Optio
       : {}),
     toolApproval: ({ toolCall }) =>
       toolApproval(toolCall.toolName, ordered, options.policy ?? {}, toolCall.input),
-    stopWhen: isStepCount(options.maxSteps ?? 8),
+    stopWhen: [
+      isStepCount(options.maxSteps ?? 8),
+      ({ steps }) => steps.at(-1)?.finishReason === 'length',
+    ],
     toolCallConcurrency: 1,
     // null 明确使用 SDK/Provider 默认；undefined 才继承应用预算。
     maxOutputTokens:
