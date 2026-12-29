@@ -458,7 +458,7 @@ export const Message = memo(function Message({
             </Suspense>
           )}
         </div>
-        {!user && !streaming && (entry.text || onRetry || versions) && (
+        {!user && !streaming && (entry.text || onRetry || onBranch || versions) && (
           <div
             role="group"
             aria-label="回复操作"
@@ -476,18 +476,6 @@ export const Message = memo(function Message({
                 {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
               </Button>
             )}
-            {onRetry && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="aw-action"
-                title="在新分支重新生成"
-                aria-label="在新分支重新生成"
-                onClick={onRetry}
-              >
-                <RefreshCw className="size-4" />
-              </Button>
-            )}
             {entry.text && (
               <Button
                 variant="ghost"
@@ -500,7 +488,7 @@ export const Message = memo(function Message({
                 <Download className="size-4" />
               </Button>
             )}
-            {(entry.text || onRetry) && (
+            {(onRetry || onBranch) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -514,22 +502,16 @@ export const Message = memo(function Message({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="min-w-44">
-                  {entry.text && (
-                    <DropdownMenuItem onSelect={() => void copyMessage()}>
-                      <Copy className="size-4" />
-                      复制回复
-                    </DropdownMenuItem>
-                  )}
                   {onRetry && (
                     <DropdownMenuItem onSelect={onRetry}>
                       <RefreshCw className="size-4" />
-                      重新生成分支
+                      重试
                     </DropdownMenuItem>
                   )}
-                  {entry.text && (
-                    <DropdownMenuItem onSelect={downloadReply}>
-                      <Download className="size-4" />
-                      下载 Markdown
+                  {onBranch && (
+                    <DropdownMenuItem onSelect={onBranch}>
+                      <GitBranch className="size-4" />
+                      在新聊天中创建分支
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
