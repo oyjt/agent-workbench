@@ -12,6 +12,7 @@ import {
 import {
   continuationMetadataSchema,
   type ContinuationMetadata,
+  type RunActivity,
 } from '@agent-workbench/protocol/run'
 import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
 import { installationChangeSchema } from '@agent-workbench/protocol/search'
@@ -980,7 +981,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       running.set(id, abort)
       if (stopRequested.delete(id)) abort.abort()
       let detached = false
-      const metadata = new WeakMap<TextStreamPart<ToolSet>, ContinuationMetadata>()
+      const metadata = new WeakMap<
+        TextStreamPart<ToolSet>,
+        ContinuationMetadata | { activity: RunActivity }
+      >()
       const stream = new ReadableStream<TextStreamPart<ToolSet>>({
         start(controller) {
           // 客户端断开只停止传输，不中止 SQLite 检查点或已批准工具的记录。
@@ -1010,6 +1014,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             abort.signal,
             {
               modelConfig: profile.profile.config,
+              onActivity(activity) {
+                const marker: TextStreamPart<ToolSet> = { type: 'ping' }
+                metadata.set(marker, { activity })
+                emit(marker)
+              },
               onAutoContinuation(count) {
                 const progress = continuationMetadataSchema.safeParse({
                   continuation: { run: run.id, count, max: 2 },

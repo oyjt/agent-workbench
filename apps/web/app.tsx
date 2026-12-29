@@ -48,7 +48,12 @@ import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
 import { useTaskPulse } from './hooks/use-task-pulse.ts'
 import { reminderText } from './lib/task-reminders.ts'
-import { continuationMetadataSchema, type TaskFilter } from '@agent-workbench/protocol/run'
+import {
+  continuationMetadataSchema,
+  runActivitySchema,
+  type RunActivity,
+  type TaskFilter,
+} from '@agent-workbench/protocol/run'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
@@ -80,6 +85,45 @@ import { api, path, paged, statusName, type Session, type Listing, type Usage } 
 import { latestWindow, refreshWindow, type HistoryWindow } from './lib/history-window.ts'
 
 /** 只展示冻结的服务端原因；预算优先于长度标记。 */
+/** 局部时钟只显示等待耗时，不推测执行百分比。 */
+function ActivityStatus({ activity }: { activity?: RunActivity }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (activity?.phase !== 'waiting') return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [activity?.at, activity?.phase])
+  const label = activity
+    ? (
+        {
+          waiting: '等待模型响应',
+          text: '正在接收正文',
+          reasoning: '正在接收模型推理',
+          'tool-input': '正在生成工具参数',
+          'tool-ready': '工具参数已生成，等待执行或授权',
+          'tool-executing': '正在执行工具',
+          'tool-finished': '工具执行已结束，等待下一阶段',
+          verification: '正在验收',
+          'verification-finished': '验收已结束，等待运行结果',
+        } as const
+      )[activity.phase]
+    : '正在准备请求'
+  const elapsed =
+    activity?.phase === 'waiting' ? Math.max(0, Math.floor((now - activity.at) / 1000)) : undefined
+  return (
+    <div
+      role="status"
+      aria-label="执行进度"
+      className="flex items-center gap-2 text-xs text-muted-foreground"
+    >
+      <span className="size-2 animate-pulse rounded-full bg-primary" />
+      {label}
+      {elapsed !== undefined && <span> · {elapsed} 秒</span>}
+    </div>
+  )
+}
+
 function runNotice(state: Session['state']) {
   if (state.status === 'reconcile') return '结果待核实，不会自动重放；请人工核实后放弃。'
   if (state.status === 'running' && state.autoContinuation?.run === state.id) {
@@ -260,6 +304,7 @@ function App() {
     workspaceChoice = useRef<string>(''),
     presetChoice = useRef<PresetId | undefined>(undefined),
     busyRef = useRef(false),
+    streamRun = useRef<string | null>(null),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -626,6 +671,7 @@ function App() {
     ownedSend.current = mode === 'send'
     stopIntent.current = false
     setBusy(true)
+    streamRun.current = null
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
     setSentAttachments(files.map((f) => f.preview))
@@ -638,8 +684,10 @@ function App() {
       api: path(id) + '/chat',
       fetch: async (input, init) => {
         const response = await fetch(input, init)
-        if (response.ok) acceptedRun = response.headers.get('x-workbench-run-id')
-        else rejectedResponse = [409, 413, 429].includes(response.status)
+        if (response.ok) {
+          acceptedRun = response.headers.get('x-workbench-run-id')
+          streamRun.current = acceptedRun
+        } else rejectedResponse = [409, 413, 429].includes(response.status)
         return response
       },
       prepareSendMessagesRequest: () => ({
@@ -689,7 +737,8 @@ function App() {
         },
       })) {
         setLive(structuredClone(message))
-        const progress = continuationMetadataSchema.safeParse(message.metadata)
+        const raw = message.metadata as { continuation?: unknown; activity?: unknown } | undefined
+        const progress = continuationMetadataSchema.safeParse({ continuation: raw?.continuation })
         if (
           progress.success &&
           progress.data.continuation.run === acceptedRun &&
@@ -1315,6 +1364,16 @@ function App() {
                 : chatMode === 'agent'
                   ? '给 Agent Workbench 发送任务'
                   : '给 Agent Workbench 发送消息'
+  const liveActivity = runActivitySchema.safeParse(
+    (live?.metadata as { activity?: unknown } | undefined)?.activity
+  )
+  const activity = busy
+    ? liveActivity.success && liveActivity.data.run === streamRun.current
+      ? liveActivity.data
+      : undefined
+    : current?.state.activity?.run === current?.state.id
+      ? current?.state.activity
+      : undefined
   const streamingEntries = live ? liveEntries(live) : []
   const currentTurnStart =
     (current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1) +
@@ -2128,11 +2187,8 @@ function App() {
                       )}
                     </div>
                   )}
-                  {busy && !live && (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className="size-2 animate-pulse rounded-full bg-primary" />
-                      正在接收模型响应
-                    </div>
+                  {(busy || current?.state.status === 'running') && (
+                    <ActivityStatus activity={activity} />
                   )}
                 </div>
               </div>
@@ -2692,7 +2748,7 @@ function App() {
                 <span className="hidden sm:inline">
                   {primaryAction === 'send'
                     ? 'Enter 发送 · Shift+Enter 换行'
-                    : statusName(current?.state.status ?? 'running')}
+                    : statusName(busy ? 'running' : (current?.state.status ?? 'running'))}
                 </span>
               </div>
             </div>

@@ -58,6 +58,8 @@ import {
   runPauseReasonSchema,
   runBudgetReasonSchema,
   continuationMetadataSchema,
+  runActivitySchema,
+  type RunActivity,
   type ContinuationMetadata,
   type RunPauseReason,
   type RunBudgetReason,
@@ -720,6 +722,7 @@ export class AppStore {
     reason?: RunPauseReason
     budgetReason?: RunBudgetReason
     autoContinuation?: ContinuationMetadata['continuation']
+    activity?: RunActivity
   } {
     const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
@@ -752,6 +755,17 @@ export class AppStore {
         max: 2,
       },
     })
+    const observed =
+      status === 'running'
+        ? this.db
+            .prepare(
+              "SELECT type,data FROM run_events WHERE run=? AND type IN ('run.activity','run.attempt','run.resumed') ORDER BY id DESC LIMIT 1"
+            )
+            .get(id)
+        : undefined
+    const activity = runActivitySchema.safeParse(
+      observed?.type === 'run.activity' ? JSON.parse(String(observed.data)) : undefined
+    )
     return {
       status,
       id,
@@ -760,7 +774,15 @@ export class AppStore {
       ...(reason.success ? { reason: reason.data } : {}),
       ...(budgetReason.success ? { budgetReason: budgetReason.data } : {}),
       ...(progress.success ? { autoContinuation: progress.data.continuation } : {}),
+      ...(activity.success && activity.data.run === id ? { activity: activity.data } : {}),
     }
+  }
+  /** 只记录变化的阶段，调用者须持有原 Run。 */
+  recordActivity(run: string, activity: RunActivity) {
+    this.transaction(() => {
+      this.own(run)
+      this.event(run, 'run.activity', runActivitySchema.parse(activity))
+    })
   }
   start(
     session: string,

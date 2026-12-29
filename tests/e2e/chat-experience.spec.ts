@@ -226,3 +226,76 @@ test('连续三次实际 length 后暂停，刷新保留两次自动续接上限
     page.locator('[data-role=user]').filter({ hasText: '连续三次输出上限' })
   ).toHaveCount(1)
 })
+
+test('真实慢首包、推理、正文与分片参数，批准后才执行；重载等待并停止不重发', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
+  await chooseOption(page.getByRole('combobox', { name: '深度思考' }), 'high')
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '流式阶段验证')
+  const progress = page.getByRole('status', { name: '执行进度' })
+  await expect(progress).toContainText('等待模型响应')
+  await expect(
+    page.locator('#notice').locator('..').getByText('执行中', { exact: true })
+  ).toBeVisible()
+  await expect(page.getByText('首段正文已到达', { exact: true })).toHaveCount(0)
+  await evidence(page, 'reliability-waiting')
+  await expect(progress).toContainText('正在接收模型推理')
+  await expect(page.locator('[data-role=reasoning] summary')).toBeVisible()
+  await expect(progress).toContainText('正在接收正文')
+  await expect(page.getByText('首段正文已到达', { exact: true })).toBeVisible()
+  await expect(progress).toContainText('正在生成工具参数')
+  const card = page.locator('[data-tool-state="input-streaming"]')
+  await expect(card).toBeVisible()
+  await card.locator('summary').click()
+  await expect(card.getByText('输入', { exact: true })).toHaveCount(0)
+  await expect(card).not.toContainText('progress_')
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(0)
+  await evidence(page, 'reliability-tool-input')
+  const approval = page.getByRole('region', { name: '工具审批：project_command' })
+  await expect(approval).toBeVisible()
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(0)
+  await approval.getByRole('button', { name: '批准' }).click()
+  await expect(progress).toContainText('正在执行工具')
+  expect(
+    (await events(page, id, run)).filter((event) => event.type === 'tool.execution.started')
+  ).toHaveLength(1)
+  await evidence(page, 'reliability-tool-executing')
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  const completed = await authority(page, id)
+  expect(completed.runs?.[0]).toMatchObject({ id: run, status: 'completed' })
+  const timeline = await events(page, id, run)
+  const phases = timeline
+    .filter((event) => event.type === 'run.activity')
+    .map((event) => (event.data as { phase: string }).phase)
+  expect(phases).toEqual(
+    expect.arrayContaining([
+      'waiting',
+      'reasoning',
+      'text',
+      'tool-input',
+      'tool-executing',
+      'tool-finished',
+    ])
+  )
+  expect(timeline.filter((event) => event.type === 'tool.execution.finished')).toHaveLength(1)
+  await expect(page.getByText('首段正文已到达', { exact: true })).toHaveCount(1)
+  const stopRun = await sendRun(page, '停止测试')
+  await expect(progress).toContainText('等待模型响应')
+  await page.reload()
+  await expect(progress).toContainText('等待模型响应')
+  await page.getByRole('button', { name: '停止', exact: true }).click()
+  await expect.poll(async () => (await authority(page, id)).state.status).toBe('paused')
+  expect(
+    (await authority(page, id)).usage.calls.filter((call) => call.run === stopRun)
+  ).toHaveLength(1)
+  await expect(progress).toHaveCount(0)
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+})

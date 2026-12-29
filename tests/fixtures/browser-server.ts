@@ -133,6 +133,11 @@ const child = spawn(process.execPath, ['apps/server/src/index.ts'], {
     AGENT_COMMAND_ISOLATION: 'trusted',
     AGENT_WORKSPACE_COMMANDS: JSON.stringify({
       check: [process.execPath, '-e', 'setTimeout(()=>console.log("browser-job-ok"),700)'],
+      progress_probe: [
+        process.execPath,
+        '-e',
+        'setTimeout(()=>console.log("progress-probe-ok"),2000)',
+      ],
     }),
     AGENT_SEARCH_PROVIDER: 'native',
     AGENT_MCP_CONFIG: mcpConfig,

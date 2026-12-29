@@ -116,6 +116,28 @@ export const continuationMetadataSchema = z
   .strict()
 export type ContinuationMetadata = z.infer<typeof continuationMetadataSchema>
 
+/** 只观察已发生的运行阶段，不携带参数、推理正文或供应商原始数据。 */
+export const runActivityPhaseSchema = z.enum([
+  'waiting',
+  'text',
+  'reasoning',
+  'tool-input',
+  'tool-ready',
+  'tool-executing',
+  'tool-finished',
+  'verification',
+  'verification-finished',
+])
+export type RunActivityPhase = z.infer<typeof runActivityPhaseSchema>
+export const runActivitySchema = z
+  .object({
+    run: z.string().min(1),
+    phase: runActivityPhaseSchema,
+    at: z.number().int().nonnegative(),
+  })
+  .strict()
+export type RunActivity = z.infer<typeof runActivitySchema>
+
 export type RecoveryCause =
   | 'provider_connection'
   | 'provider_rate_limit'

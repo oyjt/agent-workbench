@@ -13,7 +13,12 @@ import {
 } from 'ai'
 import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
-import { planSchema, verificationConditionsSchema } from '@agent-workbench/protocol/run'
+import {
+  planSchema,
+  verificationConditionsSchema,
+  type RunActivity,
+  type RunActivityPhase,
+} from '@agent-workbench/protocol/run'
 import { verifyConditions } from './verification.ts'
 import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
@@ -86,11 +91,36 @@ export async function streamChat(
     limits?: ReturnType<typeof runLimits>
     modelConfig?: Config
     onAutoContinuation?: (count: number) => void
+    onActivity?: (activity: RunActivity) => void
   } = {}
 ): Promise<ChatResult> {
   if (run.status === 'reconcile')
     return { status: 'reconcile', message: '工具结果不确定，请人工核实后放弃任务。' }
   if (run.status === 'awaiting') return { status: 'awaiting' }
+  let lastPhase: RunActivityPhase | undefined
+  const executing = new Set<string>()
+  const executed = new Set<string>()
+  const observe = (phase: RunActivityPhase) => {
+    if (phase === lastPhase) return
+    lastPhase = phase
+    const activity = { run: run.id, phase, at: Date.now() }
+    // 观测失败不能改变执行、审批或已提交效果。
+    try {
+      store.recordActivity(run.id, activity)
+      options.onActivity?.(activity)
+    } catch {
+      /* 仅观测 */
+    }
+  }
+  const onExecution = (id: string, running: boolean) => {
+    if (running) {
+      executing.add(id)
+      executed.add(id)
+    } else executing.delete(id)
+    observe(executing.size ? 'tool-executing' : 'tool-finished')
+  }
+  const onVerification = (running: boolean) =>
+    observe(running ? 'verification' : executing.size ? 'tool-executing' : 'verification-finished')
   const allowedTools =
     env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined)
   const limits = options.limits ?? runLimits(env.harness?.env)
@@ -250,7 +280,9 @@ export async function streamChat(
                               env,
                               allowedTools,
                               o.abortSignal,
-                              verify
+                              verify,
+                              false,
+                              onVerification
                             )
                           : store.verification(run.id)
                         return { plan, verification }
@@ -262,7 +294,8 @@ export async function streamChat(
             allowedTools
           ),
           store,
-          run
+          run,
+          onExecution
         ),
         store,
         run.id,
@@ -350,6 +383,8 @@ export async function streamChat(
             remaining()
             store.beginModelCall(run, { ...call, toolChoice: params.toolChoice?.type ?? null })
             requestId = call.callId
+            lastPhase = undefined
+            observe('waiting')
             return { ...params, maxOutputTokens: cap }
           },
         },
@@ -580,6 +615,22 @@ export async function streamChat(
           // 恢复时重放当前 Run 已持久化的来源事件，而不是重新搜索。
           if (segment === 0) for (const item of store.webRunSources(run.id)) emitSource(item)
           continue
+        }
+        if (!executing.size) {
+          if (part.type === 'text-delta' && part.text) observe('text')
+          if (part.type === 'reasoning-delta' && part.text) observe('reasoning')
+          if (
+            (part.type === 'tool-input-start' || part.type === 'tool-input-delta') &&
+            !executed.has(part.id)
+          )
+            observe('tool-input')
+          if (
+            part.type === 'tool-call' &&
+            !part.invalid &&
+            !part.providerExecuted &&
+            !executed.has(part.toolCallId)
+          )
+            observe('tool-ready')
         }
         if (part.type === 'text-start') textParts.set(part.id, '')
         if (part.type === 'text-delta' && part.text) emittedText = true
@@ -846,7 +897,8 @@ export async function streamChat(
           allowedTools,
           active,
           undefined,
-          true
+          true,
+          onVerification
         )
         if (finalVerification.status !== 'passed') {
           store.pause(run, 'verification', messages, {
