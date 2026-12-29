@@ -20,6 +20,7 @@ import {
   type RunActivityPhase,
 } from '@agent-workbench/protocol/run'
 import { verifyConditions } from './verification.ts'
+import { checkDelivery, deliveryToolsAvailable } from './completion.ts'
 import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
@@ -858,8 +859,8 @@ export async function streamChat(
           }
         }
       }
-      if (emittedFinish) emit(emittedFinish)
       if (finishReason !== 'stop') {
+        if (emittedFinish) emit(emittedFinish)
         remaining()
         throw Error('执行预算或模型未正常结束')
       }
@@ -870,6 +871,7 @@ export async function streamChat(
         verification.status === 'unconfigured' &&
         store.plan(run.id).some((item) => !['succeeded', 'skipped'].includes(item.status))
       ) {
+        if (emittedFinish) emit(emittedFinish)
         store.pause(run, 'continuation-review', messages, {
           cause: 'verification',
           strategy: 'escalate',
@@ -901,6 +903,7 @@ export async function streamChat(
           onVerification
         )
         if (finalVerification.status !== 'passed') {
+          if (emittedFinish) emit(emittedFinish)
           store.pause(run, 'verification', messages, {
             cause: 'verification',
             strategy: 'replan',
@@ -909,6 +912,101 @@ export async function streamChat(
           return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
         }
       }
+      if (!plain && !options.child) {
+        const requirement = store.deliveryRequirement(run)
+        const unfinished = store
+          .plan(run.id)
+          .some((item) => !['succeeded', 'skipped'].includes(item.status))
+        const available = deliveryToolsAvailable(
+          requirement,
+          guarded,
+          env,
+          allowedTools,
+          !!nativeAllowed
+        )
+        let delivery = requirement
+          ? await (async () => {
+              onVerification(true)
+              try {
+                return await checkDelivery(
+                  store,
+                  run,
+                  messages,
+                  requirement,
+                  env,
+                  allowedTools,
+                  active
+                )
+              } finally {
+                onVerification(false)
+              }
+            })()
+          : undefined
+        if (delivery && delivery.outcome !== 'verified' && !available)
+          delivery = { ...delivery, outcome: 'blocked' }
+        if (delivery) store.recordDelivery(run, delivery)
+        if (unfinished || (delivery && delivery.outcome !== 'verified')) {
+          finalCheckpoint = messages
+          active.throwIfAborted()
+          const reason =
+            delivery?.outcome === 'blocked'
+              ? 'delivery-blocked'
+              : delivery && delivery.outcome !== 'verified'
+                ? 'delivery-missing'
+                : 'completion-review'
+          if (
+            !continuing &&
+            !nativeAllowed &&
+            available &&
+            (!unfinished || permission('update_plan', guarded, env.policy) !== 'deny')
+          ) {
+            // 同一 Run 的剩余预算/真实 provider 许可继续生效，不重新开启任务。
+            const used = remaining()
+            const projected = prepareContext(
+              store,
+              { ...run, messages },
+              canReadContext(env.policy, env.harness?.env, allowedTools)
+            )
+            if (contextChars(projected) > budget) throw new ContextLimitError()
+            const input = estimatedContextTokens(projected) + promptOverhead
+            if (
+              input >= limits.tokens - used.tokens ||
+              (config.window !== null && input >= config.window)
+            )
+              throw new BudgetError(
+                '剩余预算不足，无法安全补救。',
+                config.window !== null && input >= config.window
+                  ? 'budget-context'
+                  : 'budget-tokens'
+              )
+            const repaired = store.completionRepair(run, messages, reason)
+            if (repaired) {
+              run = repaired
+              finalCheckpoint = undefined
+              segment++
+              observe('repair')
+              continue
+            }
+          }
+          if (emittedFinish) emit(emittedFinish)
+          store.pause(run, reason, messages, {
+            cause: 'verification',
+            strategy: 'escalate',
+            outcome: 'blocked',
+          })
+          return {
+            status: 'paused',
+            message:
+              reason === 'delivery-blocked'
+                ? '当前工具或权限不足，未能验证实际交付；请检查能力后恢复或放弃。'
+                : reason === 'delivery-missing'
+                  ? '未确认本轮实际交付，安全补救不可再执行；请核实后恢复或放弃。'
+                  : '执行计划仍有未完成事项，请核实后恢复或放弃。',
+          }
+        }
+      }
+      active.throwIfAborted()
+      if (emittedFinish) emit(emittedFinish)
       store.complete(run, messages)
       return { status: 'completed' }
     }

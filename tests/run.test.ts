@@ -91,18 +91,41 @@ it('真实 SDK 计划工具、逐步持久化检查点与 SQLite 重开恢复', 
     const resumed = store.claim('s')
     expect(JSON.stringify(resumed.messages)).toContain('plan-1')
     expect(JSON.stringify(resumed.messages)).toContain('tool-result')
+    const terminal = plan.map((item) => ({ ...item, status: 'succeeded' as const }))
+    let resumedCalls = 0
     expect(
       await streamChat(
         store,
         resumed,
-        new MockLanguageModelV4({ doStream: async () => reply() }),
+        new MockLanguageModelV4({
+          doStream: async () =>
+            ++resumedCalls === 1
+              ? {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'plan-2',
+                        toolName: 'update_plan',
+                        input: JSON.stringify({ items: terminal }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage,
+                      },
+                    ],
+                  }),
+                }
+              : reply(),
+        }),
         env,
         64000,
         () => {}
       )
     ).toEqual({ status: 'completed' })
     expect(store.history('s').filter((m) => JSON.stringify(m).includes('plan-1'))).toHaveLength(2)
-    expect(store.listRuns('s')[0].plan).toEqual(plan)
+    expect(store.listRuns('s')[0].plan).toEqual(terminal)
     expect(store.events('s', run.id, events.at(-1)!.id).map((x) => x.type)).toContain(
       'run.completed'
     )

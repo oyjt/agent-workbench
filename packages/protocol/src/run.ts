@@ -99,6 +99,9 @@ export const runPauseReasonSchema = z.enum([
   'length',
   'length-unsafe',
   'continuation-review',
+  'completion-review',
+  'delivery-missing',
+  'delivery-blocked',
   'verification',
   'uncertain-effect-or-checkpoint',
 ])
@@ -127,6 +130,7 @@ export const runActivityPhaseSchema = z.enum([
   'tool-finished',
   'verification',
   'verification-finished',
+  'repair',
 ])
 export type RunActivityPhase = z.infer<typeof runActivityPhaseSchema>
 export const runActivitySchema = z
@@ -137,6 +141,26 @@ export const runActivitySchema = z
   })
   .strict()
 export type RunActivity = z.infer<typeof runActivitySchema>
+
+export const deliveryRequirementSchema = z
+  .object({
+    category: z.enum(['webpage', 'document', 'code', 'online']),
+    format: z.enum(['pdf', 'docx', 'xlsx', 'md']).optional(),
+    testRequired: z.boolean().optional(),
+    targetHashes: z
+      .array(z.string().regex(/^[a-f0-9]{64}$/))
+      .max(8)
+      .optional(),
+    targetUncertain: z.boolean().optional(),
+  })
+  .strict()
+export type DeliveryRequirement = z.infer<typeof deliveryRequirementSchema>
+export type DeliveryCheck = {
+  category: DeliveryRequirement['category']
+  outcome: 'verified' | 'missing' | 'blocked'
+  kind?: 'artifact' | 'workspace' | 'source'
+  artifactId?: string
+}
 
 export type RecoveryCause =
   | 'provider_connection'

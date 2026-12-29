@@ -308,6 +308,7 @@ export type Session = SessionMeta & {
     reason?: RunPauseReason
     budgetReason?: RunBudgetReason
     autoContinuation?: ContinuationMetadata['continuation']
+    completionRepair?: { run: string; count: 1; max: 1 }
     activity?: RunActivity
   }
   responseVersions?: { sessions: string[]; origin: { session: string; messageIndex: number } }

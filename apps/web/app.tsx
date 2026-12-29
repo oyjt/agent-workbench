@@ -106,6 +106,7 @@ function ActivityStatus({ activity }: { activity?: RunActivity }) {
           'tool-finished': '工具执行已结束，等待下一阶段',
           verification: '正在验收',
           'verification-finished': '验收已结束，等待运行结果',
+          repair: '发现交付缺口，正在补救',
         } as const
       )[activity.phase]
     : '正在准备请求'

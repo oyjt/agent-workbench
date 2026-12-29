@@ -13,7 +13,7 @@ function canonical(value: string) {
     return undefined
   }
 }
-function suppliedUrls(run: ChatRun) {
+export function suppliedUrlGroups(run: ChatRun) {
   const latest = run.messages.findLast(
     (message) =>
       message.role === 'user' &&
@@ -30,8 +30,8 @@ function suppliedUrls(run: ChatRun) {
           '\n'
         )
   const candidates = text.match(/https?:[/][/][^\s<>"'`，。；！？、）】》]+/gi) ?? []
-  return new Set(
-    candidates.flatMap((value) => {
+  return candidates
+    .map((value) => {
       let raw = value
       // Markdown/自然语言中的外层括号不属于 URL；配对括号保留。
       while (
@@ -41,11 +41,12 @@ function suppliedUrls(run: ChatRun) {
         raw = raw.slice(0, -1)
       // 裸链接后的常见句末标点保留原值及去标点候选；带查询参数的 URL 不猜测改写。
       const stripped = raw.includes('?') ? raw : raw.replace(/[.,;!]+$/, '')
-      return [
-        ...new Set([canonical(raw), canonical(stripped)].filter((url): url is string => !!url)),
-      ]
+      return new Set([canonical(raw), canonical(stripped)].filter((url): url is string => !!url))
     })
-  )
+    .filter((group) => group.size > 0)
+}
+function suppliedUrls(run: ChatRun) {
+  return new Set(suppliedUrlGroups(run).flatMap((group) => [...group]))
 }
 export function hasSuppliedWebUrl(run: ChatRun) {
   return suppliedUrls(run).size > 0
