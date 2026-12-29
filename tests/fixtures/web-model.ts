@@ -371,6 +371,32 @@ export async function startWebModel() {
           (m: { role: string; content: unknown }) =>
             m.role === 'user' && String(m.content).includes('工具截断测试')
         ))
+    const continuationMarkers = body.messages.filter(
+      (m: { role: string; content: unknown }) =>
+        m.role === 'user' && String(m.content).includes('[Workbench 续写]')
+    ).length
+    const triple = body.messages.some(
+      (m: { role: string; content: unknown }) =>
+        m.role === 'user' && String(m.content).includes('连续三次输出上限')
+    )
+    const partial = body.messages.some(
+      (m: { role: string; content: unknown }) =>
+        m.role === 'user' && /参数截断(?:无效|合法|审批)/.test(String(m.content))
+    )
+    const partialMalformed = body.messages.some(
+      (m: { role: string; content: unknown }) =>
+        m.role === 'user' && String(m.content).includes('参数截断无效')
+    )
+    const partialTool = last?.role === 'user' && partial
+    const partialCall = {
+      index: 0,
+      id: 'partial_' + requests,
+      type: 'function',
+      function: {
+        name: 'current_time',
+        arguments: continuationMarkers || !partialMalformed ? '{"label":"fixture"}' : '{"label":',
+      },
+    }
     const wantsContinuation =
       last?.role === 'user' && String(last.content).includes('[Workbench 续写]')
     const wantsVersion = last?.role === 'user' && String(last.content).includes('回答版本测试')
@@ -381,58 +407,65 @@ export async function startWebModel() {
         (m: { role: string; content: unknown }) =>
           m.role === 'user' && String(m.content).includes('网页读取失败测试')
       )
-    const text = failedFetch
-      ? '网页读取失败，未获得正文。'
-      : wantsContinuation
-        ? '后半部分已继续'
-        : wantsTruncated
-          ? '前半部分'
-          : wantsVersion
-            ? '回答版本 ' + requests
-            : wantsMarkdown
-              ? [
-                  '## Markdown 验证',
-                  '**重点文字** 与中文。',
-                  '',
-                  '| 项目 | 状态 |',
-                  '| --- | --- |',
-                  '| 渲染 | 完成 |',
-                  '',
-                  '`inline`',
-                  '',
-                  '```typescript',
-                  'const result = 42',
-                  '```',
-                  '',
-                  '$x^2+y^2$',
-                  '',
-                  '```mermaid',
-                  'graph TD',
-                  'A[开始] --> B[完成]',
-                  '```',
-                  '',
-                  '![远程图片](https://evil.example/pixel.png)',
-                  '<img src="https://evil.example/raw.png" onerror="alert(1)">',
-                ].join('\n')
-              : last?.role === 'tool' && String(last.content).includes('方案 B')
-                ? '已选择：方案 B'
-                : '任务完成：已处理'
+    const text = triple
+      ? '正文片段 ' + (continuationMarkers + 1)
+      : failedFetch
+        ? '网页读取失败，未获得正文。'
+        : wantsContinuation
+          ? '后半部分已继续'
+          : wantsTruncated
+            ? '前半部分'
+            : wantsVersion
+              ? '回答版本 ' + requests
+              : wantsMarkdown
+                ? [
+                    '## Markdown 验证',
+                    '**重点文字** 与中文。',
+                    '',
+                    '| 项目 | 状态 |',
+                    '| --- | --- |',
+                    '| 渲染 | 完成 |',
+                    '',
+                    '`inline`',
+                    '',
+                    '```typescript',
+                    'const result = 42',
+                    '```',
+                    '',
+                    '$x^2+y^2$',
+                    '',
+                    '```mermaid',
+                    'graph TD',
+                    'A[开始] --> B[完成]',
+                    '```',
+                    '',
+                    '![远程图片](https://evil.example/pixel.png)',
+                    '<img src="https://evil.example/raw.png" onerror="alert(1)">',
+                  ].join('\n')
+                : last?.role === 'tool' && String(last.content).includes('方案 B')
+                  ? '已选择：方案 B'
+                  : '任务完成：已处理'
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const rounds =
-        wantsProjectTest ||
-        wantsDocumentSkill ||
-        wantsDocument ||
-        wantsHistoryRead ||
-        wantsFetch ||
-        wantsTool ||
-        wantsPlan ||
-        wantsJob ||
-        wantsQuestion ||
-        wantsArtifact ||
-        wantsArtifactReadForUpdate ||
-        wantsArtifactUpdate ||
-        wantsCreateFile
+      const rounds = partialTool
+        ? [
+            [{ role: 'assistant' }, null],
+            [{ tool_calls: [partialCall] }, null],
+            [{}, continuationMarkers ? 'tool_calls' : 'length'],
+          ]
+        : wantsProjectTest ||
+            wantsDocumentSkill ||
+            wantsDocument ||
+            wantsHistoryRead ||
+            wantsFetch ||
+            wantsTool ||
+            wantsPlan ||
+            wantsJob ||
+            wantsQuestion ||
+            wantsArtifact ||
+            wantsArtifactReadForUpdate ||
+            wantsArtifactUpdate ||
+            wantsCreateFile
           ? [
               [{ role: 'assistant' }, null],
               [{ tool_calls: [call] }, null],
@@ -444,7 +477,7 @@ export async function startWebModel() {
                 ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
                 : []),
               ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
-              [{}, wantsTruncated ? 'length' : 'stop'],
+              [{}, wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop'],
             ]
       for (const [delta, finish] of rounds)
         res.write(

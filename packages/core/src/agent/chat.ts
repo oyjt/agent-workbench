@@ -84,6 +84,7 @@ export async function streamChat(
   const abort = new AbortController()
   let exhausted = false
   let truncated = false
+  let unsafeLength = false
   let finalCheckpoint: ModelMessage[] | undefined
   const active = AbortSignal.any([
     abort.signal,
@@ -123,441 +124,533 @@ export async function streamChat(
       attempt: run.attempts,
     })
     const config = metricConfig(env.harness?.env)
-    const turn = store.turnOptions(run.id)
-    const plain = turn.chatMode === 'chat'
-    const continuing = store.isContinuation(run.id)
-    const extra: ToolSet =
-      options.child || plain || continuing
+    let segment = 0
+    for (;;) {
+      active.throwIfAborted()
+      const turn = store.turnOptions(run.id)
+      const plain = turn.chatMode === 'chat'
+      const continuation = store.continuationMode(run.id)
+      const continuing = continuation === 'answer'
+      const replanning = continuation === 'replan'
+      const extra: ToolSet =
+        options.child || plain || continuing
+          ? {}
+          : {
+              ...artifactTools(store, run, env.harness?.env),
+              search_memory: memorySearchTool(store, run.session),
+              ask_user: tool({
+                description:
+                  '当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',
+                inputSchema: questionSchema,
+                execute: (_, o) => store.userAnswer(run.id, o.toolCallId),
+              }),
+              ...(permission('project_command', env.tools, env.policy) === 'deny'
+                ? {}
+                : (env.jobs?.tools(store, run) ?? {})),
+              ...(env.harness &&
+              env.harness.env.AGENT_SUBAGENTS !== 'off' &&
+              env.harness.preset.id !== 'planning'
+                ? { delegate: delegateTool(store, run, model, env, budget, limits) }
+                : {}),
+            }
+      const mode = store.searchMode(run.id)
+      const selectedTools = continuing
         ? {}
-        : {
-            ...artifactTools(store, run, env.harness?.env),
-            search_memory: memorySearchTool(store, run.session),
-            ask_user: tool({
-              description:
-                '当需求存在关键歧义时向用户提出一个明确问题，暂停执行等待人工选择或输入；不要代替用户回答',
-              inputSchema: questionSchema,
-              execute: (_, o) => store.userAnswer(run.id, o.toolCallId),
-            }),
-            ...(permission('project_command', env.tools, env.policy) === 'deny'
-              ? {}
-              : (env.jobs?.tools(store, run) ?? {})),
-            ...(env.harness &&
-            env.harness.env.AGENT_SUBAGENTS !== 'off' &&
-            env.harness.preset.id !== 'planning'
-              ? { delegate: delegateTool(store, run, model, env, budget, limits) }
-              : {}),
-          }
-    const mode = store.searchMode(run.id)
-    const selectedTools = continuing
-      ? {}
-      : plain
-        ? Object.fromEntries(
-            Object.entries(env.tools).filter(([name]) => ['web_search', 'web_fetch'].includes(name))
-          )
-        : { ...env.tools }
-    if (mode === 'off') {
-      delete selectedTools.web_search
-      delete selectedTools.web_fetch
-    }
-    // 官方 server-side 搜索无法逐次拦截审批；显式授权及 allow 缺一不可。
-    const nativeAllowed =
-      !options.child &&
-      !continuing &&
-      mode !== 'off' &&
-      (mode === 'on' || !hasSuppliedWebUrl(run)) &&
-      env.harness?.search.provider === 'native' &&
-      env.harness.preset.tools !== 'no-external' &&
-      (!allowedTools || allowedTools.includes('web_search')) &&
-      options.modelConfig &&
-      registeredPermission('web_search', env.policy, undefined, true) === 'allow'
-    const native = nativeAllowed ? nativeSearchTool(options.modelConfig!) : undefined
-    if (native) selectedTools.web_search = native
-    const dashScopeSearch = nativeAllowed && dashScopeNativeSearch(options.modelConfig)
-    // 百炼搜索参数只随本轮首次模型请求发送；工具循环/审批恢复不重复开启搜索。
-    const searchFirstCall =
-      dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
-    const reasoning = modelReasoning(options.modelConfig, turn.reasoning)
-    const guarded = guardedTools(
-      timedTools(
-        filterPresetTools(
-          {
-            ...protectWebTurn(selectedTools, store, run),
-            ...extra,
-            ...(!plain && !continuing
-              ? {
-                  read_context: contextArchiveTool(store, run.session),
-                  update_plan: tool({
-                    description:
-                      '更新任务计划。复杂执行任务先通过 acceptance 声明客观验收条件，verify 传条件 ID 读取真实证据；不可改写已声明目标或提交自称通过；skip 跳过也不代表通过。失败后在现有工具循环安全修复并再验收，最多三次。不执行新命令。',
-                    inputSchema: z
-                      .object({
-                        items: planSchema,
-                        acceptance: verificationConditionsSchema.optional(),
-                        verify: z.array(z.string().max(64)).max(16).optional(),
-                        skip: z.array(z.string().max(64)).max(16).optional(),
-                      })
-                      .strict(),
-                    execute: async ({ items, acceptance, verify, skip }, o) => {
-                      const plan = store.updatePlan(run.id, items)
-                      if (acceptance) store.declareVerification(run.id, acceptance)
-                      for (const id of skip ?? []) store.skipVerification(run.id, id)
-                      if (!acceptance && !verify && !skip) return plan
-                      const verification = verify
-                        ? await verifyConditions(
-                            store,
-                            run,
-                            env,
-                            allowedTools,
-                            o.abortSignal,
-                            verify
-                          )
-                        : store.verification(run.id)
-                      return { plan, verification }
-                    },
-                  }),
-                }
-              : {}),
-          },
-          allowedTools
+        : plain
+          ? Object.fromEntries(
+              Object.entries(env.tools).filter(([name]) =>
+                ['web_search', 'web_fetch'].includes(name)
+              )
+            )
+          : { ...env.tools }
+      if (mode === 'off') {
+        delete selectedTools.web_search
+        delete selectedTools.web_fetch
+      }
+      // 官方 server-side 搜索无法逐次拦截审批；显式授权及 allow 缺一不可。
+      const nativeAllowed =
+        !options.child &&
+        !continuation &&
+        mode !== 'off' &&
+        (mode === 'on' || !hasSuppliedWebUrl(run)) &&
+        env.harness?.search.provider === 'native' &&
+        env.harness.preset.tools !== 'no-external' &&
+        (!allowedTools || allowedTools.includes('web_search')) &&
+        options.modelConfig &&
+        registeredPermission('web_search', env.policy, undefined, true) === 'allow'
+      const native = nativeAllowed ? nativeSearchTool(options.modelConfig!) : undefined
+      if (native) selectedTools.web_search = native
+      const dashScopeSearch = nativeAllowed && dashScopeNativeSearch(options.modelConfig)
+      // 百炼搜索参数只随本轮首次模型请求发送；工具循环/审批恢复不重复开启搜索。
+      const searchFirstCall =
+        dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
+      const reasoning = modelReasoning(options.modelConfig, turn.reasoning)
+      const guarded = guardedTools(
+        timedTools(
+          filterPresetTools(
+            {
+              ...protectWebTurn(selectedTools, store, run),
+              ...extra,
+              ...(!plain && !continuing
+                ? {
+                    read_context: contextArchiveTool(store, run.session),
+                    update_plan: tool({
+                      description:
+                        '更新任务计划。复杂执行任务先通过 acceptance 声明客观验收条件，verify 传条件 ID 读取真实证据；不可改写已声明目标或提交自称通过；skip 跳过也不代表通过。失败后在现有工具循环安全修复并再验收，最多三次。不执行新命令。',
+                      inputSchema: z
+                        .object({
+                          items: planSchema,
+                          acceptance: verificationConditionsSchema.optional(),
+                          verify: z.array(z.string().max(64)).max(16).optional(),
+                          skip: z.array(z.string().max(64)).max(16).optional(),
+                        })
+                        .strict(),
+                      execute: async ({ items, acceptance, verify, skip }, o) => {
+                        const plan = store.updatePlan(run.id, items)
+                        if (acceptance) store.declareVerification(run.id, acceptance)
+                        for (const id of skip ?? []) store.skipVerification(run.id, id)
+                        if (!acceptance && !verify && !skip) return plan
+                        const verification = verify
+                          ? await verifyConditions(
+                              store,
+                              run,
+                              env,
+                              allowedTools,
+                              o.abortSignal,
+                              verify
+                            )
+                          : store.verification(run.id)
+                        return { plan, verification }
+                      },
+                    }),
+                  }
+                : {}),
+            },
+            allowedTools
+          ),
+          store,
+          run
         ),
         store,
-        run
-      ),
-      store,
-      run.id,
-      env.policy,
-      abort
-    )
-    const discovery = discoveryTools(
-      guarded,
-      env.policy,
-      allowedTools && !allowedTools.includes('search_tools')
-        ? { ...env.harness?.env, AGENT_DEFER_TOOLS: 'off' }
-        : env.harness?.env
-    )
-    const tools = discovery.tools
-    const initial = cacheHistory(
-      prepareContext(
-        store,
-        run,
-        !plain &&
-          !continuing &&
-          !options.child &&
-          canReadContext(env.policy, env.harness?.env, allowedTools)
-      ),
-      model,
-      env.harness?.env
-    )
-    const retryEnabled =
-      !options.child &&
-      !nativeAllowed &&
-      !continuing &&
-      !Object.values(tools).some((t) => t.type === 'provider')
-    const agent = createAgent(modelWithRecovery(model, store, run, !!retryEnabled), tools, {
-      policy: env.policy,
-      sections: [
-        ...(continuing
-          ? [
-              {
-                id: 'continue-answer',
-                order: 90,
-                text: '现在只续写已产生的回答，不重新执行工具或原任务。已完成工具结果均为历史。',
-              },
-            ]
-          : []),
-        ...(!plain
-          ? (env.harness?.sections ?? [])
-          : [
-              {
-                id: 'chat-mode',
-                order: 45,
-                text: '普通对话：只回答问题，不执行本地 Agent 任务。仅可按联网模式使用已注册的网络读取工具。',
-              },
-            ]),
-        ...(mode === 'on' && (Object.hasOwn(tools, 'web_search') || dashScopeSearch)
-          ? [
-              {
-                id: 'search-mode',
-                order: 45,
-                text: '本轮用户明确开启联网搜索，涉及外部事实时优先实际搜索并引用真实来源。',
-              },
-            ]
-          : []),
-      ],
-      env: env.harness?.env,
-      activeTools: discovery.active,
-      maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
-      maxOutputTokens: limits.output,
-      ...reasoning,
-      prepareStep: ({ messages, stepNumber }) => {
-        const nativeOptions =
-          searchFirstCall && stepNumber === 0
-            ? {
-                providerOptions: {
-                  ...reasoning.providerOptions,
-                  workbenchCompatible: {
-                    ...reasoning.providerOptions?.workbenchCompatible,
-                    enable_search: true,
-                    search_options: {
-                      search_strategy: 'turbo',
-                      forced_search: mode === 'on',
+        run.id,
+        env.policy,
+        abort
+      )
+      const discovery = discoveryTools(
+        guarded,
+        env.policy,
+        allowedTools && !allowedTools.includes('search_tools')
+          ? { ...env.harness?.env, AGENT_DEFER_TOOLS: 'off' }
+          : env.harness?.env
+      )
+      const tools = discovery.tools
+      const initial = cacheHistory(
+        prepareContext(
+          store,
+          run,
+          !plain &&
+            !continuing &&
+            !options.child &&
+            canReadContext(env.policy, env.harness?.env, allowedTools)
+        ),
+        model,
+        env.harness?.env
+      )
+      const retryEnabled =
+        !options.child &&
+        !nativeAllowed &&
+        !continuation &&
+        !Object.values(tools).some((t) => t.type === 'provider')
+      const agent = createAgent(modelWithRecovery(model, store, run, !!retryEnabled), tools, {
+        policy: env.policy,
+        sections: [
+          ...(continuing
+            ? [
+                {
+                  id: 'continue-answer',
+                  order: 90,
+                  text: '现在只续写已产生的回答，不重新执行工具或原任务。已完成工具结果均为历史。',
+                },
+              ]
+            : []),
+          ...(!plain
+            ? (env.harness?.sections ?? [])
+            : [
+                {
+                  id: 'chat-mode',
+                  order: 45,
+                  text: '普通对话：只回答问题，不执行本地 Agent 任务。仅可按联网模式使用已注册的网络读取工具。',
+                },
+              ]),
+          ...(mode === 'on' && (Object.hasOwn(tools, 'web_search') || dashScopeSearch)
+            ? [
+                {
+                  id: 'search-mode',
+                  order: 45,
+                  text: '本轮用户明确开启联网搜索，涉及外部事实时优先实际搜索并引用真实来源。',
+                },
+              ]
+            : []),
+          ...(replanning
+            ? [
+                {
+                  id: 'continue-replan',
+                  order: 90,
+                  text: '本轮上次输出截断，拆分剩余任务，重新生成未执行的工具参数，不重复已完成工作。',
+                },
+              ]
+            : []),
+        ],
+        env: env.harness?.env,
+        activeTools: discovery.active,
+        maxSteps: options.child ? Math.min(4, limits.steps) : limits.steps,
+        maxOutputTokens: limits.output,
+        ...reasoning,
+        prepareStep: ({ messages, stepNumber }) => {
+          const nativeOptions =
+            searchFirstCall && stepNumber === 0
+              ? {
+                  providerOptions: {
+                    ...reasoning.providerOptions,
+                    workbenchCompatible: {
+                      ...reasoning.providerOptions?.workbenchCompatible,
+                      enable_search: true,
+                      search_options: {
+                        search_strategy: 'turbo',
+                        forced_search: mode === 'on',
+                      },
                     },
                   },
-                },
-              }
-            : {}
-        // 默认不自动压缩；超出预算安全暂停，原始检查点不变。
-        if (contextChars(messages) > budget) throw new ContextLimitError()
-        return nativeOptions
-      },
-      onStepEnd: (event) => {
-        const generated = event.response.messages
-        if (
-          generated.some(
-            (m) =>
-              m.role === 'assistant' &&
-              Array.isArray(m.content) &&
-              m.content.some((p) => p.type === 'tool-approval-request')
+                }
+              : {}
+          // 默认不自动压缩；超出预算安全暂停，原始检查点不变。
+          if (contextChars(messages) > budget) throw new ContextLimitError()
+          return nativeOptions
+        },
+        onStepEnd: (event) => {
+          // length 的 SDK 当前末段可能包含未经执行的调用；仅在最终安全事务提交。
+          if (event.finishReason === 'length') return
+          const generated = event.response.messages
+          if (
+            generated.some(
+              (m) =>
+                m.role === 'assistant' &&
+                Array.isArray(m.content) &&
+                m.content.some((p) => p.type === 'tool-approval-request')
+            )
           )
-        )
-          return
-        // SDK 自己组装的累计 response messages；不使用压缩投影覆盖原始历史。
-        store.checkpoint(run, [...run.messages, ...generated], event.callId)
-      },
-      onLanguageModelCallStart: (event) =>
-        store.beginModelCall(run, {
-          callId: event.callId,
-          provider: event.provider,
-          modelId: event.modelId,
-          toolCount: event.tools?.length ?? 0,
-          tools: event.tools,
-          context: estimateRequestContext(event, {
-            windowTokens: config.window,
-            charBudget: budget,
-            maxOutputTokens: limits.output,
-            runTokenBudget: limits.tokens,
+            return
+          // SDK 自己组装的累计 response messages；不使用压缩投影覆盖原始历史。
+          store.checkpoint(run, [...run.messages, ...generated], event.callId)
+        },
+        onLanguageModelCallStart: (event) =>
+          store.beginModelCall(run, {
+            callId: event.callId,
+            provider: event.provider,
+            modelId: event.modelId,
+            toolCount: event.tools?.length ?? 0,
+            tools: event.tools,
+            context: estimateRequestContext(event, {
+              windowTokens: config.window,
+              charBudget: budget,
+              maxOutputTokens: limits.output,
+              runTokenBudget: limits.tokens,
+            }),
           }),
-        }),
-      onLanguageModelCallEnd: async (event) => {
-        const usage = normalizeUsage(event.usage, event.performance, config.window, config.prices)
-        store.finishModelCall(run, event.callId, usage)
-        consumed += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
-        store.modelIntent(
-          run,
-          event.callId,
-          event.content.flatMap((p) =>
-            p.type === 'tool-call'
-              ? [{ id: p.toolCallId, tool: p.toolName, hash: inputHash(p.toolName, p.input) }]
+        onLanguageModelCallEnd: async (event) => {
+          const usage = normalizeUsage(event.usage, event.performance, config.window, config.prices)
+          try {
+            store.finishModelCall(run, event.callId, usage, event.finishReason)
+          } catch (error) {
+            abort.abort() // SDK notify 不会传播 callback 错误；显式停止调用。
+            throw error
+          }
+          consumed += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
+          store.modelIntent(
+            run,
+            event.callId,
+            event.content.flatMap((p) =>
+              p.type === 'tool-call'
+                ? [{ id: p.toolCallId, tool: p.toolName, hash: inputHash(p.toolName, p.input) }]
+                : []
+            )
+          )
+          if (consumed >= limits.tokens) {
+            exhausted = true
+            abort.abort()
+          }
+          await env.harness?.extensions.emit('run:step', {
+            session: run.session,
+            run: run.id,
+            attempt: run.attempts,
+          })
+        },
+      })
+      const result = await agent.stream({ messages: initial, abortSignal: active })
+      const requests: ApprovalRequest[] = []
+      let reasoningOrdinal = run.messages.reduce(
+        (sum, message) =>
+          sum +
+          (Array.isArray(message.content)
+            ? message.content.filter((part) => part.type === 'reasoning' && part.text).length
+            : 0),
+        0
+      )
+      const thinking = new Map<string, { start: number; text: string }>()
+      const textParts = new Map<string, string>()
+      const invalidToolCalls = new Set<string>()
+      const localToolCalls = new Set<string>()
+      const actualToolResults = new Set<string>()
+      let emittedFinish: TextStreamPart<ToolSet> | undefined
+      let emittedText = false
+      const emitSource = (item: WebSource) =>
+        emit({
+          type: 'source',
+          sourceType: 'url',
+          id: stableHash(item.url),
+          url: item.url,
+          title: item.title,
+        })
+      const recordSource = (item: WebSource) => {
+        if (store.recordWebSource(run.id, item)) emitSource(item)
+      }
+      for await (const part of result.stream) {
+        if (part.type === 'start') {
+          if (segment === 0) emit(part)
+          // 恢复时重放当前 Run 已持久化的来源事件，而不是重新搜索。
+          if (segment === 0) for (const item of store.webRunSources(run.id)) emitSource(item)
+          continue
+        }
+        if (part.type === 'text-start') textParts.set(part.id, '')
+        if (part.type === 'text-delta' && part.text) emittedText = true
+        if (part.type === 'tool-call' && !part.providerExecuted) localToolCalls.add(part.toolCallId)
+        if (part.type === 'tool-result') actualToolResults.add(part.toolCallId)
+        if (part.type === 'finish') {
+          emittedFinish = part
+          continue
+        }
+        if (part.type === 'text-delta')
+          textParts.set(part.id, (textParts.get(part.id) ?? '') + part.text)
+        if (part.type === 'text-end') {
+          const text = textParts.get(part.id) ?? ''
+          textParts.delete(part.id)
+          const citations = (part.citations ?? []).slice(0, 60).flatMap((citation) => {
+            const candidate = citation.source
+            if (candidate.sourceType !== 'url') return []
+            const item = source({
+              url: candidate.url,
+              title: (candidate.title || candidate.url).slice(0, 500),
+            })
+            if (!item) return []
+            recordSource(item)
+            // SDK 官方引用关联，与仅检索的候选来源区别；不下发原始 metadata。
+            return [
+              {
+                source: {
+                  type: 'source' as const,
+                  sourceType: 'url' as const,
+                  id: candidate.id,
+                  url: item.url,
+                  title: item.title,
+                },
+              },
+            ]
+          })
+          store.recordWebCitation(
+            run.id,
+            text,
+            citations.map((citation) => citation.source.url)
+          )
+          emit({
+            type: 'text-end',
+            id: segment ? segment + ':' + part.id : part.id,
+            ...(citations.length ? { citations } : {}),
+          })
+          continue
+        }
+        if (part.type === 'reasoning-start')
+          thinking.set(part.id, { start: performance.now(), text: '' })
+        if (part.type === 'reasoning-delta' && part.text && thinking.has(part.id))
+          thinking.get(part.id)!.text += part.text
+        if (part.type === 'reasoning-end') {
+          const value = thinking.get(part.id)
+          thinking.delete(part.id)
+          if (value?.text)
+            store.recordReasoningTiming(
+              run.id,
+              reasoningOrdinal++,
+              Math.max(0, Math.round(performance.now() - value.start)),
+              value.text
+            )
+        }
+
+        if (part.type === 'tool-approval-request' && !part.isAutomatic)
+          requests.push({
+            id: part.approvalId,
+            toolCallId: part.toolCall.toolCallId,
+            tool: part.toolCall.toolName,
+            input: part.toolCall.input,
+          })
+        if (part.type === 'error') throw part.error
+        if (part.type === 'tool-call' && part.invalid) {
+          invalidToolCalls.add(part.toolCallId)
+          store.recordRecovery(run.id, {
+            cause: 'tool_input',
+            strategy: 'replan',
+            outcome: 'reported',
+            tool: part.toolName.slice(0, 64),
+          })
+        }
+        if (part.type === 'tool-error' && !invalidToolCalls.has(part.toolCallId))
+          reportToolFailure(store, run, part.error, part.toolName)
+        if (part.type === 'tool-result') {
+          const value = part.output
+          if (
+            part.toolName === 'project_command' &&
+            value &&
+            typeof value === 'object' &&
+            'exitCode' in value &&
+            typeof value.exitCode === 'number' &&
+            value.exitCode !== 0
+          )
+            store.recordRecovery(run.id, {
+              cause: 'tool_error',
+              strategy: 'replan',
+              outcome: 'reported',
+              tool: 'project_command',
+            })
+          if (
+            part.toolName === 'delegate' &&
+            Array.isArray(value) &&
+            value.some(
+              (v) => v && typeof v === 'object' && 'status' in v && v.status !== 'completed'
+            )
+          )
+            store.recordRecovery(run.id, {
+              cause: 'child_failed',
+              strategy: 'replan',
+              outcome: 'reported',
+              tool: 'delegate',
+            })
+        }
+        if (part.type === 'abort') throw Error('模型运行中断')
+        if (part.type === 'source') {
+          if (part.sourceType === 'url') {
+            const item = source({ url: part.url, title: (part.title || part.url).slice(0, 500) })
+            if (item) recordSource(item)
+          }
+          continue
+        }
+        if (part.type === 'tool-result' && ['web_search', 'web_fetch'].includes(part.toolName)) {
+          const output = part.output as
+            | { sources?: unknown[]; url?: unknown; title?: unknown }
+            | undefined
+          if (Array.isArray(output?.sources))
+            for (const raw of output.sources) {
+              const item = source(raw)
+              if (item) recordSource(item)
+            }
+          if (output?.url && output?.title) {
+            const item = source({ url: output.url, title: output.title })
+            if (item) recordSource(item)
+          }
+        }
+        if (
+          segment &&
+          'id' in part &&
+          (part.type.startsWith('text-') || part.type.startsWith('reasoning-'))
+        )
+          emit({ ...part, id: segment + ':' + part.id })
+        else emit(part)
+      }
+      active.throwIfAborted()
+      const messages = [...run.messages, ...(await result.responseMessages)]
+      if (requests.length) {
+        for (const request of requests) {
+          const preview = workspaceWritePreview(guarded[request.tool])
+          if (preview) request.fileProposal = await preview(request.input).catch(() => null)
+        }
+        active.throwIfAborted()
+        store.waiting(run, messages, requests)
+        if (emittedFinish) emit(emittedFinish)
+        return { status: 'awaiting' }
+      }
+      const finishReason = await result.finishReason
+      truncated = finishReason === 'length'
+      // SDK v7 的 responseMessages 包含恢复审批时先执行的工具结果，单步
+      // checkpoint 可能不含这些 initialResponseMessages。续写必须冻结完整可信结果，
+      // 否则加入续写用户消息会形成缺失工具结果的无效历史。
+      if (truncated) {
+        finalCheckpoint = messages
+        const generated = messages.slice(run.messages.length)
+        const generatedResults = new Set(
+          generated.flatMap((m) =>
+            Array.isArray(m.content)
+              ? m.content.flatMap((p) => (p.type === 'tool-result' ? [p.toolCallId] : []))
               : []
           )
         )
-        if (consumed >= limits.tokens) {
-          exhausted = true
-          abort.abort()
-        }
-        await env.harness?.extensions.emit('run:step', {
-          session: run.session,
-          run: run.id,
-          attempt: run.attempts,
-        })
-      },
-    })
-    const result = await agent.stream({ messages: initial, abortSignal: active })
-    const requests: ApprovalRequest[] = []
-    let reasoningOrdinal = run.messages.reduce(
-      (sum, message) =>
-        sum +
-        (Array.isArray(message.content)
-          ? message.content.filter((part) => part.type === 'reasoning' && part.text).length
-          : 0),
-      0
-    )
-    const thinking = new Map<string, { start: number; text: string }>()
-    const textParts = new Map<string, string>()
-    const invalidToolCalls = new Set<string>()
-    const emitSource = (item: WebSource) =>
-      emit({
-        type: 'source',
-        sourceType: 'url',
-        id: stableHash(item.url),
-        url: item.url,
-        title: item.title,
-      })
-    const recordSource = (item: WebSource) => {
-      if (store.recordWebSource(run.id, item)) emitSource(item)
-    }
-    for await (const part of result.stream) {
-      if (part.type === 'start') {
-        emit(part)
-        // 恢复时重放当前 Run 已持久化的来源事件，而不是重新搜索。
-        for (const item of store.webRunSources(run.id)) emitSource(item)
-        continue
-      }
-      if (part.type === 'text-start') textParts.set(part.id, '')
-      if (part.type === 'text-delta')
-        textParts.set(part.id, (textParts.get(part.id) ?? '') + part.text)
-      if (part.type === 'text-end') {
-        const text = textParts.get(part.id) ?? ''
-        textParts.delete(part.id)
-        const citations = (part.citations ?? []).slice(0, 60).flatMap((citation) => {
-          const candidate = citation.source
-          if (candidate.sourceType !== 'url') return []
-          const item = source({
-            url: candidate.url,
-            title: (candidate.title || candidate.url).slice(0, 500),
-          })
-          if (!item) return []
-          recordSource(item)
-          // SDK 官方引用关联，与仅检索的候选来源区别；不下发原始 metadata。
-          return [
-            {
-              source: {
-                type: 'source' as const,
-                sourceType: 'url' as const,
-                id: candidate.id,
-                url: item.url,
-                title: item.title,
-              },
-            },
-          ]
-        })
-        store.recordWebCitation(
-          run.id,
-          text,
-          citations.map((citation) => citation.source.url)
+        const unexecuted = [...localToolCalls].filter(
+          (id) =>
+            !actualToolResults.has(id) && (invalidToolCalls.has(id) || !generatedResults.has(id))
         )
-        emit({ type: 'text-end', id: part.id, ...(citations.length ? { citations } : {}) })
-        continue
-      }
-      if (part.type === 'reasoning-start')
-        thinking.set(part.id, { start: performance.now(), text: '' })
-      if (part.type === 'reasoning-delta' && part.text && thinking.has(part.id))
-        thinking.get(part.id)!.text += part.text
-      if (part.type === 'reasoning-end') {
-        const value = thinking.get(part.id)
-        thinking.delete(part.id)
-        if (value?.text)
-          store.recordReasoningTiming(
-            run.id,
-            reasoningOrdinal++,
-            Math.max(0, Math.round(performance.now() - value.start)),
-            value.text
-          )
-      }
-
-      if (part.type === 'tool-approval-request' && !part.isAutomatic)
-        requests.push({
-          id: part.approvalId,
-          toolCallId: part.toolCall.toolCallId,
-          tool: part.toolCall.toolName,
-          input: part.toolCall.input,
-        })
-      if (part.type === 'error') throw part.error
-      if (part.type === 'tool-call' && part.invalid) {
-        invalidToolCalls.add(part.toolCallId)
-        store.recordRecovery(run.id, {
-          cause: 'tool_input',
-          strategy: 'replan',
-          outcome: 'reported',
-          tool: part.toolName.slice(0, 64),
-        })
-      }
-      if (part.type === 'tool-error' && !invalidToolCalls.has(part.toolCallId))
-        reportToolFailure(store, run, part.error, part.toolName)
-      if (part.type === 'tool-result') {
-        const value = part.output
-        if (
-          part.toolName === 'project_command' &&
-          value &&
-          typeof value === 'object' &&
-          'exitCode' in value &&
-          typeof value.exitCode === 'number' &&
-          value.exitCode !== 0
+        const prepared = store.prepareLengthContinuation(
+          run,
+          messages,
+          unexecuted,
+          !emittedText || unexecuted.length > 0
         )
-          store.recordRecovery(run.id, {
-            cause: 'tool_error',
-            strategy: 'replan',
-            outcome: 'reported',
-            tool: 'project_command',
-          })
-        if (
-          part.toolName === 'delegate' &&
-          Array.isArray(value) &&
-          value.some((v) => v && typeof v === 'object' && 'status' in v && v.status !== 'completed')
-        )
-          store.recordRecovery(run.id, {
-            cause: 'child_failed',
-            strategy: 'replan',
-            outcome: 'reported',
-            tool: 'delegate',
-          })
-      }
-      if (part.type === 'abort') throw Error('模型运行中断')
-      if (part.type === 'source') {
-        if (part.sourceType === 'url') {
-          const item = source({ url: part.url, title: (part.title || part.url).slice(0, 500) })
-          if (item) recordSource(item)
-        }
-        continue
-      }
-      if (part.type === 'tool-result' && ['web_search', 'web_fetch'].includes(part.toolName)) {
-        const output = part.output as
-          | { sources?: unknown[]; url?: unknown; title?: unknown }
-          | undefined
-        if (Array.isArray(output?.sources))
-          for (const raw of output.sources) {
-            const item = source(raw)
-            if (item) recordSource(item)
+        unsafeLength = !prepared
+        if (prepared) {
+          finalCheckpoint = prepared.messages
+          active.throwIfAborted()
+          const next =
+            !nativeAllowed || prepared.mode === 'answer'
+              ? store.autoContinue(run, prepared)
+              : undefined
+          if (next) {
+            run = next
+            truncated = false
+            finalCheckpoint = undefined
+            segment++
+            continue
           }
-        if (output?.url && output?.title) {
-          const item = source({ url: output.url, title: output.title })
-          if (item) recordSource(item)
         }
       }
-      emit(part)
-    }
-    active.throwIfAborted()
-    const messages = [...run.messages, ...(await result.responseMessages)]
-    if (requests.length) {
-      for (const request of requests) {
-        const preview = workspaceWritePreview(guarded[request.tool])
-        if (preview) request.fileProposal = await preview(request.input).catch(() => null)
+      if (emittedFinish) emit(emittedFinish)
+      if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
+      const verification = store.verification(run.id)
+      if (verification.status !== 'unconfigured') {
+        if (
+          continuing
+            ? plain ||
+              (allowedTools && !allowedTools.includes('update_plan')) ||
+              registeredPermission('update_plan', env.policy) !== 'allow'
+            : permission('update_plan', guarded, env.policy) !== 'allow'
+        )
+          throw Error('验收权限已变化')
+        // 结束前再次检查真实文件/产物及命令事实，禁止旧通过结果掩盖后续变化。
+        const finalVerification = await verifyConditions(
+          store,
+          run,
+          env,
+          allowedTools,
+          active,
+          undefined,
+          true
+        )
+        if (finalVerification.status !== 'passed') {
+          store.pause(run, 'verification', messages, {
+            cause: 'verification',
+            strategy: 'replan',
+            outcome: 'blocked',
+          })
+          return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
+        }
       }
-      active.throwIfAborted()
-      store.waiting(run, messages, requests)
-      return { status: 'awaiting' }
+      store.complete(run, messages)
+      return { status: 'completed' }
     }
-    const finishReason = await result.finishReason
-    truncated = finishReason === 'length'
-    // SDK v7 的 responseMessages 包含恢复审批时先执行的工具结果，单步
-    // checkpoint 可能不含这些 initialResponseMessages。续写必须冻结完整可信结果，
-    // 否则加入续写用户消息会形成缺失工具结果的无效历史。
-    if (truncated) finalCheckpoint = messages
-    if (finishReason !== 'stop') throw Error('执行预算或模型未正常结束')
-    const verification = store.verification(run.id)
-    if (verification.status !== 'unconfigured') {
-      if (permission('update_plan', guarded, env.policy) !== 'allow') throw Error('验收权限已变化')
-      // 结束前再次检查真实文件/产物及命令事实，禁止旧通过结果掩盖后续变化。
-      const finalVerification = await verifyConditions(
-        store,
-        run,
-        env,
-        allowedTools,
-        active,
-        undefined,
-        true
-      )
-      if (finalVerification.status !== 'passed') {
-        store.pause(run, 'verification', messages, {
-          cause: 'verification',
-          strategy: 'replan',
-          outcome: 'blocked',
-        })
-        return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
-      }
-    }
-    store.complete(run, messages)
-    return { status: 'completed' }
   } catch (error) {
     const cause =
       exhausted || truncated
@@ -569,15 +662,22 @@ export async function streamChat(
               active.reason.name === 'TimeoutError'
             ? 'tool_timeout'
             : recoveryCause(error)
-    store.pause(run, truncated ? 'length' : undefined, finalCheckpoint, {
-      cause,
-      strategy: 'escalate',
-      outcome: 'blocked',
-    })
+    store.pause(
+      run,
+      unsafeLength ? 'length-unsafe' : truncated ? 'length' : undefined,
+      finalCheckpoint,
+      {
+        cause,
+        strategy: 'escalate',
+        outcome: 'blocked',
+      }
+    )
     if (store.state(run.session).status === 'reconcile')
       return {
         status: 'reconcile',
-        message: '外部工具结果不确定，不会自动重试，请人工核实后放弃。',
+        message: unsafeLength
+          ? '截断的工具消息或执行结果无法安全确认，不会继续，请人工核实后放弃。'
+          : '外部工具结果不确定，不会自动重试，请人工核实后放弃。',
       }
     return {
       status: 'paused',
