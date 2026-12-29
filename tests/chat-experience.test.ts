@@ -606,6 +606,11 @@ it('明确网页任务仅承诺不完成，同一 Run 补救一次并实际审�
     expect(resumed.id).toBe(run.id)
     const complete = await streamChat(store, resumed, createModel(config), env, 64000, () => {})
     expect(complete.status, complete.message).toBe('completed')
+    expect(store.listRuns('delivery')[0]).toMatchObject({
+      id: run.id,
+      status: 'completed',
+      delivery: { category: 'webpage', outcome: 'verified', kind: 'artifact' },
+    })
     const artifact = store.db
       .prepare('SELECT id,origin_run,name,content,version FROM artifacts WHERE session=?')
       .get('delivery')

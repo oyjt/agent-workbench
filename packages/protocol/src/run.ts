@@ -155,12 +155,16 @@ export const deliveryRequirementSchema = z
   })
   .strict()
 export type DeliveryRequirement = z.infer<typeof deliveryRequirementSchema>
-export type DeliveryCheck = {
-  category: DeliveryRequirement['category']
-  outcome: 'verified' | 'missing' | 'blocked'
-  kind?: 'artifact' | 'workspace' | 'source'
-  artifactId?: string
-}
+/** 仅投影已持久化的交付检查，不推断模型正文或浏览器运行结果。 */
+export const deliveryCheckSchema = z
+  .object({
+    category: deliveryRequirementSchema.shape.category,
+    outcome: z.enum(['verified', 'missing', 'blocked']),
+    kind: z.enum(['artifact', 'workspace', 'source']).optional(),
+    artifactId: z.string().min(1).max(128).optional(),
+  })
+  .strict()
+export type DeliveryCheck = z.infer<typeof deliveryCheckSchema>
 
 export type RecoveryCause =
   | 'provider_connection'
@@ -213,6 +217,7 @@ export type RunSummary = {
   children?: ChildSummary[]
   verification?: VerificationSummary
   recovery?: RecoveryRecord[]
+  delivery?: DeliveryCheck
   projectTests?: ProjectTestResult[]
 }
 export type RunEvent = { id: number; run: string; type: string; createdAt: number; data: unknown }

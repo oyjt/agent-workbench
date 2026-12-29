@@ -408,7 +408,7 @@ export async function streamChat(
                 {
                   id: 'staged-progress',
                   order: 85,
-                  text: '复杂任务分阶段执行并保存阶段性结果；续接时根据实际检查点继续剩余工作，不重复已完成的操作。',
+                  text: '明确的执行任务使用已授权工具实际完成交付并提供真实证据；复杂任务制定计划、分阶段保存结果并按客观条件验收，不能执行时说明限制，不只承诺。普通问答直接回答；续接时依据真实检查点继续剩余工作，不重复已完成操作。',
                 },
               ]
             : [
@@ -432,7 +432,7 @@ export async function streamChat(
                 {
                   id: 'continue-replan',
                   order: 90,
-                  text: '本轮上次输出截断，拆分剩余任务，重新生成未执行的工具参数，不重复已完成工作。',
+                  text: '依据本轮真实运行检查点与已记录的未完成原因，拆分剩余工作，仅重新生成尚未执行的工具参数，不重复已完成操作。',
                 },
               ]
             : []),
@@ -917,12 +917,17 @@ export async function streamChat(
         const unfinished = store
           .plan(run.id)
           .some((item) => !['succeeded', 'skipped'].includes(item.status))
+        // 已授权不等于实际注册原生搜索；不支持原生搜索的兼容接口不因此阻断安全补救。
+        const externalProviderTools =
+          !!native ||
+          !!dashScopeSearch ||
+          Object.values(tools).some((tool) => tool.type === 'provider')
         const available = deliveryToolsAvailable(
           requirement,
           guarded,
           env,
           allowedTools,
-          !!nativeAllowed
+          !!native || !!dashScopeSearch
         )
         let delivery = requirement
           ? await (async () => {
@@ -956,7 +961,7 @@ export async function streamChat(
                 : 'completion-review'
           if (
             !continuing &&
-            !nativeAllowed &&
+            !externalProviderTools &&
             available &&
             (!unfinished || permission('update_plan', guarded, env.policy) !== 'deny')
           ) {

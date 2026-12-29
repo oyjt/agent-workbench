@@ -299,3 +299,39 @@ test('真实慢首包、推理、正文与分片参数，批准后才执行；�
   await page.getByRole('button', { name: '放弃', exact: true }).click()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
 })
+
+test('网页承诺触发同一 Run 的真实补救，批准实际产物后才显示已交付', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
+  const id = (await page.evaluate(() => localStorage.getItem('aw-session')))!
+  const run = await sendRun(page, '实现一个小米汽车展示网页')
+  const approval = page.getByRole('region', { name: '工具审批：artifact_create' })
+  await expect(approval).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('#notice')).toContainText('自动补救已使用 1/1')
+  await expect(page.locator('#notice')).not.toContainText('已交付')
+  const pending = await authority(page, id)
+  expect(pending.state).toMatchObject({
+    id: run,
+    status: 'awaiting',
+    completionRepair: { run, count: 1, max: 1 },
+  })
+  expect(pending.runs?.[0]).toMatchObject({ id: run, delivery: { outcome: 'missing' } })
+  await approval.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
+  await expect(page.locator('#notice')).toContainText('已交付 · 网页')
+  expect((await authority(page, id)).runs?.[0]).toMatchObject({
+    id: run,
+    status: 'completed',
+    delivery: { outcome: 'verified', kind: 'artifact' },
+  })
+  await page.reload()
+  await expect(page.locator('#notice')).toContainText('已交付 · 网页')
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  await expect(page.getByLabel('交付检查结果')).toContainText('已交付 · 网页')
+  await expect(page.getByText('模型调用开始', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/声明工具 \d+/).first()).toBeVisible()
+  await expect(page.getByText(/首事件 .*首正文 .*模型请求工具/).first()).toBeVisible()
+  await expect(page.getByText('发现交付缺口，启动自动补救', { exact: true })).toBeVisible()
+  await evidence(page, 'reliability-delivery-inspector')
+})

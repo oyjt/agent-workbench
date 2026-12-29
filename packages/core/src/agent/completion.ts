@@ -67,7 +67,7 @@ export function deliveryRequirement(text: string, agent: boolean): DeliveryRequi
       /\.(?:[cm]?[jt]sx?|py|go|rs|css|vue|java|txt|md|json|yaml|yml|html|sh|sql)\b/gi
     const named =
       action.match(
-        /(?<![\p{L}\p{N}_.\/-])(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:[cm]?[jt]sx?|py|go|rs|css|vue|java|txt|md|json|yaml|yml|html|sh|sql)\b/giu
+        /(?<![\p{L}\p{N}_./-])(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:[cm]?[jt]sx?|py|go|rs|css|vue|java|txt|md|json|yaml|yml|html|sh|sql)\b/giu
       ) ?? []
     const paths = [...new Set(named.map((p) => p.replace(/^\.\//, '')))]
     const targetUncertain =

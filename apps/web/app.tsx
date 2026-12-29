@@ -58,6 +58,7 @@ import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
+import { activityLabels, deliveredNotice } from './lib/run-timeline.ts'
 import { RunInspector } from './components/chat/run-inspector.tsx'
 import type { SearchMode } from '@agent-workbench/protocol/search'
 import type {
@@ -94,22 +95,7 @@ function ActivityStatus({ activity }: { activity?: RunActivity }) {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [activity?.at, activity?.phase])
-  const label = activity
-    ? (
-        {
-          waiting: '等待模型响应',
-          text: '正在接收正文',
-          reasoning: '正在接收模型推理',
-          'tool-input': '正在生成工具参数',
-          'tool-ready': '工具参数已生成，等待执行或授权',
-          'tool-executing': '正在执行工具',
-          'tool-finished': '工具执行已结束，等待下一阶段',
-          verification: '正在验收',
-          'verification-finished': '验收已结束，等待运行结果',
-          repair: '发现交付缺口，正在补救',
-        } as const
-      )[activity.phase]
-    : '正在准备请求'
+  const label = activity ? activityLabels[activity.phase] : '正在准备请求'
   const elapsed =
     activity?.phase === 'waiting' ? Math.max(0, Math.floor((now - activity.at) / 1000)) : undefined
   return (
@@ -146,6 +132,12 @@ function runNotice(state: Session['state']) {
       return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
     case 'continuation-review':
       return '执行计划仍有未完成事项；请查看任务计划，核实后放弃并开启新任务。'
+    case 'delivery-missing':
+      return '未核实本轮实际交付；请核实原因后恢复或放弃。'
+    case 'delivery-blocked':
+      return '当前工具或权限不足，实际交付受阻；请检查能力后恢复或放弃。'
+    case 'completion-review':
+      return '执行计划仍有未完成事项；请核实计划后恢复或放弃。'
     case 'verification':
       return '任务验收尚未全部通过，请查看运行详情并恢复或放弃。'
     case 'length':
@@ -199,6 +191,7 @@ function App() {
     [chatMode, setChatMode] = useState<ChatMode>('agent'),
     [reasoning, setReasoning] = useState<ReasoningEffort>(),
     [notice, setNotice] = useState(''),
+    [repairRun, setRepairRun] = useState<string | null>(null),
     [sidebar, setSidebar] = useState(false),
     [desktopCollapsed, setDesktopCollapsed] = useState(
       () => localStorage.getItem('aw-sidebar-collapsed') === '1'
@@ -673,6 +666,7 @@ function App() {
     stopIntent.current = false
     setBusy(true)
     streamRun.current = null
+    setRepairRun(null)
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
     setSentAttachments(files.map((f) => f.preview))
@@ -739,6 +733,13 @@ function App() {
       })) {
         setLive(structuredClone(message))
         const raw = message.metadata as { continuation?: unknown; activity?: unknown } | undefined
+        const observed = runActivitySchema.safeParse(raw?.activity)
+        if (
+          observed.success &&
+          observed.data.run === acceptedRun &&
+          observed.data.phase === 'repair'
+        )
+          setRepairRun(acceptedRun)
         const progress = continuationMetadataSchema.safeParse({ continuation: raw?.continuation })
         if (
           progress.success &&
@@ -1321,7 +1322,21 @@ function App() {
     ['budget-unknown', 'continuation-review'].includes(
       current.state.budgetReason ?? current.state.reason ?? ''
     )
-  const displayNotice = !busy && current ? runNotice(current.state) || notice : notice
+  const baseNotice =
+    !busy && current
+      ? runNotice(current.state) ||
+        (current.state.status === 'idle' && (!notice || notice === '运行状态已同步')
+          ? deliveredNotice(current.runs?.[0]) || notice
+          : notice)
+      : notice
+  const repairUsed = busy
+    ? !!streamRun.current &&
+      (repairRun === streamRun.current ||
+        current?.state.completionRepair?.run === streamRun.current)
+    : current?.state.completionRepair?.run === current?.state.id && !!current?.state.id
+  const displayNotice = repairUsed
+    ? [baseNotice, '自动补救已使用 1/1'].filter(Boolean).join(' · ')
+    : baseNotice
   const primaryAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'

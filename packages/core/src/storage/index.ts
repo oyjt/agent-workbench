@@ -59,6 +59,7 @@ import {
   runPauseReasonSchema,
   runBudgetReasonSchema,
   deliveryRequirementSchema,
+  deliveryCheckSchema,
   type DeliveryCheck,
   continuationMetadataSchema,
   runActivitySchema,
@@ -1849,6 +1850,15 @@ export class AppStore {
         createdAt: Number(row.created),
       }))
   }
+  private latestDelivery(run: string): DeliveryCheck | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT data FROM run_events WHERE run=? AND type='run.delivery_checked' ORDER BY id DESC LIMIT 1"
+      )
+      .get(run)
+    const parsed = deliveryCheckSchema.safeParse(row ? JSON.parse(String(row.data)) : undefined)
+    return parsed.success ? parsed.data : undefined
+  }
   listRuns(session: string): RunSummary[] {
     return this.db
       .prepare(
@@ -1864,6 +1874,7 @@ export class AppStore {
         updatedAt: r.updated === null ? null : Number(r.updated),
         plan: this.plan(String(r.id)),
         verification: this.verification(String(r.id)),
+        delivery: this.latestDelivery(String(r.id)),
         recovery: this.recovery(String(r.id)),
         projectTests: projectTests(this, String(r.id)),
         children: this.children(String(r.id)),
