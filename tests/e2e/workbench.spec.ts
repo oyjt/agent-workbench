@@ -131,22 +131,6 @@ test('自定义主题预览、JSON 导入导出、非法 CSS 拒绝与持久化'
   ).toBe('#123456')
   expect(await page.evaluate(() => localStorage.getItem('aw-session'))).toBe(id)
 })
-test('选择新会话模型、刷新后保留原会话模型', async ({ page }) => {
-  await start(page)
-  const original = await page.evaluate(() => localStorage.getItem('aw-session'))
-  await freshBrowserSession(page)
-  await page.getByLabel('新会话配置').click()
-  await chooseOption(page.getByRole('combobox', { name: '新会话模型' }), 'secondary')
-  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
-  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
-  await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
-  const selected = await page.evaluate(() => localStorage.getItem('aw-session'))
-  expect(selected).not.toBe(original)
-  await page.reload()
-  await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
-  expect(await page.evaluate(() => localStorage.getItem('aw-session'))).toBe(selected)
-})
-
 test('真实后台命令审批、状态刷新及输出持久化', async ({ page }) => {
   await start(page)
   await page.getByRole('textbox', { name: '输入消息' }).fill('后台检查')
@@ -301,10 +285,13 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#model')).toContainText('browser-third')
-  await expect(page.locator('#model')).toContainText('browser-third')
   await page.getByRole('textbox', { name: '输入消息' }).fill('分析项目')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText('任务完成：已处理', { exact: true })).toBeVisible()
+  const selected = await page.evaluate(() => localStorage.getItem('aw-session'))
+  await page.reload()
+  await expect(page.locator('#model')).toContainText('browser-third')
+  expect(await page.evaluate(() => localStorage.getItem('aw-session'))).toBe(selected)
 })
 
 test('附件上传、图片预览与 Agent 结构化提问在同一运行协议中生效', async ({ page }) => {
