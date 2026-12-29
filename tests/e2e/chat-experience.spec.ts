@@ -2,7 +2,7 @@ import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 
-test('模型选择器搜索与能力、普通对话实际推理、刷新后的折叠和继续生成', async ({ page }) => {
+test('模型选择器搜索与能力、普通对话实际推理、刷新后的折叠和自动续接', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
@@ -26,16 +26,23 @@ test('模型选择器搜索与能力、普通对话实际推理、刷新后的�
   ).toHaveCount(0)
   await page.reload()
   await expect(page.locator('[data-role=reasoning] summary')).toContainText(/思考过程 · \d+\.\d 秒/)
-  await page.getByRole('textbox', { name: '输入消息' }).fill('截断测试')
+  await page.getByRole('textbox', { name: '输入消息' }).fill('截断测试 慢续接')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText('前半部分', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '继续生成', exact: true }).click()
+  await expect(page.locator('#notice')).toHaveText('达到单次输出上限，自动续接中（1/2）')
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
+  await expect(page.getByText('前半部分', { exact: true })).toHaveCount(1)
   await expect(page.getByText('后半部分已继续', { exact: true })).toBeVisible()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await page.reload()
   await expect(page.getByText('前半部分', { exact: true })).toBeVisible()
-  await expect(page.getByText('后半部分已继续', { exact: true })).toBeVisible()
+  await expect(page.getByText('后半部分已继续', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('前半部分', { exact: true })).toHaveCount(1)
+  await expect(page.locator('[data-role=user]').filter({ hasText: '截断测试 慢续接' })).toHaveCount(
+    1
+  )
+  await expect(page.getByText('[Workbench 续写]', { exact: false })).toHaveCount(0)
 })
 
 test('回答版本切换保留原会话与独立的新分支；小屏工具入口不溢出', async ({ page }) => {

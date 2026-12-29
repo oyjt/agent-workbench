@@ -81,7 +81,12 @@ export async function streamChat(
   budget: number,
   emit: (part: TextStreamPart<ToolSet>) => void,
   signal?: AbortSignal,
-  options: { child?: boolean; limits?: ReturnType<typeof runLimits>; modelConfig?: Config } = {}
+  options: {
+    child?: boolean
+    limits?: ReturnType<typeof runLimits>
+    modelConfig?: Config
+    onAutoContinuation?: (count: number) => void
+  } = {}
 ): Promise<ChatResult> {
   if (run.status === 'reconcile')
     return { status: 'reconcile', message: '工具结果不确定，请人工核实后放弃任务。' }
@@ -335,7 +340,14 @@ export async function streamChat(
               ]
             : []),
           ...(!plain
-            ? (env.harness?.sections ?? [])
+            ? [
+                ...(env.harness?.sections ?? []),
+                {
+                  id: 'staged-progress',
+                  order: 85,
+                  text: '复杂任务分阶段执行并保存阶段性结果；续接时根据实际检查点继续剩余工作，不重复已完成的操作。',
+                },
+              ]
             : [
                 {
                   id: 'chat-mode',
@@ -748,6 +760,15 @@ export async function streamChat(
             truncated = false
             finalCheckpoint = undefined
             segment++
+            // 只在事务确认实际续接后通知传输层；通知不参与执行所有权。
+            if (options.onAutoContinuation) {
+              const count = store.autoContinuationCount(run.id)
+              try {
+                options.onAutoContinuation(count)
+              } catch {
+                /* 通知失败不影响已持久的执行 */
+              }
+            }
             continue
           }
         }

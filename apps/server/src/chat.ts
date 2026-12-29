@@ -9,6 +9,10 @@ import {
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
+import {
+  continuationMetadataSchema,
+  type ContinuationMetadata,
+} from '@agent-workbench/protocol/run'
 import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
 import { installationChangeSchema } from '@agent-workbench/protocol/search'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
@@ -976,6 +980,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       running.set(id, abort)
       if (stopRequested.delete(id)) abort.abort()
       let detached = false
+      const metadata = new WeakMap<TextStreamPart<ToolSet>, ContinuationMetadata>()
       const stream = new ReadableStream<TextStreamPart<ToolSet>>({
         start(controller) {
           // 客户端断开只停止传输，不中止 SQLite 检查点或已批准工具的记录。
@@ -1003,7 +1008,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             profile.budget,
             emit,
             abort.signal,
-            { modelConfig: profile.profile.config }
+            {
+              modelConfig: profile.profile.config,
+              onAutoContinuation(count) {
+                const progress = continuationMetadataSchema.safeParse({
+                  continuation: { run: run.id, count, max: 2 },
+                })
+                if (!progress.success) return
+                // SDK ping 不进入对话正文；官方 metadata 回调沿同一流有序送达。
+                const marker: TextStreamPart<ToolSet> = { type: 'ping' }
+                metadata.set(marker, progress.data)
+                emit(marker)
+              },
+            }
           )
             .then((result) => {
               if (result.message) emit({ type: 'error', error: Error(result.message) })
@@ -1031,6 +1048,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           tools: env.tools,
           sendReasoning: true,
           sendSources: true,
+          messageMetadata: ({ part }) => metadata.get(part),
           onError: (error) => safeWebErrorText(error) ?? '运行中断，请查看会话状态',
         }),
         keepAliveMs: 15000,

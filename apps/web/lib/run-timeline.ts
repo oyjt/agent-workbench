@@ -16,11 +16,14 @@ const labels: Record<string, [string, Tone]> = {
   'run.completed': ['运行完成', 'success'],
   'run.failed': ['运行失败', 'error'],
   'run.paused': ['运行暂停', 'warning'],
+  'run.auto_continued': ['达到单次输出上限，自动续接', 'warning'],
   'run.reconcile': ['结果待核实，禁止自动重放', 'warning'],
   'run.abandoned': ['用户放弃运行', 'warning'],
   'run.cancelled': ['运行取消', 'warning'],
   'model.started': ['模型调用开始', 'neutral'],
   'model.finished': ['模型调用结束', 'success'],
+  'model.rejected': ['模型请求被拒绝', 'warning'],
+  'tool.checkpoint': ['工具检查点', 'neutral'],
   'model.response': ['模型响应', 'neutral'],
   'model.checkpoint': ['模型检查点', 'neutral'],
   'tool.claimed': ['副作用已登记', 'neutral'],
@@ -106,5 +109,22 @@ export function timelineItem(event: RunEvent): TimelineItem {
       .map(toolLabel)
       .join(' · ')
   if (event.type.startsWith('run.') && typeof d.reason === 'string') detail = d.reason.slice(0, 500)
+  if (event.type === 'run.auto_continued' && (d.count === 1 || d.count === 2))
+    detail = `第 ${d.count}/2 次 · ${d.mode === 'replan' ? '重新规划未执行任务' : '继续回答'}`
+  if (event.type === 'model.finished' && typeof d.finishReason === 'string') {
+    const reasons: Record<string, string> = {
+      stop: '正常结束',
+      length: '单次输出截断',
+      'tool-calls': '工具调用',
+      'content-filter': '内容过滤',
+      error: '错误',
+      other: '其他',
+      unknown: '未知',
+    }
+    detail = reasons[d.finishReason] ?? '结束原因未确认'
+    if (d.finishReason === 'length') tone = 'warning'
+  }
+  if (event.type === 'model.rejected' && d.reason === 'provider_rate_limit') detail = '供应商限流'
+
   return { event, title, tone, detail, duration }
 }

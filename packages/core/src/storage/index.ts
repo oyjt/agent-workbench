@@ -55,6 +55,12 @@ import {
 import { z } from 'zod'
 import {
   planSchema,
+  runPauseReasonSchema,
+  runBudgetReasonSchema,
+  continuationMetadataSchema,
+  type ContinuationMetadata,
+  type RunPauseReason,
+  type RunBudgetReason,
   verificationConditionsSchema,
   verificationConditionSchema,
   type VerificationSummary,
@@ -706,17 +712,54 @@ export class AppStore {
     const row = this.db.prepare('SELECT hash FROM session_context WHERE session=?').get(session)
     return row ? String(row.hash) : undefined
   }
-  state(session: string) {
+  state(session: string): {
+    status: Status | 'idle'
+    id?: string
+    approvals?: Approval[]
+    truncated?: boolean
+    reason?: RunPauseReason
+    budgetReason?: RunBudgetReason
+    autoContinuation?: ContinuationMetadata['continuation']
+  } {
     const row = this.activeHeader(session)
     if (!row) return { status: 'idle' as const }
     const storedStatus = z.enum(statuses).parse(row.status)
     const status = storedStatus === 'running' && !isProcessAlive(row.pid) ? 'paused' : storedStatus
     const id = String(row.id)
+    const pause = ['paused', 'reconcile'].includes(storedStatus)
+      ? this.db
+          .prepare('SELECT data FROM run_events WHERE run=? AND type=? ORDER BY id DESC LIMIT 1')
+          .get(id, 'run.' + storedStatus)
+      : undefined
+    const raw = pause ? JSON.parse(String(pause.data)) : {}
+    const reason = runPauseReasonSchema.safeParse(raw?.reason)
+    const budgetReason = runBudgetReasonSchema.safeParse(raw?.budgetReason)
+    const automatic =
+      status === 'running'
+        ? this.db
+            .prepare(
+              "SELECT type,data FROM run_events WHERE run=? AND type IN ('run.auto_continued','run.resumed') ORDER BY id DESC LIMIT 1"
+            )
+            .get(id)
+        : undefined
+    const progress = continuationMetadataSchema.safeParse({
+      continuation: {
+        run: id,
+        count:
+          automatic?.type === 'run.auto_continued'
+            ? JSON.parse(String(automatic.data)).count
+            : undefined,
+        max: 2,
+      },
+    })
     return {
       status,
       id,
       approvals: this.pending(id),
       truncated: status === 'paused' && this.truncated(id),
+      ...(reason.success ? { reason: reason.data } : {}),
+      ...(budgetReason.success ? { budgetReason: budgetReason.data } : {}),
+      ...(progress.success ? { autoContinuation: progress.data.continuation } : {}),
     }
   }
   start(

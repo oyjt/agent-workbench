@@ -48,7 +48,7 @@ import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
 import { useTaskPulse } from './hooks/use-task-pulse.ts'
 import { reminderText } from './lib/task-reminders.ts'
-import type { TaskFilter } from '@agent-workbench/protocol/run'
+import { continuationMetadataSchema, type TaskFilter } from '@agent-workbench/protocol/run'
 import { WorkbenchCenter } from './components/workbench-center.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
@@ -78,6 +78,39 @@ import type { RunSummary, JobSummary } from '@agent-workbench/protocol/run'
 import { api, path, paged, statusName, type Session, type Listing, type Usage } from './lib/api.ts'
 
 import { latestWindow, refreshWindow, type HistoryWindow } from './lib/history-window.ts'
+
+/** 只展示冻结的服务端原因；预算优先于长度标记。 */
+function runNotice(state: Session['state']) {
+  if (state.status === 'reconcile') return '结果待核实，不会自动重放；请人工核实后放弃。'
+  if (state.status === 'running' && state.autoContinuation?.run === state.id) {
+    const progress = continuationMetadataSchema.safeParse({ continuation: state.autoContinuation })
+    if (progress.success)
+      return `达到单次输出上限，自动续接中（${progress.data.continuation.count}/${progress.data.continuation.max}）`
+  }
+  if (state.status !== 'paused') return ''
+  switch (state.budgetReason ?? state.reason) {
+    case 'budget-tokens':
+      return '累计 Token 预算已耗尽；请放弃或调整明确预算后恢复。'
+    case 'budget-steps':
+      return '累计模型调用/Steps 预算已耗尽；请放弃或调整明确预算后恢复。'
+    case 'budget-time':
+      return '累计运行时间已耗尽；请放弃或调整明确预算后恢复。'
+    case 'budget-unknown':
+      return '供应商用量未完整报告，无法安全续接；请放弃并开启新 Run。'
+    case 'budget-context':
+      return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
+    case 'continuation-review':
+      return '执行计划仍有未完成事项；请查看任务计划，核实后放弃并开启新任务。'
+    case 'verification':
+      return '任务验收尚未全部通过，请查看运行详情并恢复或放弃。'
+    case 'length':
+      return '达到单次输出上限，当前无法自动续接；可手动继续生成或放弃。'
+    default:
+      return state.truncated
+        ? '输出达到长度限制，可继续生成或放弃。'
+        : '运行已暂停，可核实后恢复或放弃。'
+  }
+}
 
 function seedApproval(session: Session): UIMessage | undefined {
   const approvals = session.resumeTools ?? session.state.approvals ?? []
@@ -412,6 +445,7 @@ function App() {
         ? await api<HistoryPage>(path(id) + '/history?locate=' + encodeURIComponent(searchLocator))
         : undefined
       if (generation !== selectionGeneration.current) return
+      if (old !== id) setNotice('')
       const sameModel = session.model?.id === currentRef.current?.model?.id
       setReasoning((value) =>
         sameModel && value && session.model?.reasoning?.levels.includes(value) ? value : undefined
@@ -653,8 +687,19 @@ function App() {
           streamFailed = true
           setNotice('运行中断，正在同步权威会话状态')
         },
-      }))
+      })) {
         setLive(structuredClone(message))
+        const progress = continuationMetadataSchema.safeParse(message.metadata)
+        if (
+          progress.success &&
+          progress.data.continuation.run === acceptedRun &&
+          !stopIntent.current
+        ) {
+          setNotice(
+            `达到单次输出上限，自动续接中（${progress.data.continuation.count}/${progress.data.continuation.max}）`
+          )
+        }
+      }
       if (!streamFailed) setNotice('运行状态已同步')
     } catch {
       transferFailed = true
@@ -667,9 +712,8 @@ function App() {
       let authoritative: Session | undefined
       try {
         authoritative = await reload(id, true)
-        if (authoritative?.state.truncated) setNotice('输出达到长度限制，点击继续生成')
-        else if (authoritative?.state.status === 'paused')
-          setNotice('运行已暂停，可核实后恢复或放弃')
+        if (authoritative && runNotice(authoritative.state))
+          setNotice(runNotice(authoritative.state))
       } catch {
         setNotice('无法读取会话，刷新后核实；不会自动重发')
       }
@@ -1222,22 +1266,30 @@ function App() {
     return () => cancelAnimationFrame(frame)
   }, [approvalTarget, current?.id, current?.state.id, pendingApprovals, stopScroll])
 
+  const mustAbandon =
+    current?.state.status === 'paused' &&
+    ['budget-unknown', 'continuation-review'].includes(
+      current.state.budgetReason ?? current.state.reason ?? ''
+    )
+  const displayNotice = !busy && current ? runNotice(current.state) || notice : notice
   const primaryAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'
-      : actionable &&
-          (current?.state.status === 'paused' ||
-            (current?.state.status === 'awaiting' && !pendingApprovals))
-        ? 'resume'
+      : actionable && mustAbandon
+        ? 'abandon'
         : actionable &&
-            (current?.state.status === 'awaiting' || current?.state.status === 'reconcile')
-          ? 'abandon'
-          : 'send'
+            (current?.state.status === 'paused' ||
+              (current?.state.status === 'awaiting' && !pendingApprovals))
+          ? 'resume'
+          : actionable &&
+              (current?.state.status === 'awaiting' || current?.state.status === 'reconcile')
+            ? 'abandon'
+            : 'send'
   const primaryLabel =
     primaryAction === 'stop'
       ? '停止'
       : primaryAction === 'resume'
-        ? current?.state.truncated
+        ? current?.state.truncated && !current.state.budgetReason
           ? '继续生成'
           : '恢复'
         : primaryAction === 'abandon'
@@ -1249,7 +1301,9 @@ function App() {
       : primaryAction === 'abandon'
         ? current?.state.status === 'reconcile'
           ? '结果待核实，请确认后放弃'
-          : '请先处理工具审批'
+          : mustAbandon
+            ? '请核实原因后放弃任务'
+            : '请先处理工具审批'
         : primaryAction === 'resume'
           ? '运行已暂停，可恢复或放弃'
           : current?.archived
@@ -2628,12 +2682,12 @@ function App() {
               <div
                 className={
                   'aw-content mt-2 flex flex-wrap' +
-                  (!notice || notice === '运行状态已同步' ? ' sr-only' : '') +
+                  (!displayNotice || displayNotice === '运行状态已同步' ? ' sr-only' : '') +
                   ' items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground'
                 }
               >
                 <p id="notice" role="status">
-                  {notice}
+                  {displayNotice}
                 </p>
                 <span className="hidden sm:inline">
                   {primaryAction === 'send'

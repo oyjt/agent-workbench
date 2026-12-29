@@ -168,17 +168,37 @@ it('同一 Run 最多续接两次，第三次暂停，手动继续不重置持�
     store.ensureSession('triple', 'scope')
     const run = store.start('triple', '连续三次输出上限', undefined, 'off', { chatMode: 'chat' })
     const parts: string[] = []
+    const observed: number[] = []
     expect(
-      (await streamChat(store, run, model, env, 64000, (p) => parts.push(p.type))).status
+      (
+        await streamChat(store, run, model, env, 64000, (p) => parts.push(p.type), undefined, {
+          onAutoContinuation: (count) => {
+            expect(store.state('triple')).toMatchObject({
+              status: 'running',
+              autoContinuation: { run: run.id, count, max: 2 },
+            })
+            observed.push(count)
+            throw Error('模拟断开 UI，已保存续接不受通知影响')
+          },
+        })
+      ).status
     ).toBe('paused')
+    expect(observed).toEqual([1, 2])
     expect(store.autoContinuationCount(run.id)).toBe(2)
     expect(store.modelCalls('triple').filter((c) => c.run === run.id)).toHaveLength(3)
     expect(parts.filter((p) => p === 'start')).toHaveLength(1)
     expect(parts.filter((p) => p === 'finish')).toHaveLength(1)
-    expect(store.state('triple')).toMatchObject({ status: 'paused', truncated: true, id: run.id })
+    expect(store.state('triple')).toMatchObject({
+      status: 'paused',
+      truncated: true,
+      id: run.id,
+      reason: 'length',
+    })
+    expect(store.state('triple').autoContinuation).toBeUndefined()
     const calls = store.events('triple', run.id).filter((e) => e.type === 'run.auto_continued')
     expect(calls.map((c) => (c.data as { count: number }).count)).toEqual([1, 2])
     const claimed = store.claim('triple')
+    expect(store.state('triple').autoContinuation).toBeUndefined()
     expect((await streamChat(store, claimed, model, env, 64000, () => {})).status).toBe('completed')
     expect(store.autoContinuationCount(run.id)).toBe(2)
     expect(

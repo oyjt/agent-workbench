@@ -26,6 +26,25 @@ test('真实单次请求估算与供应商实际Token分离；空会话、刷新
   await expect(ring).toBeVisible()
   await freshBrowserSession(page)
   await expect(ring).toHaveCount(0)
+  const response = await page.request.post('/api/sessions?view=page', {
+    data: { profile: 'tiny-window' },
+  })
+  expect(response.ok()).toBe(true)
+  const { id } = await response.json()
+  await page.evaluate((session: string) => localStorage.setItem('aw-session', session), id)
+  await page.reload()
+  await page.getByRole('textbox', { name: '输入消息' }).fill('回答版本测试')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.locator('#notice')).toContainText('上下文空间不足')
+  const paused = await (await page.request.get('/api/sessions/' + id)).json()
+  expect(paused.state).toMatchObject({ status: 'paused', budgetReason: 'budget-context' })
+  expect(paused.usage.calls).toHaveLength(0)
+  await expect(ring).toHaveCount(0)
+  await page.reload()
+  await expect(page.locator('#notice')).toContainText('上下文空间不足')
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
 })
 
 test('手动压缩经确认真实归档，原始历史与供应商统计不变', async ({ page }) => {

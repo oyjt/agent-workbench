@@ -399,6 +399,21 @@ export async function startWebModel() {
     }
     const wantsContinuation =
       last?.role === 'user' && String(last.content).includes('[Workbench 续写]')
+    if (
+      wantsContinuation &&
+      body.messages.some(
+        (message: { role: string; content: unknown }) =>
+          message.role === 'user' && String(message.content).includes('截断测试 慢续接')
+      )
+    )
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1600)
+        res.once('close', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    if (res.destroyed) return
     const wantsVersion = last?.role === 'user' && String(last.content).includes('回答版本测试')
 
     const failedFetch =

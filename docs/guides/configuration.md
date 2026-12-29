@@ -20,12 +20,12 @@ Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic
 
 ### 单次输出预算
 
-默认每次模型请求传入 `maxOutputTokens: 32768`，包括普通对话、工具循环和子 Agent。推理模型可能将思考 Token 计入该预算。
+默认每次模型请求的单次输出配置为 `32768` Token，包括普通对话、工具循环和子 Agent。推理模型可能将思考 Token 计入该预算。
 
-- 全局：`AGENT_MAX_OUTPUT_TOKENS=32768`；设为 `auto` 时不指定应用预算，由 SDK / Provider 决定。
-- 模型目录：可选 `maxOutputTokens`（64–1000000 的整数），例如 `65536`；未配置则继承全局，显式 `null` 使用 SDK / Provider 默认。Web 模型设置可直接编辑。
+- 全局：`AGENT_MAX_OUTPUT_TOKENS=32768`；设为 `auto` 时不设置独立单次上限；SDK / Provider 实际能力和下述累计预算仍有效。
+- 模型目录：可选 `maxOutputTokens`（64–1000000 的整数），例如 `65536`；未配置则继承全局，显式 `null` 使用 SDK / Provider 默认单次上限，但仍受累计预算保护。Web 模型设置可直接编辑。
 - 数值是请求预算，不是模型能力声明。若模型或中转站只接受更低上限，请按实际规格覆盖。若此前显式设置过 `AGENT_MAX_OUTPUT_TOKENS=4096`，更新后需修改或删除该配置才能使用新的默认值。
-- 实际返回 `finishReason=length` 时，已有 Run 标记为截断、保留已生成内容，并支持只续写回答，不重复工具操作。累计用量、超时和步骤边界保持独立。
+- 仅实际标准化 `finishReason=length` 且检查点、权限、预算安全时，同一 Run 最多自动续接两次，保留已有内容且不重放已完成工具。第三次截断可手动续写，但不重置累计 Run 预算。实际请求上限结合单次配置、可用上下文与剩余 Run Token 预算取安全值；未知限制不编造。累计模型调用/Steps、Token、时间和未知用量保护始终生效，即使 `auto` 也不允许无限输出。
 
 ### 模型推理能力
 
