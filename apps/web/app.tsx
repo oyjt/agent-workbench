@@ -19,6 +19,8 @@ import {
   Globe,
   MessageSquarePlus,
   LoaderCircle,
+  Sparkles,
+  MessageCircle,
 } from 'lucide-react'
 import { Popover, PopoverTrigger, PopoverContent } from './components/ui/popover.tsx'
 import { useStickToBottom } from 'use-stick-to-bottom'
@@ -2548,8 +2550,18 @@ function App() {
                         value={chatMode}
                         onValueChange={(nextValue) => setChatMode(nextValue as ChatMode)}
                       >
-                        <SelectOption value="agent">Agent 模式</SelectOption>
-                        <SelectOption value="chat">普通对话</SelectOption>
+                        <SelectOption value="agent">
+                          <span className="inline-flex items-center gap-2">
+                            <Sparkles aria-hidden="true" className="size-4 shrink-0" />
+                            Agent 模式
+                          </span>
+                        </SelectOption>
+                        <SelectOption value="chat">
+                          <span className="inline-flex items-center gap-2">
+                            <MessageCircle aria-hidden="true" className="size-4 shrink-0" />
+                            普通对话
+                          </span>
+                        </SelectOption>
                       </SelectField>
                     </label>
                     {empty && listing?.profiles?.length ? (
