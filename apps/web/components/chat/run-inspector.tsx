@@ -1,3 +1,4 @@
+import { SelectField, SelectOption } from '../ui/select-field.tsx'
 import { useEffect, useState } from 'react'
 import {
   Activity,
@@ -123,21 +124,21 @@ export function RunInspector({
         <p className="text-xs text-muted-foreground">发送一条消息后，这里将显示真实的运行记录。</p>
       ) : (
         <>
-          <select
+          <SelectField
             aria-label="运行记录"
-            className="aw-field mb-4 text-xs"
+            className="mb-4 text-xs"
             value={run.id}
-            onChange={(e) => setSelected(e.target.value)}
+            onValueChange={(nextValue) => setSelected(nextValue)}
           >
             {session.runs?.map((item) => (
-              <option key={item.id} value={item.id}>
+              <SelectOption key={item.id} value={item.id}>
                 {statusName(item.status)} ·{' '}
                 {item.createdAt
                   ? new Date(item.createdAt).toLocaleString('zh-CN')
                   : item.id.slice(0, 8)}
-              </option>
+              </SelectOption>
             ))}
-          </select>
+          </SelectField>
           <div className="mb-4 flex justify-between rounded-lg border bg-muted p-3 text-xs">
             <span>运行状态：{statusName(run.status)}</span>
             <span>尝试 {run.attempts} 次</span>

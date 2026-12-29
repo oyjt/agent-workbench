@@ -1,3 +1,4 @@
+import { SelectField, SelectOption } from '../ui/select-field.tsx'
 import { useEffect, useState } from 'react'
 import { GitBranch, RefreshCw } from 'lucide-react'
 import type { GitDiff, GitReview, GitReviewFile, GitSnapshot } from '@agent-workbench/protocol/git'
@@ -180,18 +181,18 @@ export function GitReviewPanel({
       {mode === 'run' && (
         <>
           {!!data?.reviews.length && (
-            <select
-              className="aw-field text-xs"
+            <SelectField
+              className="text-xs"
               aria-label="Git 运行快照"
               value={review?.run ?? ''}
-              onChange={(event) => setSelected(event.target.value)}
+              onValueChange={(nextValue) => setSelected(nextValue)}
             >
               {data.reviews.map((item) => (
-                <option key={item.run} value={item.run}>
+                <SelectOption key={item.run} value={item.run}>
                   {statusName(item.status)} · {item.run.slice(0, 8)}
-                </option>
+                </SelectOption>
               ))}
-            </select>
+            </SelectField>
           )}
           {review ? (
             <>

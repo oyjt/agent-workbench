@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -7,9 +8,9 @@ test('Agent 预设设置、新会话绑定、首选模型和工具真实限制',
   await freshBrowserSession(page)
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: 'Agent 预设' }).click()
-  await page.getByLabel('编辑 Agent 预设').selectOption('research')
+  await chooseOption(page.getByLabel('编辑 Agent 预设'), 'research')
   await page.getByLabel('预设提示词').fill('真实研究预设')
-  await page.getByLabel('预设首选模型').selectOption('secondary')
+  await chooseOption(page.getByLabel('预设首选模型'), 'secondary')
   await page.getByText('限制 工具（空名单表示禁用）').click()
   await page.getByLabel('预设工具名单').fill('current_time')
   await page.getByLabel('预设最大输出 Token').fill('256')
@@ -19,7 +20,7 @@ test('Agent 预设设置、新会话绑定、首选模型和工具真实限制',
   await expect(page.getByRole('dialog')).toHaveCount(0)
   const previous = await page.evaluate(() => localStorage.getItem('aw-session'))
   await page.getByRole('button', { name: '新会话配置' }).click()
-  await page.getByLabel('新会话 Agent 预设').selectOption('research')
+  await chooseOption(page.getByLabel('新会话 Agent 预设'), 'research')
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem('aw-session')))
     .not.toBe(previous)

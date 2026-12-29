@@ -1,3 +1,6 @@
+import { Badge } from './ui/badge.tsx'
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from './ui/table.tsx'
+import { Checkbox } from './ui/checkbox.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import {
@@ -100,25 +103,34 @@ export function ModelDiagnostics({
             <span>{busy ? '诊断进行中…' : result ? '本次结果' : '尚未执行'}</span>
           </div>
           {error && (
-            <p role="alert" className="text-sm text-red-600">
+            <p role="alert" className="text-sm text-error">
               {error}
             </p>
           )}
-          <table className="w-full table-fixed border text-xs sm:text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th scope="col" className="w-[39%] p-2 text-left font-normal">
+          <Table
+            aria-label="模型诊断结果"
+            className="w-full min-w-[320px] table-fixed text-xs sm:text-sm"
+          >
+            <TableHeader className="bg-muted/60 text-xs">
+              <TableRow>
+                <TableHead
+                  scope="col"
+                  className="w-[38%] whitespace-normal p-2 text-left font-medium"
+                >
                   诊断项目
-                </th>
-                <th scope="col" className="w-[24%] p-2 text-left font-normal">
+                </TableHead>
+                <TableHead
+                  scope="col"
+                  className="w-[25%] whitespace-normal p-2 text-left font-medium"
+                >
                   已声明
-                </th>
-                <th scope="col" className="p-2 text-left font-normal">
+                </TableHead>
+                <TableHead scope="col" className="whitespace-normal p-2 text-left font-medium">
                   实际验证
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {([...diagnosticProbeSchema.options, 'usage'] as const).map((probe) => {
                 const row = result?.rows.find((item) => item.probe === probe)
                 const declaration =
@@ -128,8 +140,11 @@ export function ModelDiagnostics({
                     ? 'declared'
                     : 'undeclared')
                 return (
-                  <tr key={probe} className="border-t">
-                    <th scope="row" className="p-2 text-left font-medium">
+                  <TableRow key={probe}>
+                    <TableHead
+                      scope="row"
+                      className="h-auto whitespace-normal p-2 text-left font-medium text-foreground"
+                    >
                       {probe === 'usage' ? (
                         <span>
                           Usage{' '}
@@ -139,15 +154,13 @@ export function ModelDiagnostics({
                         </span>
                       ) : (
                         <label className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            className="accent-neutral-700 dark:accent-neutral-300"
+                          <Checkbox
                             checked={selected.includes(probe)}
                             disabled={busy}
-                            onChange={(e) => {
+                            onCheckedChange={(checked) => {
                               setResult(undefined)
                               setSelected((old) =>
-                                e.target.checked
+                                checked === true
                                   ? [...old, probe]
                                   : old.filter((item) => item !== probe)
                               )
@@ -156,26 +169,37 @@ export function ModelDiagnostics({
                           {titles[probe]}
                         </label>
                       )}
-                    </th>
-                    <td className="p-2 text-muted-foreground">{declarations[declaration]}</td>
-                    <td className="p-2">
-                      <span
-                        className={`inline-block rounded px-1.5 py-0.5 text-xs ${row?.status === 'verified' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : row?.status === 'error' || row?.status === 'blocked' ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-muted text-muted-foreground'}`}
+                    </TableHead>
+                    <TableCell className="whitespace-normal p-2 text-muted-foreground">
+                      {declarations[declaration]}
+                    </TableCell>
+                    <TableCell className="whitespace-normal break-words p-2">
+                      <Badge
+                        variant="secondary"
+                        className={
+                          row?.status === 'verified'
+                            ? 'bg-success/10 text-success'
+                            : row?.status === 'error'
+                              ? 'bg-error/10 text-error'
+                              : row?.status === 'blocked'
+                                ? 'bg-warning/10 text-warning'
+                                : 'text-muted-foreground'
+                        }
                       >
                         {statuses[row?.status ?? 'not-run']}
-                      </span>
+                      </Badge>
                       {row && (row.status !== 'not-run' || row.detail !== '未选择或未执行') && (
                         <small className="block mt-1 leading-relaxed text-muted-foreground">
                           {row.detail}
                           {row.elapsedMs === undefined ? '' : ` · ${row.elapsedMs} ms`}
                         </small>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
           {result && (
             <p className="text-xs text-muted-foreground">
               报告 Token：输入 {result.usage.inputTokens ?? '未知'} · 输出{' '}
@@ -183,8 +207,10 @@ export function ModelDiagnostics({
             </p>
           )}
         </div>
-        <DialogFooter className="items-center border-t pt-3 sm:justify-between">
-          <p className="text-xs text-muted-foreground flex-1">本次结果不自动修改模型声明。</p>
+        <DialogFooter className="items-stretch border-t pt-3 sm:items-center sm:justify-between">
+          <p className="flex-1 text-center text-xs text-muted-foreground sm:text-left">
+            本次结果不自动修改模型声明。
+          </p>
           <Button variant="outline" onClick={onClose}>
             {busy ? '取消诊断' : '关闭'}
           </Button>

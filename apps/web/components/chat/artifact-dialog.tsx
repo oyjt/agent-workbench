@@ -1,3 +1,5 @@
+import { SelectField, SelectOption } from '../ui/select-field.tsx'
+import { Textarea } from '../ui/textarea.tsx'
 import { useState, useEffect } from 'react'
 import { Download, Files, FileText, Pencil, RefreshCw, Maximize2 } from 'lucide-react'
 import type {
@@ -296,20 +298,20 @@ export function ArtifactDialog({
                 <div className="space-y-2 rounded-md border p-2">
                   <label className="block text-xs font-medium">
                     版本历史 · {versions.versions.length} 项 · 当前 v{versions.currentVersion}
-                    <select
-                      className="aw-field mt-1 w-full text-xs"
+                    <SelectField
+                      className="mt-1 w-full text-xs"
                       aria-label="产物版本历史"
                       value={selected.version}
                       disabled={busy}
-                      onChange={(event) => void select(selected, Number(event.target.value))}
+                      onValueChange={(nextValue) => void select(selected, Number(nextValue))}
                     >
                       {versions.versions.map((revision) => (
-                        <option key={revision.version} value={revision.version}>
+                        <SelectOption key={revision.version} value={revision.version}>
                           v{revision.version}
                           {revision.current ? ' · 当前' : ' · 历史'} · {revision.size} B
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </SelectField>
                   </label>
                   <p className="text-xs text-muted-foreground">
                     所选 v{selected.version} · {new Date(selected.updated).toLocaleString('zh-CN')}
@@ -348,9 +350,9 @@ export function ArtifactDialog({
                 </>
               ) : (
                 <>
-                  <textarea
+                  <Textarea
                     aria-label="编辑产物正文"
-                    className="aw-field min-h-48 w-full resize-y font-mono text-xs"
+                    className="min-h-48 w-full resize-y font-mono text-xs"
                     value={draft}
                     disabled={!editable || busy}
                     onChange={(event) => setDraft(event.target.value)}

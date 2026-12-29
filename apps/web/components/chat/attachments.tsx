@@ -1,6 +1,11 @@
 import { useRef } from 'react'
 import { FileText, Paperclip, Plus, X } from 'lucide-react'
-import { DropdownMenu } from 'radix-ui'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '../ui/dropdown-menu.tsx'
 import {
   maxAttachments,
   maxAttachmentBytes,
@@ -121,8 +126,8 @@ export function AttachmentPicker({
           e.target.value = ''
         }}
       />
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
             type="button"
@@ -133,50 +138,34 @@ export function AttachmentPicker({
           >
             <Plus size={19} />
           </Button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            sideOffset={4}
-            align="start"
-            className="z-50 min-w-44 rounded-xl border bg-popover p-1 shadow-lg"
-          >
-            <DropdownMenu.Item
-              className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
-              disabled={disabled}
-              onSelect={() => input.current?.click()}
-            >
-              <Paperclip size={16} /> 添加附件
-            </DropdownMenu.Item>
-            {onWorkspace && (
-              <DropdownMenu.Item
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
-                onSelect={onWorkspace}
-              >
-                <FileText size={16} /> 工作区文件
-              </DropdownMenu.Item>
-            )}
-            {onExtension &&
-              (
-                [
-                  ['memory', '记忆'],
-                  ['tasks', '任务中心'],
-                  ['tools', '工具管理'],
-                ] as const
-              ).map(([kind, label]) => (
-                <DropdownMenu.Item
-                  key={kind}
-                  className="cursor-pointer rounded-md px-2 py-2 text-sm outline-none data-[highlighted]:bg-accent"
-                  onSelect={() => onExtension(kind)}
-                >
-                  {label}
-                </DropdownMenu.Item>
-              ))}
-            <div className="max-w-52 px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
-              文本、PDF、DOCX、XLSX{supportsImages ? '、图片' : ''}；也可拖放或粘贴文件
-            </div>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
+        </DropdownMenuTrigger>
+
+        <DropdownMenuContent sideOffset={4} align="start" className="min-w-44">
+          <DropdownMenuItem disabled={disabled} onSelect={() => input.current?.click()}>
+            <Paperclip size={16} /> 添加附件
+          </DropdownMenuItem>
+          {onWorkspace && (
+            <DropdownMenuItem onSelect={onWorkspace}>
+              <FileText size={16} /> 工作区文件
+            </DropdownMenuItem>
+          )}
+          {onExtension &&
+            (
+              [
+                ['memory', '记忆'],
+                ['tasks', '任务中心'],
+                ['tools', '工具管理'],
+              ] as const
+            ).map(([kind, label]) => (
+              <DropdownMenuItem key={kind} onSelect={() => onExtension(kind)}>
+                {label}
+              </DropdownMenuItem>
+            ))}
+          <div className="max-w-52 px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
+            文本、PDF、DOCX、XLSX{supportsImages ? '、图片' : ''}；也可拖放或粘贴文件
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   )
 }

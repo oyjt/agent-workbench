@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
@@ -55,9 +56,9 @@ test('真实 Git 运行基线、原生写入及暂存/未跟踪审查，刷新�
     await page.reload()
     await freshBrowserSession(page)
     await page.getByLabel('新会话配置').click()
-    await page
-      .getByRole('combobox', { name: '新会话工作区' })
-      .selectOption({ label: 'Git 审查测试 · 编辑' })
+    await chooseOption(page.getByRole('combobox', { name: '新会话工作区' }), {
+      label: 'Git 审查测试 · 编辑',
+    })
     await page.getByRole('textbox', { name: '输入消息' }).fill('使用工具修改文件并审查 Git')
     await page.getByRole('button', { name: '发送消息' }).click()
     const approval = page.getByRole('region', { name: '工具审批：replace_text' })

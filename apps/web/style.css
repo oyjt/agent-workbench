@@ -30,7 +30,7 @@
 @layer base {
  *{border-color:var(--border)}
  body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
- button{cursor:pointer}button:disabled{cursor:not-allowed;opacity:.45}
+ button{cursor:pointer}button:disabled{cursor:not-allowed;opacity:.5}
  :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
  pre{white-space:pre;overflow-x:auto}
  code{font-family:ui-monospace, SFMono-Regular, Consolas, monospace}
@@ -72,9 +72,6 @@
     min-height: 118px; border-radius: 18px;
     @apply border bg-background p-3 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
   }
-  .aw-field {
-    @apply w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none transition-colors focus:border-ring;
-  }
   .aw-surface {
     @apply rounded-xl border bg-card;
   }
@@ -90,6 +87,9 @@
   html { scrollbar-color: var(--border) transparent; }
   button, input, textarea, select { font-family: inherit; }
   textarea { scrollbar-width: thin; }
+  summary { cursor: pointer; border-radius: var(--radius-sm); }
+  summary:hover { color: var(--foreground); }
+  input[type="color"] { cursor: pointer; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--background); padding: 2px; }
   input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -97,3 +97,10 @@
 }
 
 @media (max-width: 480px) { .aw-message-list > .aw-trace { margin-inline-start: 0; } }
+
+/* Streamdown 保留流式表格、复制与下载，仅对齐 Table 的视觉 token。 */
+.aw-message-text [data-streamdown="table"] { border-color:var(--border); }
+.aw-message-text [data-streamdown="table-header"] { background:var(--muted); }
+.aw-message-text [data-streamdown="table-header-cell"] { color:var(--muted-foreground); font-weight:500; padding: 10px 12px; }
+.aw-message-text [data-streamdown="table-cell"] { padding: 10px 12px; }
+.aw-message-text [data-streamdown="table-row"]:hover { background:color-mix(in srgb,var(--muted) 50%, transparent); }

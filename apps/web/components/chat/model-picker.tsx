@@ -1,3 +1,6 @@
+import { Badge } from '../ui/badge.tsx'
+import { Input } from '../ui/input.tsx'
+import { SelectField, SelectOption, SelectOptionGroup } from '../ui/select-field.tsx'
 import { useState } from 'react'
 import type { PublicProfile } from '@agent-workbench/protocol/api'
 
@@ -42,48 +45,42 @@ export function ModelPicker({
     <div className="mb-2 text-xs text-muted-foreground">
       <label htmlFor={inputId}>{label}</label>
       {profiles.length > 1 && (
-        <input
+        <Input
           aria-label="搜索模型"
           placeholder="搜索名称、模型或 Provider..."
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="aw-field mt-1 h-8 py-1 text-xs"
+          className="mt-1"
           disabled={disabled}
         />
       )}
-      <select
+      <SelectField
         id={inputId}
         aria-label={label}
-        className="aw-field mt-1 h-8 py-1 text-xs text-foreground"
-        value={value}
+        className="mt-1 text-foreground"
+        value={value || undefined}
+        placeholder="请选择模型"
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
+        onValueChange={(nextValue) => onChange(nextValue)}
       >
-        {!value && (
-          <option value="" disabled>
-            请选择模型
-          </option>
-        )}
         {[...groups.entries()].map(([provider, items]) => (
-          <optgroup key={provider} label={providerNames[provider] ?? provider}>
+          <SelectOptionGroup key={provider} label={providerNames[provider] ?? provider}>
             {items.map((profile) => (
-              <option key={profile.id} value={profile.id} disabled={!profile.available}>
+              <SelectOption key={profile.id} value={profile.id} disabled={!profile.available}>
                 {profile.label}
                 {profile.available ? '' : '（缺少凭据）'}
-              </option>
+              </SelectOption>
             ))}
-          </optgroup>
+          </SelectOptionGroup>
         ))}
-      </select>
+      </SelectField>
       {query && matches.length === 0 && <p className="mt-1">没有匹配模型</p>}
       {selected && (
         <div className="mt-1 flex flex-wrap gap-1" aria-label="模型能力">
-          {selected.supportsImages && <span className="rounded border px-1">图片输入</span>}
-          {selected.reasoning && <span className="rounded border px-1">推理档位</span>}
+          {selected.supportsImages && <Badge variant="outline">图片输入</Badge>}
+          {selected.reasoning && <Badge variant="outline">推理档位</Badge>}
           {selected.contextWindow && (
-            <span className="rounded border px-1">
-              {selected.contextWindow.toLocaleString()} Token
-            </span>
+            <Badge variant="outline">{selected.contextWindow.toLocaleString()} Token</Badge>
           )}
           {!selected.available && <span className="text-error">凭据缺失</span>}
         </div>

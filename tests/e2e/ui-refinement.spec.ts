@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -60,7 +61,7 @@ test('统一主按钮与单份审批、紧凑主题及移动端：停止、恢�
 test('公开网络读取失败真实显示、Auto 无审批，关闭仍不注册工具', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
-  await page.getByRole('combobox', { name: '联网搜索模式' }).selectOption('auto')
+  await chooseOption(page.getByRole('combobox', { name: '联网搜索模式' }), 'auto')
   await page
     .getByRole('textbox', { name: '输入消息' })
     .fill('网页读取失败测试 http://127.0.0.1/fetch-test')

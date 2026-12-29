@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 test('联网模式默认无反复审批、工具目录及来源刷新恢复', async ({ page }) => {
@@ -6,7 +7,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
-  await page.getByRole('combobox', { name: '新会话模型' }).selectOption('native-fixture')
+  await chooseOption(page.getByRole('combobox', { name: '新会话模型' }), 'native-fixture')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
@@ -20,11 +21,11 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '工具与扩展', exact: true }).click()
-  await expect(page.getByLabel('搜索服务')).toHaveValue('native')
+  await expect(page.getByLabel('搜索服务')).toHaveAttribute('data-value', 'native')
   await page.getByRole('button', { name: '检查模型能力' }).click()
   await expect(page.getByText(/未识别当前默认模型的原生搜索能力/)).toBeVisible()
   await page.keyboard.press('Escape')
-  await page.getByRole('combobox', { name: '联网搜索模式' }).selectOption('auto')
+  await chooseOption(page.getByRole('combobox', { name: '联网搜索模式' }), 'auto')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索资料')
   await page.getByRole('button', { name: '发送消息' }).click()
 
@@ -57,7 +58,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
     'href',
     'https://example.com/source'
   )
-  await page.getByRole('combobox', { name: '联网搜索模式' }).selectOption('off')
+  await chooseOption(page.getByRole('combobox', { name: '联网搜索模式' }), 'off')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索但关闭')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()

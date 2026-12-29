@@ -1,3 +1,8 @@
+import { Label } from './ui/label.tsx'
+import { SelectField, SelectOption } from './ui/select-field.tsx'
+import { Textarea } from './ui/textarea.tsx'
+import { Checkbox } from './ui/checkbox.tsx'
+import { Input } from './ui/input.tsx'
 import { useRef, useState, useEffect, type ReactNode } from 'react'
 import { FileUp, Plus, Settings2, Trash2 } from 'lucide-react'
 import {
@@ -20,13 +25,13 @@ import {
   DialogTitle,
 } from './ui/dialog.tsx'
 
-const inputClass = 'aw-field mt-1 h-9'
+const inputClass = 'mt-1'
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="block text-xs text-muted-foreground">
+    <Label className="block text-xs font-medium text-foreground">
       {label}
       {children}
-    </label>
+    </Label>
   )
 }
 export function SettingsDialog({
@@ -209,24 +214,34 @@ export function SettingsDialog({
             修改模型与工作区设置不会改变已有会话权限。
           </DialogDescription>
           <div className="flex min-h-0 flex-1 flex-col gap-4 sm:flex-row">
-            <div className="flex flex-wrap gap-1 sm:flex-col sm:w-44 sm:shrink-0">
+            <div
+              role="group"
+              aria-label="设置分类"
+              className="grid shrink-0 grid-cols-3 gap-1 sm:flex sm:w-44 sm:flex-col"
+            >
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'models' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'models'}
                 onClick={() => selectTab('models')}
               >
                 模型供应商
               </Button>
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'workspaces' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'workspaces'}
                 onClick={() => selectTab('workspaces')}
               >
                 工作区与权限
               </Button>
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'search' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'search'}
                 onClick={() => {
                   selectTab('search')
                   setTestResult('')
@@ -235,28 +250,34 @@ export function SettingsDialog({
                 工具与扩展
               </Button>
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'presets' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'presets'}
                 onClick={() => selectTab('presets')}
               >
                 Agent 预设
               </Button>
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'appearance' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'appearance'}
                 onClick={() => selectTab('appearance')}
               >
                 外观
               </Button>
               <Button
-                className="justify-start"
+                size="sm"
+                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
                 variant={tab === 'data' ? 'secondary' : 'ghost'}
+                aria-pressed={tab === 'data'}
                 onClick={() => selectTab('data')}
               >
                 会话数据
               </Button>
             </div>
-            <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-auto sm:px-2">
+            <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-1 sm:px-2">
               {tab === 'appearance' && appearance}
               {error && (
                 <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">
@@ -269,23 +290,23 @@ export function SettingsDialog({
                     预设仅用于新会话；工具与技能可进一步限制，不会绕过启动权限、工作区和审批。已有会话绑定旧配置，变更后可能只读。
                   </p>
                   <Field label="预设">
-                    <select
+                    <SelectField
                       aria-label="编辑 Agent 预设"
                       className={inputClass}
                       value={presetId}
-                      onChange={(e) => setPresetId(e.target.value as PresetId)}
+                      onValueChange={(nextValue) => setPresetId(nextValue as PresetId)}
                     >
                       {settings.presetOptions?.map((p) => (
-                        <option key={p.id} value={p.id}>
+                        <SelectOption key={p.id} value={p.id}>
                           {p.name}
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </SelectField>
                   </Field>
                   <Field label="提示词">
-                    <textarea
+                    <Textarea
                       aria-label="预设提示词"
-                      className="aw-field mt-1 min-h-24"
+                      className="mt-1 min-h-24"
                       maxLength={8000}
                       value={settings.presets?.[presetId]?.prompt ?? ''}
                       onChange={(e) =>
@@ -294,38 +315,37 @@ export function SettingsDialog({
                     />
                   </Field>
                   <Field label="首选模型">
-                    <select
+                    <SelectField
                       aria-label="预设首选模型"
                       className={inputClass}
                       value={settings.presets?.[presetId]?.profile ?? ''}
-                      onChange={(e) =>
-                        patchPreset(presetId, { profile: e.target.value || undefined })
+                      onValueChange={(nextValue) =>
+                        patchPreset(presetId, { profile: nextValue || undefined })
                       }
                     >
-                      <option value="">继承默认模型</option>
+                      <SelectOption value="">继承默认模型</SelectOption>
                       {settings.models.profiles.map((m) => (
-                        <option key={m.id} value={m.id}>
+                        <SelectOption key={m.id} value={m.id}>
                           {m.label}
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </SelectField>
                   </Field>
                   {(['skills', 'tools'] as const).map((field) => (
                     <div className="space-y-1" key={field}>
                       <label className="flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={settings.presets?.[presetId]?.[field] !== undefined}
-                          onChange={(e) =>
-                            patchPreset(presetId, { [field]: e.target.checked ? [] : undefined })
+                          onCheckedChange={(checked) =>
+                            patchPreset(presetId, { [field]: checked === true ? [] : undefined })
                           }
                         />
                         限制 {field === 'skills' ? 'Skills' : '工具'}（空名单表示禁用）
                       </label>
                       {settings.presets?.[presetId]?.[field] !== undefined && (
                         <Field label="每行一个已注册名称">
-                          <textarea
-                            className="aw-field mt-1 min-h-16"
+                          <Textarea
+                            className="mt-1 min-h-16"
                             aria-label={field === 'skills' ? '预设 Skills 名单' : '预设工具名单'}
                             key={presetId + field}
                             defaultValue={settings.presets[presetId]?.[field]?.join('\n')}
@@ -339,7 +359,7 @@ export function SettingsDialog({
                       )}
                     </div>
                   ))}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     {(
                       [
                         ['steps', '最大步骤', 1, 32],
@@ -349,7 +369,7 @@ export function SettingsDialog({
                       ] as const
                     ).map(([field, label, min, max]) => (
                       <Field key={field} label={label}>
-                        <input
+                        <Input
                           aria-label={'预设' + label}
                           type="number"
                           min={min}
@@ -375,23 +395,23 @@ export function SettingsDialog({
                     中设置。设置保存后立即生效，无需刷新模型凭据。
                   </p>
                   <Field label="默认模型">
-                    <select
+                    <SelectField
                       className={inputClass}
                       aria-label="默认模型"
                       value={settings.models.default}
-                      onChange={(e) =>
+                      onValueChange={(nextValue) =>
                         setSettings({
                           ...settings,
-                          models: { ...settings.models, default: e.target.value },
+                          models: { ...settings.models, default: nextValue },
                         })
                       }
                     >
                       {settings.models.profiles.map((p) => (
-                        <option key={p.id} value={p.id}>
+                        <SelectOption key={p.id} value={p.id}>
                           {p.label || p.id}
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </SelectField>
                   </Field>
                   {settings.models.profiles.map((profile, index) => (
                     <section key={index} className="aw-surface p-4">
@@ -442,7 +462,7 @@ export function SettingsDialog({
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="配置 ID">
-                          <input
+                          <Input
                             aria-label={'模型 ID ' + (index + 1)}
                             className={inputClass}
                             value={profile.id}
@@ -464,7 +484,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="显示名称">
-                          <input
+                          <Input
                             aria-label={'模型名称 ' + (index + 1)}
                             className={inputClass}
                             value={profile.label}
@@ -472,13 +492,13 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="Provider">
-                          <select
+                          <SelectField
                             aria-label={'Provider ' + (index + 1)}
                             className={inputClass}
                             value={profile.provider}
-                            onChange={(e) =>
+                            onValueChange={(nextValue) =>
                               patchModel(index, {
-                                provider: e.target.value as ModelSetting['provider'],
+                                provider: nextValue as ModelSetting['provider'],
                                 reasoning: undefined,
                               })
                             }
@@ -490,12 +510,14 @@ export function SettingsDialog({
                               'google',
                               'compatible',
                             ].map((p) => (
-                              <option key={p}>{p}</option>
+                              <SelectOption value={p} key={p}>
+                                {p}
+                              </SelectOption>
                             ))}
-                          </select>
+                          </SelectField>
                         </Field>
                         <Field label="模型标识">
-                          <input
+                          <Input
                             aria-label={'模型标识 ' + (index + 1)}
                             className={inputClass}
                             value={profile.model}
@@ -503,7 +525,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="Base URL（可选）">
-                          <input
+                          <Input
                             className={inputClass}
                             value={profile.baseURL ?? ''}
                             placeholder="https://api.example.com/v1"
@@ -513,7 +535,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="API Key 环境变量（可选）">
-                          <input
+                          <Input
                             className={inputClass}
                             value={profile.apiKeyEnv ?? ''}
                             placeholder="OPENAI_API_KEY"
@@ -523,7 +545,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="上下文窗口（Token）">
-                          <input
+                          <Input
                             type="number"
                             min={1024}
                             className={inputClass}
@@ -536,7 +558,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="最大输出 Token（单次请求）">
-                          <input
+                          <Input
                             type="number"
                             min={64}
                             max={1000000}
@@ -554,49 +576,47 @@ export function SettingsDialog({
                           />
                         </Field>
                         <label className="flex items-center gap-2 self-center text-sm">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={profile.maxOutputTokens === null}
-                            onChange={(e) =>
+                            onCheckedChange={(checked) =>
                               patchModel(index, {
-                                maxOutputTokens: e.target.checked ? null : undefined,
+                                maxOutputTokens: checked === true ? null : undefined,
                               })
                             }
                           />
                           使用 SDK / 供应商默认输出上限
                         </label>
                         <label className="flex items-center gap-2 self-center text-sm">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={profile.supportsImages ?? false}
-                            onChange={(e) =>
-                              patchModel(index, { supportsImages: e.target.checked })
+                            onCheckedChange={(checked) =>
+                              patchModel(index, { supportsImages: checked === true })
                             }
                           />
                           模型支持图片输入
                         </label>
                         <Field label="推理能力（确认模型支持后启用）">
-                          <select
+                          <SelectField
                             aria-label={'推理协议 ' + (index + 1)}
                             className={inputClass}
                             value={profile.reasoning?.style ?? ''}
-                            onChange={(e) =>
+                            onValueChange={(nextValue) =>
                               patchModel(index, {
                                 reasoning:
-                                  e.target.value === 'deepseek'
+                                  nextValue === 'deepseek'
                                     ? { style: 'deepseek', levels: ['none', 'high', 'max'] }
-                                    : e.target.value === 'sdk'
+                                    : nextValue === 'sdk'
                                       ? { style: 'sdk', levels: ['low', 'medium', 'high'] }
                                       : undefined,
                               })
                             }
                           >
-                            <option value="">未声明 / 使用模型默认</option>
-                            <option value="sdk">AI SDK 标准推理档位</option>
+                            <SelectOption value="">未声明 / 使用模型默认</SelectOption>
+                            <SelectOption value="sdk">AI SDK 标准推理档位</SelectOption>
                             {profile.provider === 'compatible' && (
-                              <option value="deepseek">DeepSeek thinking API</option>
+                              <SelectOption value="deepseek">DeepSeek thinking API</SelectOption>
                             )}
-                          </select>
+                          </SelectField>
                         </Field>
                         {profile.reasoning && (
                           <fieldset className="space-y-2 text-xs">
@@ -610,22 +630,22 @@ export function SettingsDialog({
                                 )
                                 .map((level) => (
                                   <label key={level} className="flex items-center gap-1">
-                                    <input
-                                      type="checkbox"
+                                    <Checkbox
                                       checked={profile.reasoning!.levels.includes(level)}
                                       disabled={
                                         profile.reasoning!.levels.length === 1 &&
                                         profile.reasoning!.levels.includes(level)
                                       }
-                                      onChange={(event) =>
+                                      onCheckedChange={(checked) =>
                                         patchModel(index, {
                                           reasoning: {
                                             ...profile.reasoning!,
-                                            levels: event.target.checked
-                                              ? [...profile.reasoning!.levels, level]
-                                              : profile.reasoning!.levels.filter(
-                                                  (v) => v !== level
-                                                ),
+                                            levels:
+                                              checked === true
+                                                ? [...profile.reasoning!.levels, level]
+                                                : profile.reasoning!.levels.filter(
+                                                    (v) => v !== level
+                                                  ),
                                           },
                                         })
                                       }
@@ -670,23 +690,23 @@ export function SettingsDialog({
                     默认普通聊天不访问宿主文件。添加项目目录须明确选择只读或编辑模式。命令仅允许在经过信任的固定配置中登记，前端不执行命令。
                   </p>
                   <Field label="默认工作区">
-                    <select
+                    <SelectField
                       className={inputClass}
                       aria-label="默认工作区"
                       value={settings.workspaces.default}
-                      onChange={(e) =>
+                      onValueChange={(nextValue) =>
                         setSettings({
                           ...settings,
-                          workspaces: { ...settings.workspaces, default: e.target.value },
+                          workspaces: { ...settings.workspaces, default: nextValue },
                         })
                       }
                     >
                       {settings.workspaces.workspaces.map((w) => (
-                        <option key={w.id} value={w.id}>
+                        <SelectOption key={w.id} value={w.id}>
                           {w.label}
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </SelectField>
                   </Field>
                   {settings.workspaces.workspaces.map((workspace, index) => (
                     <section key={index} className="aw-surface p-4">
@@ -719,7 +739,7 @@ export function SettingsDialog({
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="工作区 ID">
-                          <input
+                          <Input
                             aria-label={'工作区 ID ' + (index + 1)}
                             className={inputClass}
                             value={workspace.id}
@@ -741,7 +761,7 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="名称">
-                          <input
+                          <Input
                             aria-label={'工作区名称 ' + (index + 1)}
                             className={inputClass}
                             value={workspace.label}
@@ -749,12 +769,12 @@ export function SettingsDialog({
                           />
                         </Field>
                         <Field label="访问模式">
-                          <select
+                          <SelectField
                             aria-label={'工作区模式 ' + (index + 1)}
                             className={inputClass}
                             value={workspace.mode}
-                            onChange={(e) => {
-                              const mode = e.target.value as WorkspaceSetting['mode']
+                            onValueChange={(nextValue) => {
+                              const mode = nextValue as WorkspaceSetting['mode']
                               patchWorkspace(index, {
                                 mode,
                                 ...(mode === 'off' ? { root: undefined } : {}),
@@ -764,13 +784,13 @@ export function SettingsDialog({
                               })
                             }}
                           >
-                            <option value="off">普通聊天</option>
-                            <option value="read-only">只读</option>
-                            <option value="edit">编辑（写入需批准）</option>
-                          </select>
+                            <SelectOption value="off">普通聊天</SelectOption>
+                            <SelectOption value="read-only">只读</SelectOption>
+                            <SelectOption value="edit">编辑（写入需批准）</SelectOption>
+                          </SelectField>
                         </Field>
                         <Field label="宿主项目绝对路径">
-                          <input
+                          <Input
                             aria-label={'工作区路径 ' + (index + 1)}
                             disabled={workspace.mode === 'off'}
                             className={inputClass}
@@ -819,31 +839,31 @@ export function SettingsDialog({
                     无原生能力的模型仍可读取用户提供的公开网页。
                   </p>
                   <Field label="搜索服务">
-                    <select
+                    <SelectField
                       className={inputClass}
                       aria-label="搜索服务"
                       value={settings.search.provider}
-                      onChange={(e) =>
-                        patchSearch({ provider: e.target.value as SearchSettings['provider'] })
+                      onValueChange={(nextValue) =>
+                        patchSearch({ provider: nextValue as SearchSettings['provider'] })
                       }
                     >
-                      <option value="none">不启用原生搜索</option>
-                      <option value="native">模型原生搜索</option>
-                    </select>
+                      <SelectOption value="none">不启用原生搜索</SelectOption>
+                      <SelectOption value="native">模型原生搜索</SelectOption>
+                    </SelectField>
                   </Field>
                   <Field label="默认搜索模式">
-                    <select
+                    <SelectField
                       className={inputClass}
                       aria-label="默认搜索模式"
                       value={settings.search.mode}
-                      onChange={(e) =>
-                        patchSearch({ mode: e.target.value as SearchSettings['mode'] })
+                      onValueChange={(nextValue) =>
+                        patchSearch({ mode: nextValue as SearchSettings['mode'] })
                       }
                     >
-                      <option value="auto">自动</option>
-                      <option value="on">开启</option>
-                      <option value="off">关闭</option>
-                    </select>
+                      <SelectOption value="auto">自动</SelectOption>
+                      <SelectOption value="on">开启</SelectOption>
+                      <SelectOption value="off">关闭</SelectOption>
+                    </SelectField>
                   </Field>
                   <Button
                     variant="outline"

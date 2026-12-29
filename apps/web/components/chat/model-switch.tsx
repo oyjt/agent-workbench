@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ChevronDown, GitBranch } from 'lucide-react'
-import { Popover } from 'radix-ui'
+import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover.tsx'
 import type { PublicProfile, Session } from '@agent-workbench/protocol/api'
 import { Button } from '../ui/button.tsx'
 import {
@@ -39,8 +39,8 @@ export function ModelSwitch({
   const blocked = disabled || session.canSwitchModel !== true || !available.length
   return (
     <>
-      <Popover.Root open={open} onOpenChange={setOpen}>
-        <Popover.Trigger asChild>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
           <button
             id="model"
             type="button"
@@ -55,31 +55,30 @@ export function ModelSwitch({
             </span>
             {!blocked && <ChevronDown size={12} className="shrink-0" />}
           </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            align="start"
-            sideOffset={8}
-            className="z-40 w-[min(320px,calc(100vw-2rem))] rounded-lg border bg-popover p-3 shadow-lg"
-          >
-            <ModelPicker
-              profiles={available}
-              value=""
-              disabled={blocked}
-              label="目标模型"
-              inputId="switch-model"
-              onChange={(id) => {
-                const profile = available.find((p) => p.id === id)
-                if (profile) {
-                  setError('')
-                  setTarget(profile)
-                  setOpen(false)
-                }
-              }}
-            />
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+        </PopoverTrigger>
+
+        <PopoverContent
+          align="start"
+          sideOffset={8}
+          className="w-[min(320px,calc(100vw-2rem))] p-3"
+        >
+          <ModelPicker
+            profiles={available}
+            value=""
+            disabled={blocked}
+            label="目标模型"
+            inputId="switch-model"
+            onChange={(id) => {
+              const profile = available.find((p) => p.id === id)
+              if (profile) {
+                setError('')
+                setTarget(profile)
+                setOpen(false)
+              }
+            }}
+          />
+        </PopoverContent>
+      </Popover>
       <Dialog
         open={!!target}
         onOpenChange={(v) => {

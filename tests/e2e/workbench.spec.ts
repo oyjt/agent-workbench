@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 import { builtInThemes } from '@agent-workbench/protocol/theme'
@@ -152,7 +153,7 @@ test('选择新会话模型、刷新后保留原会话模型', async ({ page }) 
   const original = await page.evaluate(() => localStorage.getItem('aw-session'))
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
-  await page.getByRole('combobox', { name: '新会话模型' }).selectOption('secondary')
+  await chooseOption(page.getByRole('combobox', { name: '新会话模型' }), 'secondary')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#model')).toContainText('compatible / browser-secondary')
@@ -293,7 +294,7 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   const newIndex = original.models.profiles.length + 1
   await page.getByRole('textbox', { name: '模型名称 ' + newIndex }).fill('E2E 模型')
   await page.getByRole('textbox', { name: '模型标识 ' + newIndex }).fill('browser-third')
-  await page.getByRole('combobox', { name: 'Provider ' + newIndex }).selectOption('compatible')
+  await chooseOption(page.getByRole('combobox', { name: 'Provider ' + newIndex }), 'compatible')
   const card = page.getByRole('heading', { name: 'E2E 模型' }).locator('..').locator('..')
   await card.getByLabel('Base URL（可选）').fill(original.models.profiles[0].baseURL)
   await card.getByLabel('API Key 环境变量（可选）').fill(original.models.profiles[0].apiKeyEnv)
@@ -308,12 +309,12 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15000 })
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
-  await page.getByRole('combobox', { name: '新会话模型' }).selectOption({ label: 'E2E 模型' })
+  await chooseOption(page.getByRole('combobox', { name: '新会话模型' }), { label: 'E2E 模型' })
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
-  await page
-    .getByRole('combobox', { name: '新会话工作区' })
-    .selectOption({ label: '只读项目 · 只读' })
+  await chooseOption(page.getByRole('combobox', { name: '新会话工作区' }), {
+    label: '只读项目 · 只读',
+  })
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await expect(page.locator('#model')).toContainText('browser-third')
@@ -327,7 +328,7 @@ test('附件上传、图片预览与 Agent 结构化提问在同一运行协议�
   await start(page)
   await freshBrowserSession(page)
   await page.getByLabel('新会话配置').click()
-  await page.getByRole('combobox', { name: '新会话模型' }).selectOption('browser')
+  await chooseOption(page.getByRole('combobox', { name: '新会话模型' }), 'browser')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   const previous = await page.evaluate(() => localStorage.getItem('aw-session'))

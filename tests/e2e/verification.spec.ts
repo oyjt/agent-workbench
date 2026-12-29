@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -5,7 +6,7 @@ import { freshBrowserSession } from '../fixtures/browser-session.ts'
 test('任务验收由真实工作区证据产生，并在运行面板刷新后保留', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
-  await page.getByRole('combobox', { name: '对话模式' }).selectOption('agent')
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
   await page.getByRole('textbox', { name: '输入消息' }).fill('验收执行计划')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')

@@ -6,7 +6,7 @@ test('真实 MCP 连接测试与 Schema，Skill 预览及无效校验', async ({
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息', { timeout: 30000 })
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await page.getByRole('menuitem', { name: '工具管理' }).click()
-  await page.getByRole('button', { name: 'MCP', exact: true }).click()
+  await page.getByRole('tab', { name: 'MCP', exact: true }).click()
   await expect(page.getByText('fixture', { exact: true })).toBeVisible()
   await page.getByText('mcp_fixture_inspect · Schema', { exact: true }).click()
   await expect(page.getByText(/"query"/)).toBeVisible()
@@ -15,7 +15,7 @@ test('真实 MCP 连接测试与 Schema，Skill 预览及无效校验', async ({
   await expect(page.getByRole('status')).toContainText('握手与工具发现成功')
   if (process.env.AW_SCREENSHOTS)
     await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'p1-a-mcp.png') })
-  await page.getByRole('button', { name: 'Skills', exact: true }).click()
+  await page.getByRole('tab', { name: 'Skills', exact: true }).click()
   // 仓库文档生成 Skill 是新增的真实已校验技能；保留旧技能和无效技能的独立断言。
   const browserSkill = page
     .locator('section')

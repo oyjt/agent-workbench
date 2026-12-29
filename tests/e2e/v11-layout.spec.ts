@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect, type Page, type Locator } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
@@ -37,7 +38,7 @@ test('v1.1 平板竖屏/横屏：真实运行、产物、输入与明暗布局',
   await freshBrowserSession(page)
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'neutral-light')
   const input = page.getByRole('textbox', { name: '输入消息' })
-  await page.getByRole('combobox', { name: '对话模式' }).selectOption('agent')
+  await chooseOption(page.getByRole('combobox', { name: '对话模式' }), 'agent')
 
   // 真实 SDK fixture 创建文件，经已有人工审批，不伪造面板状态。
   await input.fill('生成文本产物')
@@ -74,7 +75,7 @@ test('v1.1 平板竖屏/横屏：真实运行、产物、输入与明暗布局',
   await sheet.getByRole('button', { name: '交付.md', exact: true }).click()
   const portraitPreview = sheet.getByRole('region', { name: '产物预览' })
   await expect(portraitPreview.getByRole('heading', { name: '交付报告' })).toBeVisible()
-  await expect(sheet.getByLabel('产物版本历史')).toHaveValue('1')
+  await expect(sheet.getByLabel('产物版本历史')).toHaveAttribute('data-value', '1')
   await checkLayout(page, sheet)
   await shot(page, 'v11-g-tablet-portrait-light-files')
   await sheet.getByRole('button', { name: '关闭运行详情' }).click()

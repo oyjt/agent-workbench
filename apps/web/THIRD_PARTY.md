@@ -1,5 +1,5 @@
 # 第三方 UI 组件
-- shadcn/ui 官方 registry new-york-v4：Button、Dialog、Collapsible，MIT。https://ui.shadcn.com/r/styles/new-york-v4/button.json ，同目录 dialog.json、collapsible.json。仅调整本地 import。
+- shadcn/ui 官方 registry new-york-v4：Button、Dialog、Collapsible、Select、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label，MIT。https://ui.shadcn.com/r/styles/new-york-v4/button.json ，其他组件使用同目录对应 kebab-case JSON。组件源码入库，沿用项目已有 Radix；本地适配 import、语义主题、尺寸与溢出边界。SelectField 是本项目对空值、分组和紧凑场景的薄适配层。
 - Vercel AI Elements Task，官方 registry https://elements.ai-sdk.dev/api/registry/task.json ，基于上游 `3f8282d135ca36a51120a3400c9ff5e12bc1dc51`，Apache-2.0（见上游 LICENSE）；按实际 Workflow 计划/进度展示，不构造虚假工具调用。仅调整本地 import。
 MIT License
 
