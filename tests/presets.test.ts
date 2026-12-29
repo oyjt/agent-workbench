@@ -32,6 +32,7 @@ it('预设限制技能、命令、动态工具和预算；不能通过配置提�
     AGENT_RUN_MAX_TOKENS: '2000',
     AGENT_RUN_TIMEOUT_MS: '2000',
     AGENT_MCP_CONFIG: join(dir, '不存在.json'),
+    AGENT_PERMISSIONS: '{"tools":{"replace_text":"allow"}}',
     AGENT_PRESETS_JSON: JSON.stringify({
       research: {
         skills: ['yes'],
@@ -47,6 +48,7 @@ it('预设限制技能、命令、动态工具和预算；不能通过配置提�
   try {
     expect(allowedPresets(env)).toEqual(['research', 'planning'])
     expect(Object.keys(opened.tools)).toEqual(['load_skill'])
+    expect(opened.policy.tools?.replace_text).toBe('deny')
     expect(opened.harness.management.mcp).toEqual([])
     expect(opened.harness.management.testMcp).toBeUndefined()
     expect(opened.harness.management.skills.map((s) => s.name)).toEqual(['yes'])

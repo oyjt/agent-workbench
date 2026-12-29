@@ -6,10 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { MockLanguageModelV4 } from 'ai/test'
-import { createBasicAgent } from '@agent-workbench/core/agent/index'
 import { loadConfig } from '@agent-workbench/core/config/index'
-import { createModel } from '@agent-workbench/core/providers/index'
 
 it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 URL 内嵌凭据', () => {
   for (const provider of ['openai', 'anthropic', 'compatible']) {
@@ -18,8 +15,6 @@ it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 UR
       AGENT_MODEL: 'mock',
       ...(provider === 'compatible' ? { AGENT_BASE_URL: 'http://localhost:1234/v1' } : {}),
     })
-    const model = createModel(config)
-    expect(typeof model).toBe('object')
     expect(config.provider).toBe(provider)
   }
   expect(() => loadConfig({ AGENT_PROVIDER: 'compatible', AGENT_MODEL: 'mock' })).toThrow(
@@ -33,35 +28,6 @@ it('配置校验三个官方 Provider；兼容接口必须显式 URL，拒绝 UR
     })
   ).toThrow('Base URL')
   expect(() => loadConfig({ AGENT_PROVIDER: 'gateway', AGENT_MODEL: 'mock' })).toThrow('provider')
-})
-
-it('官方 Agent 执行真实时间工具，不自行实现循环', async () => {
-  const usage = {
-    inputTokens: { total: 3, noCache: 3, cacheRead: undefined, cacheWrite: undefined },
-    outputTokens: { total: 2, text: 2, reasoning: undefined },
-  }
-  const model = new MockLanguageModelV4({
-    doGenerate: [
-      {
-        content: [
-          { type: 'tool-call', toolCallId: 'time-1', toolName: 'current_time', input: '{}' },
-        ],
-        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
-        usage,
-        warnings: [],
-      },
-      {
-        content: [{ type: 'text', text: '已查询时间' }],
-        finishReason: { unified: 'stop', raw: 'stop' },
-        usage,
-        warnings: [],
-      },
-    ],
-  })
-  const result = await createBasicAgent(model).generate({ prompt: '当前 UTC 时间' })
-  expect(result.text).toBe('已查询时间')
-  expect(result.steps).toHaveLength(2)
-  expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toMatch(/\d{4}-\d{2}-\d{2}T/)
 })
 
 it('实际 pnpm chat 入口通过兼容 HTTP SSE 完成工具调用、多轮对话和退出', async () => {

@@ -211,3 +211,10 @@ v1.1 P0-F：Linux Bubblewrap 使用上游 0.12.0+ 的可信系统二进制与真
 - [公网 HTML 安全](docs/research/v11-hardening-web-fetch.md)：保留 DNS/SSRF/响应/权限边界；严格受限 Worker 实际取消超时，定向修复 DOM 子依赖，当前已知 audit 告警 6→0。Worker 非 OS 沙箱，不承诺总 RSS 配额；定向覆盖需后续版本兼容复验。
 
 未改变 Final UI、AI SDK 7、Node 最低版本和原生产入口；不迁移数据库，不使用真实付费模型验收。
+
+
+### 精简维护策略
+
+常规 CI 仅使用 Node 22.18.0、24.x、26.x，其中最低版本验证原生 TypeScript 和现行依赖兼容，24.x 单独运行真实浏览器与本地确定性 Eval。开发版本及安全部署要求不变；Linux 严格正向测试仍独立保留，缓存/历史性能基准按需运行。新项目不兼容废弃搜索配置，不提供历史数据库迁移；当前 schema2、原始历史、真实审批、副作用账本、统一 shadcn/ui 及核心功能保持。
+
+仅为核心及明确风险编写必要测试，已有覆盖不重复增加测试文件或 UI 样式微断言。完整删/留理由与实际验收见 [维护精简报告](docs/research/maintenance-cleanup.md)。

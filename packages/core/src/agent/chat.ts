@@ -48,11 +48,11 @@ export async function contextForTurn(store: AppStore, session: string, env: Envi
       ])
     : undefined
 }
-export type ChatResult = {
+type ChatResult = {
   status: 'completed' | 'awaiting' | 'paused' | 'reconcile'
   message?: string
 }
-export function contextArchiveTool(store: AppStore, session: string) {
+function contextArchiveTool(store: AppStore, session: string) {
   return tool({
     description: '只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',
     inputSchema: z

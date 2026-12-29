@@ -8,8 +8,8 @@ import type { ModelMessage } from 'ai'
 import type { Entry, HistoryPage, Listing, Session } from '@agent-workbench/protocol/api'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
-import { mountChat, visibleHistory } from '../apps/server/src/chat.ts'
-import { associateSources } from '../apps/server/src/search-history.ts'
+import { mountChat } from '../apps/server/src/chat.ts'
+import { associateSources, visibleHistory } from '@agent-workbench/core/storage/history-projection'
 import { startWebModel } from './fixtures/web-model.ts'
 
 async function setup() {
@@ -205,6 +205,27 @@ it('SQL 分页与旧完整投影等价：跨页工具合并、真实来源/推�
     expect((await f.get<Session>(url)).history).toEqual(JSON.parse(JSON.stringify(reference)))
     const { rows, parts } = await allPages(f, id)
     expect(rows).toEqual(JSON.parse(JSON.stringify(reference)))
+    // 同一原文的另一会话也不接受绑定当前会话的历史游标。
+    const otherRun = f.store.start(other.id, '相同历史')
+    f.store.complete(otherRun, raw)
+    const latest = await f.get<Session>(url + '?view=page')
+    expect(latest.history).toHaveLength(50)
+    expect(latest.historyPage?.total).toBe(reference.length)
+    expect(latest.historyPage?.hasAttachments).toBe(true)
+    const before = latest.historyPage!.previous!
+    const earlier = await f.get<HistoryPage>(url + '/history?before=' + before)
+    expect(
+      (await f.request('/api/sessions/' + other.id + '/history?before=' + before)).status
+    ).toBe(400)
+    expect((await f.get<HistoryPage>(url + '/history?after=' + earlier.next)).entries).toEqual(
+      latest.history
+    )
+    const query = await f.get<HistoryPage>(
+      url + '/history?q=' + encodeURIComponent('唯一附件查询 Σ😀')
+    )
+    expect(query.matchIndex).toEqual(reference.findIndex((e) => e.text === '唯一附件查询 Σ😀'))
+    expect(query.entries.some((e) => e.text === '唯一附件查询 Σ😀')).toBe(true)
+
     expect(rows.find((r) => r.role === 'reasoning')).toMatchObject({
       text: '实际推理文本',
       durationMs: 123,
@@ -245,6 +266,16 @@ it('SQL 分页与旧完整投影等价：跨页工具合并、真实来源/推�
       (await f.get<Session>('/api/sessions/' + fork.session.id)).history
     )
     expect(f.store.history(fork.session.id)).toEqual(raw)
+    const inherited = (await allPages(f, fork.session.id)).rows
+    expect(inherited.find((e) => e.callId === 'write-1')?.input).toBeUndefined()
+    expect(JSON.stringify(inherited)).not.toContain('PRIVATE_WRITE_PAYLOAD')
+    const appended = f.store.start(id, '并发追加')
+    f.store.complete(appended, appended.messages)
+    expect((await f.get<HistoryPage>(url + '/history?before=' + before)).entries).toEqual(
+      earlier.entries
+    )
+    expect((await f.get<Session>(url + '?view=page')).history.at(-1)?.text).toBe('并发追加')
+    expect(f.store.history(id)).toEqual([...raw, { role: 'user', content: '并发追加' }])
   } finally {
     await f.close()
   }

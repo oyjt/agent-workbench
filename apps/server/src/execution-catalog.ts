@@ -39,7 +39,7 @@ import {
   type ModelBinding,
 } from '@agent-workbench/core/storage/scope'
 
-export type ExecutionConfig = {
+type ExecutionConfig = {
   preset: PresetId
   profile: ModelProfile
   workspace: WorkspaceProfile

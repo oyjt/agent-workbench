@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import type { Session } from '@agent-workbench/protocol/api'
@@ -51,10 +52,16 @@ test('真实全局待审批和完成提醒，初始状态不重放，导航不�
   expect(JSON.stringify(pulse)).not.toContain('需要我选择')
   await reminders.getByRole('button', { name: '查看任务中心' }).click()
   await expect(center).toBeVisible()
+  await center.getByRole('button', { name: '待审批', exact: true }).click()
+  await chooseOption(center.getByRole('combobox', { name: '任务类型' }), 'job')
+  await expect(center.getByText('暂无任务', { exact: true })).toBeVisible()
+  await chooseOption(center.getByRole('combobox', { name: '任务类型' }), 'run')
   const task = center.getByText('全局提醒唯一审批验收', { exact: true }).locator('../..')
   await capture(page, 'v10-p1-f-task-center')
   await task.getByRole('button', { name: '处理审批' }).click()
   await expect(page.getByText('请选择实施方案', { exact: true })).toBeVisible()
+  await expect(page.locator('#approval')).toBeFocused()
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeDisabled()
   expect(((await (await page.request.get(url)).json()) as Session).state.status).toBe('awaiting')
   await page.getByRole('radio', { name: '方案 B' }).check()
   await page.getByRole('button', { name: '提交回答' }).click()

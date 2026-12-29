@@ -11,7 +11,7 @@ import { configuredPreset } from '../presets/index.ts'
 import { stableHash } from './prompt.ts'
 import type { ContextChange, RequestContextEstimate } from '@agent-workbench/protocol/context'
 export type { ContextChange } from '@agent-workbench/protocol/context'
-export function contextChange(
+function contextChange(
   before: ModelMessage[],
   after: ModelMessage[],
   trigger: ContextChange['trigger']

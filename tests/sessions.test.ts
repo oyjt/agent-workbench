@@ -1,9 +1,5 @@
 import { it, expect } from 'vitest'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 it('会话元数据、搜索归档、分支独立、删除级联与导入边界', () => {
   const store = new AppStore()
@@ -61,25 +57,6 @@ it('会话元数据、搜索归档、分支独立、删除级联与导入边界'
     store.close()
   }
 })
-it('旧版文件明确拒绝，原数据库不迁移或清空', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'aw-old-schema-')),
-    path = join(dir, 'old.sqlite')
-  try {
-    const db = new DatabaseSync(path)
-    db.exec("CREATE TABLE sessions(id TEXT); INSERT INTO sessions VALUES('old');")
-    db.close()
-    expect(() => new AppStore(path)).toThrow('旧版数据库')
-    const original = new DatabaseSync(path)
-    try {
-      expect(original.prepare('SELECT id FROM sessions').get()?.id).toBe('old')
-    } finally {
-      original.close()
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
 it('真实会话分支关系保留路径、0 索引、已归档和删除父会话，不读取消息；有环及上限终止', () => {
   const store = new AppStore()
   try {

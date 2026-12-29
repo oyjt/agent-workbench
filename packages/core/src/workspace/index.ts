@@ -46,7 +46,7 @@ const commandSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   z.array(z.string().min(1).max(512)).min(1).max(32)
 )
-export type WorkspaceMode = 'read-only' | 'edit'
+type WorkspaceMode = 'read-only' | 'edit'
 export function workspaceConfig(env: NodeJS.ProcessEnv) {
   const mode = z.enum(['off', 'read-only', 'edit']).parse(env.AGENT_WORKSPACE_MODE ?? 'off')
   const commands = env.AGENT_WORKSPACE_COMMANDS

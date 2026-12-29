@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { MockLanguageModelV4 } from 'ai/test'
-import { simulateReadableStream, tool } from 'ai'
-import { z } from 'zod'
+import { simulateReadableStream } from 'ai'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import {
   listMemory,
@@ -15,8 +14,6 @@ import {
 } from '@agent-workbench/core/storage/memory'
 import { listTasks, taskPulse } from '@agent-workbench/core/storage/task-center'
 import { streamChat } from '@agent-workbench/core/agent/chat'
-import { guardedTools } from '@agent-workbench/core/tools/effect-guard'
-import { timedTools } from '../packages/core/src/agent/tool-timing.ts'
 import { mountWorkbenchCenter } from '../apps/server/src/workbench-center.ts'
 
 it('真实 FTS5 中文字面搜索、scope 隔离、重新打开和明确删除', async () => {
@@ -147,126 +144,6 @@ it('用户通过 HTTP 保存删除记忆，Agent 仅搜索本 scope，真实 SDK
   }
 })
 
-it('任务中心复用已持久状态与审批，不读取工具参数或重放；后台命令和历史任务可定位', () => {
-  const store = new AppStore()
-  try {
-    for (const id of ['a', 'b', 'c']) store.ensureSession(id, 'scope')
-    const pending = store.start('a', '待审批任务')
-    store.waiting(pending, pending.messages, [
-      { id: 'approval', toolCallId: 'call', tool: 'write', input: { secret: 'hidden' } },
-    ])
-    const completed = store.start('b', '完成任务')
-    store.complete(completed, completed.messages)
-    const running = store.start('c', '后台任务')
-    const job = store.createJob(running, 'lint')
-    const items = listTasks(store)
-    expect(items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          session: 'a',
-          kind: 'run',
-          status: 'awaiting',
-          pendingApprovals: 1,
-          id: pending.id,
-        }),
-        expect.objectContaining({
-          session: 'b',
-          kind: 'run',
-          status: 'completed',
-          id: completed.id,
-        }),
-        expect.objectContaining({ session: 'c', kind: 'job', status: 'running', id: job }),
-      ])
-    )
-    expect(JSON.stringify(items)).not.toContain('hidden')
-    store.pause(running)
-    expect(listTasks(store)).toContainEqual(
-      expect.objectContaining({ session: 'c', kind: 'run', status: 'paused' })
-    )
-    expect(store.state('a').status).toBe('awaiting')
-  } finally {
-    store.close()
-  }
-})
-
-it('工具耗时仅记录实际执行，不计审批拒绝或缓存复用，失败和取消明确', async () => {
-  const store = new AppStore()
-  try {
-    store.ensureSession('s', 'scope')
-    const run = store.start('s', '任务')
-    store.attempt(run)
-    const abort = new AbortController()
-    let effects = 0
-    const guarded = guardedTools(
-      timedTools(
-        {
-          write: tool({
-            description: '写入测试',
-            inputSchema: z.object({}),
-            execute: async (input: Record<string, never>) => ({ ...input, count: ++effects }),
-          }),
-          denied: tool({
-            inputSchema: z.object({}),
-            execute: async (input: Record<string, never>) => ({ ...input, denied: false }),
-          }),
-          read_file: tool({
-            inputSchema: z.object({}),
-            execute: async (input: Record<string, never>): Promise<string> => {
-              expect(input).toEqual({})
-              throw Error('测试失败')
-            },
-          }),
-          list_files: tool({
-            inputSchema: z.object({}),
-            execute: async (input: Record<string, never>): Promise<string> => {
-              expect(input).toEqual({})
-              throw Error('取消')
-            },
-          }),
-        },
-        store,
-        run
-      ),
-      store,
-      run.id,
-      { tools: { denied: 'deny' } },
-      abort
-    )
-    const options = { toolCallId: 'write-id', messages: [], context: undefined }
-    expect(await guarded.write.execute!({}, options)).toEqual({ count: 1 })
-    expect(await guarded.write.execute!({}, options)).toEqual({ count: 1 })
-    await expect(guarded.denied.execute!({}, { ...options, toolCallId: 'deny' })).rejects.toThrow(
-      '禁止'
-    )
-    await expect(
-      guarded.read_file.execute!({}, { ...options, toolCallId: 'fail' })
-    ).rejects.toThrow('测试失败')
-    const cancelled = new AbortController()
-    cancelled.abort()
-    await expect(
-      guarded.list_files.execute!(
-        {},
-        { ...options, toolCallId: 'cancel', abortSignal: cancelled.signal }
-      )
-    ).rejects.toThrow('取消')
-    expect(store.usage('s').toolTimings).toEqual([
-      expect.objectContaining({ tool: 'list_files', status: 'cancelled' }),
-      expect.objectContaining({ tool: 'read_file', status: 'failed' }),
-      expect.objectContaining({ tool: 'write', status: 'completed' }),
-    ])
-    expect(effects).toBe(1)
-    // 进程遗留的开始记录不可解释为零耗时。
-    store.db
-      .prepare(
-        "INSERT INTO tool_timings(run,attempt,call_id,tool,started,status) VALUES(?,?,?,?,?,'started')"
-      )
-      .run(run.id, run.attempts, 'crash', 'read_file', Date.now())
-    expect(store.usage('s').toolTimings[0]).toMatchObject({ status: 'started', durationMs: null })
-  } finally {
-    store.close()
-  }
-})
-
 it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久化', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aw-memory-edit-')),
     db = join(dir, 'db')
@@ -337,7 +214,7 @@ it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久�
 it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重放', async () => {
   const store = new AppStore()
   try {
-    for (const id of ['approval', 'paused', 'failed-job', 'completed'])
+    for (const id of ['approval', 'paused', 'failed-job', 'running-job', 'completed'])
       store.ensureSession(id, 'scope')
     const pending = store.start('approval', '审批真实任务')
     store.waiting(pending, pending.messages, [
@@ -358,6 +235,8 @@ it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重�
       const completed = store.start('completed', '完成' + i)
       store.complete(completed, completed.messages)
     }
+    const activeRun = store.start('running-job', '后台运行')
+    const activeJob = store.createJob(activeRun, 'lint')
     const app = new Hono()
     app.onError((_, c) => c.json({ error: 'invalid' }, 400))
     mountWorkbenchCenter(app, store, (id) => store.session(id))
@@ -368,6 +247,9 @@ it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重�
       expect.objectContaining({ id: pending.id, status: 'awaiting', pendingApprovals: 1 }),
     ])
     expect(await get('status=approval&kind=job')).toEqual([])
+    expect(await get('status=active&kind=job')).toEqual([
+      expect.objectContaining({ id: activeJob, session: 'running-job', status: 'running' }),
+    ])
     expect(await get('status=attention&kind=job')).toEqual([
       expect.objectContaining({ id: job, status: 'failed' }),
     ])

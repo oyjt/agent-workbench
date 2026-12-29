@@ -455,8 +455,31 @@ it('内部 Run-start 前缀证明不进入公开事件；缺失/修改证明及�
     const raw: ModelMessage[] = [
       ...old.messages,
       { role: 'assistant', content: '原始回复', providerOptions: { fixture: { value: 'before' } } },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolName: 'read_file',
+            toolCallId: 'old-call',
+            input: { path: 'a' },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolName: 'read_file',
+            toolCallId: 'old-call',
+            output: { type: 'text', value: 'input' },
+          },
+        ],
+      },
     ]
     store.complete(old, raw)
+    expect(JSON.stringify(store.history('proof-event'))).not.toBe(JSON.stringify(raw))
     const boundary = indexedHistoryPage(store.db, 'proof-event', committedView).total
     const hashes = watchHashes(store)
     const run = store.start('proof-event', '追加')
@@ -482,18 +505,18 @@ it('内部 Run-start 前缀证明不进入公开事件；缺失/修改证明及�
     const update = store.db.prepare(
       "UPDATE run_events SET data=? WHERE run=? AND type='run.started'"
     )
-    // 旧 schema2 Run-start 事件没有证明，必须仍可按真实 canonical 比较。
+    // 缺失证明且 raw 字节不等时，完整写投影（无额外 canonical 兼容路径）。
     const { historyPrefix, ...legacy } = data
     update.run(JSON.stringify(legacy), run.id)
     store.checkpoint(run, final, 'legacy')
-    expect(hashes.splice(0)).toEqual([boundary])
+    expect(hashes.splice(0)).toEqual([0])
     compare(store, 'proof-event', run.id)
     update.run(
       JSON.stringify({ ...legacy, historyPrefix: { ...historyPrefix, canonical: '0'.repeat(64) } }),
       run.id
     )
     store.checkpoint(run, final, 'bad-canonical')
-    expect(hashes.splice(0)).toEqual([boundary]) // 真实 canonical 比较仍证明完全相同
+    expect(hashes.splice(0)).toEqual([0])
     update.run(
       JSON.stringify({ ...legacy, historyPrefix: { ...historyPrefix, raw: '0'.repeat(64) } }),
       run.id

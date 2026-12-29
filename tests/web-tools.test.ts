@@ -53,9 +53,9 @@ const reply = (): Awaited<ReturnType<MockLanguageModelV4['doStream']>> => ({
     ],
   }),
 })
-it('旧独立搜索配置静默停用而不扩大授权；新设置拒绝服务地址和密钥', async () => {
+it('无效搜索配置明确拒绝；native 配置限于已授权能力', async () => {
   for (const provider of ['tavily', 'searxng']) {
-    expect(
+    expect(() =>
       loadSearchSettings({
         AGENT_SEARCH_SETTINGS_JSON: JSON.stringify({
           provider,
@@ -64,7 +64,7 @@ it('旧独立搜索配置静默停用而不扩大授权；新设置拒绝服务�
           apiKeyEnv: 'OLD_KEY',
         }),
       })
-    ).toEqual({ provider: 'none', mode: 'auto' })
+    ).toThrow()
     expect(searchSettingsSchema.safeParse({ provider, mode: 'auto' }).success).toBe(false)
   }
   expect(
@@ -682,8 +682,8 @@ it('官方 SDK 实际 text-end 引用持久化并按消息关联，不把检索�
     store = new AppStore(path)
     const groups = store.webSources('s')
     expect(groups[0].sources.map((source) => source.url)).toEqual(emitted)
-    const { visibleHistory } = await import('../apps/server/src/chat.ts')
-    const { associateSources } = await import('../apps/server/src/search-history.ts')
+    const { associateSources, visibleHistory } =
+      await import('@agent-workbench/core/storage/history-projection')
     const history = associateSources(visibleHistory(store.sessionMessages('s')), groups)
     expect(history.find((entry) => entry.text === '正式回答')?.citationUrls).toEqual([cited.url])
     expect(history.find((entry) => entry.text === '已完成')?.sources).toBeUndefined()
@@ -824,8 +824,8 @@ it('同一 Run 内部续写标记不切断原回答与实际来源的历史关�
     ])
     const groups = store.webSources('s')
     expect(groups[0].afterUser).toBe(run.messages.length - 1)
-    const { visibleHistory } = await import('../apps/server/src/chat.ts')
-    const { associateSources } = await import('../apps/server/src/search-history.ts')
+    const { associateSources, visibleHistory } =
+      await import('@agent-workbench/core/storage/history-projection')
     const history = associateSources(visibleHistory(store.sessionMessages('s')), groups)
     expect(history.find((entry) => entry.text === '截断前文字')).toMatchObject({
       sources: [reportedSource],

@@ -121,23 +121,6 @@ describe('可信扩展与 SDK 工具发现', () => {
       result.responseMessages.some((m) => JSON.stringify(m).includes('tool-approval-request'))
     ).toBe(true)
   })
-  it('preset 共享 runtime；planning 不暴露 Bash，research deny 不被 allow 放宽', async () => {
-    const plan = await openEnvironment({ AGENT_PRESET: 'planning' })
-    try {
-      expect(Object.keys(plan.tools).sort()).toEqual(['current_time'])
-    } finally {
-      await plan.close()
-    }
-    const research = await openEnvironment({
-      AGENT_PRESET: 'research',
-      AGENT_PERMISSIONS: '{"tools":{"replace_text":"allow"}}',
-    })
-    try {
-      expect(research.policy.tools?.replace_text).toBe('deny')
-    } finally {
-      await research.close()
-    }
-  })
   it('真实多轮上下文只追加变化，hooks 触发，放弃不提前更新持久 snapshot', async () => {
     const registry = new ExtensionRegistry()
     let value = 'A',
