@@ -30,7 +30,8 @@ test('PDF 与 DOCX 文件选择、文本预览、刷新及重新编辑分支', a
   await expect(page.getByText(/文档内容 & DOCX/)).toBeVisible()
   const entry = page.locator('article[data-role="user"]').filter({ hasText: '阅读文档' })
   await entry.hover()
-  await entry.getByRole('button', { name: '编辑并创建分支' }).click()
+  await entry.getByRole('button', { name: '用户消息操作' }).click()
+  await page.getByRole('menuitem', { name: '编辑并创建分支' }).click()
   // 草稿保留真实原文件名和已提取状态；重新发送的实际载荷必须仍是已保存的 UTF-8 文本。
   await expect(page.getByRole('button', { name: '移除附件 报告.pdf' })).toBeVisible()
   await expect(page.getByRole('button', { name: '移除附件 记录.docx' })).toBeVisible()

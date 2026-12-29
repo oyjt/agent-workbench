@@ -108,7 +108,16 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
   await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   const original = await page.locator('[data-role=assistant] .aw-message-text').innerText()
   const rootId = await page.evaluate(() => localStorage.getItem('aw-session'))
-  await page.getByRole('button', { name: '在新分支重新生成' }).click()
+  const actions = page.getByRole('group', { name: '回复操作' })
+  await expect(actions.getByRole('button')).toHaveCount(4)
+  await expect(actions.getByRole('button', { name: '复制回复' })).toBeVisible()
+  await expect(actions.getByRole('button', { name: '下载回复 Markdown' })).toBeVisible()
+  await actions.getByRole('button', { name: '更多回复操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '复制回复' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: '下载 Markdown' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await actions.getByRole('button', { name: '在新分支重新生成' }).click()
   await expect(page.getByLabel('回答版本', { exact: true })).toContainText('2/2', {
     timeout: 30000,
   })
@@ -118,7 +127,8 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
   await expect(page.locator('[data-role=assistant] .aw-message-text')).toHaveText(original)
   await page.getByRole('button', { name: '下一版本' }).click()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('aw-session'))).toBe(childId)
-  await page.getByRole('button', { name: '在新分支重新生成' }).click()
+  await page.getByRole('button', { name: '更多回复操作' }).click()
+  await page.getByRole('menuitem', { name: '重新生成分支' }).click()
   await expect(page.getByLabel('回答版本', { exact: true })).toContainText('3/3', {
     timeout: 30000,
   })
@@ -127,6 +137,10 @@ test('回答版本切换保留原会话与独立的新分支；小屏工具入�
     timeout: 30000,
   })
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: '更多回复操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '下载 Markdown' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '输入工具菜单' }).click()
   await expect(page.getByRole('menuitem', { name: '添加附件' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
