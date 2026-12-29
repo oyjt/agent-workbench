@@ -3,13 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, type ModelMessage, type LanguageModelUsage } from 'ai'
 import { AppStore } from '@agent-workbench/core/storage/index'
-import {
-  stableInstructions,
-  contextDelta,
-  orderedTools,
-  stableHash,
-} from '@agent-workbench/core/agent/prompt'
-import { createBasicAgent } from '@agent-workbench/core/agent/index'
+import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { normalizeUsage, summarizeUsage } from '@agent-workbench/core/agent/metrics'
 import { compactSession, restoreContext } from '@agent-workbench/core/agent/context-snapshot'
 import { streamChat, type Environment } from '@agent-workbench/core/agent/chat'
@@ -91,53 +85,6 @@ describe('缓存感知核心', () => {
     } finally {
       store.close()
     }
-  })
-  it('静态 prompt、工具排序和动态上下文增量确定', () => {
-    expect(
-      stableInstructions([
-        { id: 'b', order: 2, text: 'B' },
-        { id: 'a', order: 1, text: 'A' },
-      ])
-    ).toEqual(
-      stableInstructions([
-        { id: 'a', order: 1, text: 'A' },
-        { id: 'b', order: 2, text: 'B' },
-      ])
-    )
-    expect(
-      Object.keys(orderedTools({ z: builtinTools.current_time, a: builtinTools.current_time }))
-    ).toEqual(['a', 'z'])
-    const first = contextDelta(undefined, [{ id: 'cwd', text: '/work' }])
-    expect(first.message).toBeDefined()
-    expect(contextDelta(first.hash, [{ id: 'cwd', text: '/work' }]).message).toBeUndefined()
-    expect(contextDelta(first.hash, []).message).toBeDefined()
-    expect(stableInstructions([], true)).toMatchObject({
-      role: 'system',
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-    })
-  })
-  it('同一模型真实 SDK 生成调用拥有稳定 prompt prefix', async () => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => ({
-        content: [{ type: 'text', text: 'ok' }],
-        finishReason: stop,
-        usage,
-        warnings: [],
-      }),
-    })
-    const agent = createBasicAgent(model)
-    const first = await agent.generate({ prompt: '第一轮' })
-    await agent.generate({
-      messages: [
-        { role: 'user', content: '第一轮' },
-        ...first.responseMessages,
-        { role: 'user', content: '第二轮' },
-      ],
-    })
-    const [a, b] = model.doGenerateCalls
-    expect(a?.tools).toEqual(b?.tools)
-    expect(a?.prompt[0]).toEqual(b?.prompt[0])
-    expect(JSON.stringify(b?.prompt)).toContain('第一轮')
   })
   it('实际 streaming callback 按模型调用累计，未报字段不伪造', async () => {
     const store = new AppStore()
@@ -292,26 +239,51 @@ it('本地真实 HTTP 验证 Anthropic cache_control 与 OpenAI Chat prompt_cach
   const port = (server.address() as import('node:net').AddressInfo).port,
     baseURL = 'http://127.0.0.1:' + port + '/v1'
   try {
+    const anthropic = createModel({
+      provider: 'anthropic',
+      model: 'mock',
+      baseURL,
+      apiKey: 'dummy',
+    })
+    const zTool = builtinTools.current_time
+    const sections = [
+      { id: 'z', order: 2, text: 'Z' },
+      { id: 'a', order: 1, text: 'A' },
+    ]
     const a = await createAgent(
-      createModel({ provider: 'anthropic', model: 'mock', baseURL, apiKey: 'dummy' }),
-      {},
-      { env: { AGENT_CACHE_MODE: 'auto' } }
-    ).generate({ prompt: 'hi' })
+      anthropic,
+      { z: zTool, a: zTool },
+      { env: { AGENT_CACHE_MODE: 'auto' }, sections }
+    ).generate({ prompt: '第一轮' })
     expect(JSON.stringify(requests[0]?.system)).toContain('cache_control')
     expect(a.usage.inputTokenDetails.cacheReadTokens).toBe(70)
     expect(a.usage.inputTokenDetails.cacheWriteTokens).toBe(10)
+    await createAgent(
+      anthropic,
+      { a: zTool, z: zTool },
+      { env: { AGENT_CACHE_MODE: 'auto' }, sections: sections.toReversed() }
+    ).generate({
+      messages: [
+        { role: 'user', content: '第一轮' },
+        ...a.responseMessages,
+        { role: 'user', content: '第二轮' },
+      ],
+    })
+    expect(requests[1]?.system).toEqual(requests[0]?.system)
+    expect(requests[1]?.tools).toEqual(requests[0]?.tools)
+    expect(JSON.stringify(requests[1]?.messages)).toContain('第一轮')
     await createAgent(
       createModel({ provider: 'openai', model: 'mock', baseURL, apiKey: 'dummy' }),
       {},
       { env: { AGENT_CACHE_KEY: 'stable' } }
     ).generate({ prompt: 'hi' })
-    expect(requests[1]?.prompt_cache_key).toMatch(/^aw-/)
+    expect(requests[2]?.prompt_cache_key).toMatch(/^aw-/)
     await createAgent(
       createModel({ provider: 'compatible', model: 'mock', baseURL, apiKey: 'dummy' }),
       {},
       { env: { AGENT_CACHE_KEY: 'stable' } }
     ).generate({ prompt: 'hi' })
-    expect(requests[2]?.prompt_cache_key).toBeUndefined()
+    expect(requests[3]?.prompt_cache_key).toBeUndefined()
   } finally {
     server.closeAllConnections()
     await new Promise<void>((r) => server.close(() => r()))

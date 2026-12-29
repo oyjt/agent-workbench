@@ -7,7 +7,6 @@ import {
 } from 'ai'
 import { toolApproval, type Policy } from '../policy/index.ts'
 import { compactContext } from './context.ts'
-import { builtinTools } from '../tools/builtin.ts'
 import { stableInstructions, orderedTools, type PromptSection } from './prompt.ts'
 import { cacheSettings } from './cache.ts'
 import { runLimits } from './limits.ts'
@@ -63,7 +62,4 @@ export function createAgent(model: LanguageModel, tools: ToolSet, options: Optio
     onLanguageModelCallStart: options.onLanguageModelCallStart,
     onLanguageModelCallEnd: options.onLanguageModelCallEnd,
   })
-}
-export function createBasicAgent(model: LanguageModel) {
-  return createAgent(model, builtinTools)
 }

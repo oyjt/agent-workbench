@@ -4,21 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mountChat } from '../apps/server/src/chat.ts'
-import { AppStore, searchRanges } from '@agent-workbench/core/storage/index'
+import { AppStore } from '@agent-workbench/core/storage/index'
 import type { HistoryPage, Listing, Session } from '@agent-workbench/protocol/api'
 import type { ModelMessage } from 'ai'
 import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
 import { startWebModel } from './fixtures/web-model.ts'
-
-it('字面查询支持 Unicode、标点和真实 UTF-16 索引', () => {
-  expect(searchRanges('😀K + [.*] K', 'k')).toEqual([
-    { start: 2, end: 3 },
-    { start: 11, end: 12 },
-  ])
-  expect(searchRanges('😀K + [.*] K', '[.*]')).toEqual([{ start: 6, end: 10 }])
-  expect(searchRanges('a\nb', 'a\nb')).toEqual([{ start: 0, end: 3 }])
-  expect(searchRanges('a', '.*')).toEqual([])
-})
 
 it('实际 Hono 搜索返回服务端原文摘要、绑定旧页定位、归档隔离并排除隐藏语义', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'aw-session-search-'))
@@ -74,7 +64,7 @@ it('实际 Hono 搜索返回服务端原文摘要、绑定旧页定位、归档�
       {
         role: 'user',
         content: await prepareUserContent(
-          '用户可见 K [.*] <script>文本</script> ' + '中文'.repeat(100),
+          '😀K + [.*] K a\nb <script>文本</script> ' + '中文'.repeat(100),
           [
             {
               name: 'private-note.txt',
@@ -131,10 +121,23 @@ it('实际 Hono 搜索返回服务端原文摘要、绑定旧页定位、归档�
     const snippet = matches[0].searchMatch?.message
     if (!snippet) throw Error('真实正文摘要缺失')
     expect(snippet.text).toContain('<script>文本</script>')
+    expect(snippet.ranges).toEqual([{ start: 6, end: 10 }])
     expect(snippet.ranges.map((r) => snippet.text.slice(r.start, r.end))).toEqual(['[.*]'])
     expect(snippet.trailing).toBe(true)
     expect(matches[1].searchMatch?.message).toBeUndefined()
-    expect((await search('k')).map((s) => s.searchMatch?.message?.text)).toHaveLength(1)
+    const unicode = await search('k')
+    expect(unicode).toHaveLength(1)
+    expect(unicode[0].searchMatch?.message?.ranges).toEqual([
+      { start: 2, end: 3 },
+      { start: 11, end: 12 },
+    ])
+    const newline = await search('a\nb')
+    expect(newline).toHaveLength(1)
+    const newlineMatch = newline[0].searchMatch!.message!
+    expect(newlineMatch.ranges.map((r) => newlineMatch.text.slice(r.start, r.end))).toEqual([
+      'a\nb',
+    ])
+    expect(await search('^.*$')).toEqual([])
     expect((await search('[.*]', true)).map((s) => s.id)).toEqual([other.id])
     for (const secret of [
       'hidden-attachment-secret',
