@@ -4,7 +4,7 @@ Web 默认监听 `127.0.0.1:3210`，无需业务模型即可打开设置；CLI �
 
 ## 模型
 
-使用界面「设置 → 模型供应商」，或显式配置 `AGENT_PROFILES_FILE`。未配置文件时，UI 保存默认写入 `.workbench/v8/models.json`；亦可使用 `.env` 的单模型配置。
+使用界面「设置 → 模型供应商」，或显式配置 `AGENT_PROFILES_FILE`。未显式指定文件时，UI 保存到 `AGENT_DATA_DIR/models.json`（数据目录默认 `.workbench/v8`）；亦可使用 `.env` 的单模型配置。仅手动维护目录时，先创建自己的 JSON 文件，例如 `./.workbench/local-models.json`，再设置 `AGENT_PROFILES_FILE`。无需复制根目录 JSON 示例。
 
 ```json
 {
@@ -42,7 +42,7 @@ Provider 支持 `openai`（Chat Completions）、`openai-responses`、`anthropic
 
 ## 工作区
 
-设置页支持创建和编辑工作区。也可使用 `AGENT_WORKSPACES_FILE`，默认保存于数据目录的 workspaces.json：
+设置页支持创建和编辑工作区，默认保存于数据目录的 workspaces.json。也可先创建自己的 JSON 文件，例如 `./.workbench/local-workspaces.json`，再显式设置 `AGENT_WORKSPACES_FILE`：
 
 ```json
 {
@@ -85,6 +85,7 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_DATA_DIR / AGENT_SESSION | 数据目录和 CLI 会话；v1.1 格式 2 需要显式选择新目录，不迁移旧库 |
 | AGENT_PERMISSIONS / AGENT_PRESET | 权限与角色预设 |
 | AGENT_SKILLS_DIR / AGENT_MCP_CONFIG / AGENT_RULES_FILE | Skills、可信 MCP 与全局规则 |
+| AGENT_MCP_INSTALL_FILE | 可选的可信 MCP 受管安装候选清单 |
 | AGENT_MAX_STEPS / AGENT_RUN_TIMEOUT_MS / AGENT_MAX_OUTPUT_TOKENS / AGENT_RUN_MAX_TOKENS | 运行资源上限 |
 | AGENT_CONTEXT_CHARS / AGENT_CONTEXT_WINDOW | 本地上下文预算及供应商窗口 |
 | AGENT_CACHE_MODE / AGENT_CACHE_KEY / AGENT_TOKEN_PRICES | 缓存和用量统计 |
@@ -92,10 +93,24 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_TRUST_LOCAL_EXTENSIONS / AGENT_EXTENSIONS | 受信任本地扩展 |
 | AGENT_PORT | Web 端口 |
 
-完整示例见根目录 `.env.example`、`models.example.json`、`workspaces.example.json` 与 `mcp.example.json`。配置文件不包含实际密钥；工作区命令和 MCP 必须由用户审计后启用。
+环境变量示例见根目录 `.env.example`；手动 JSON 格式统一见本指南。未显式指定外部文件时，不需要创建这些 JSON；工作区命令和 MCP 必须由用户审计后启用。
+
+## MCP 与 Skills
+
+默认不配置外部 MCP 时无需创建文件。手动配置时，先创建自己的可信 MCP JSON，例如 `./mcp.local.json`，再设置 `AGENT_MCP_CONFIG`。空集合与 HTTPS 服务最小示例：
+
+```json
+{"servers":[]}
+```
+
+```json
+{"servers":[{"name":"trusted-service","transport":"http","url":"https://example.invalid/mcp"}]}
+```
+
+地址仅占位，不应直接启用。stdio 服务需提供实际已安装的可信 `command`，可选字符串数组 `args` 与字符串环境变量映射 `env`；HTTP 服务可选字符串映射 `headers`。服务名称唯一，最多 8 项；HTTP 只接受 HTTPS 或明确本地环回 HTTP。实际认证信息须由管理员在受信任的服务端配置中管理，不要提交到仓库。外部 `AGENT_MCP_CONFIG` 只读；可通过独立可信候选清单 `AGENT_MCP_INSTALL_FILE` 和 Web 明确确认、暂存安装/卸载，重启生效，不从页面输入任意命令或下载软件包。详见 [受管安装](managed-tools.md)。
 
 ### MCP 与 Skills 诊断（Web）
 
-在输入框「+ → 工具管理」切换 MCP / Skills。MCP 显示启动时 SDK 真实发现的服务、传输类型和工具 Schema 结构（省略默认值、示例、URL 和扩展字段；最多 12,000 字符）。「测试连接」由用户显式触发，仅使用启动时可信配置新建短连接，执行实际握手与首批工具发现；不执行工具、不更改策略、不重用运行会话连接。stdio 测试会启动已配置命令；配置文件变化时拒绝测试，需重启重新确认。错误只给出有限状态，避免泄露认证头、连接 URL、命令与远端原始异常。启动配置原本有错仍按原有 fail-closed 方式退出；未实现 Web 修改/安装 MCP 或插件市场。
+在输入框「+ → 工具管理」切换 MCP / Skills。MCP 显示启动时 SDK 真实发现的服务、传输类型和工具 Schema 结构（省略默认值、示例、URL 和扩展字段；最多 12,000 字符）。「测试连接」由用户显式触发，仅使用启动时可信配置新建短连接，执行实际握手与首批工具发现；不执行工具、不更改策略、不重用运行会话连接。stdio 测试会启动已配置命令；配置文件变化时拒绝测试，需重启重新确认。错误只给出有限状态，避免泄露认证头、连接 URL、命令与远端原始异常。启动配置原本有错仍按原有 fail-closed 方式退出；Web 不直接修改外部 MCP 配置；受管安装仅使用上述可信候选、确认后暂存并重启生效，不是插件市场。
 
 Skills 列表展示实际受信目录扫描时的元数据校验结果；无效项不注册。正文预览复用有界 UTF-8、安全路径读取器，只提供文本、不执行内容。当前配置必须拥有读取权限；过期、越界、链接及过大文件拒绝读取。校验结果为启动快照，不代替每次读取的文件安全检查。
