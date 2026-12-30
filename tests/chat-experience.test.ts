@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { createModel, modelReasoning } from '@agent-workbench/core/providers/index'
@@ -788,3 +790,116 @@ it.each([
     await provider.close()
   }
 })
+
+it.each(['model_context_window_exceeded', 'max_tokens', 'sensitive-fixture-unregistered-code'])(
+  '真实 Anthropic SSE 结束码 %s：区别上下文与输出截断，未知原文不落库',
+  async (raw) => {
+    let calls = 0
+    const server = createServer(async (req, res) => {
+      for await (const _ of req) {
+        /* 消费实际 SDK 请求 */
+      }
+      calls++
+      const stop = calls === 1 ? raw : 'end_turn'
+      const frames = [
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-' + calls,
+            model: 'claude-fixture',
+            role: 'assistant',
+            usage: { input_tokens: 20 },
+            stop_reason: null,
+            content: [],
+          },
+        },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: '合成正文' + calls },
+        },
+        { type: 'content_block_stop', index: 0 },
+        {
+          type: 'message_delta',
+          delta: { stop_reason: stop, stop_sequence: null },
+          usage: { output_tokens: 8 },
+        },
+        { type: 'message_stop' },
+      ]
+      res
+        .writeHead(200, { 'content-type': 'text/event-stream' })
+        .end(
+          frames
+            .map((frame) => 'event: ' + frame.type + '\ndata: ' + JSON.stringify(frame) + '\n\n')
+            .join('')
+        )
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('本地测试服务启动失败')
+    const dir = await mkdtemp(join(tmpdir(), 'aw-finish-')),
+      db = join(dir, 'fixture.sqlite')
+    let store = new AppStore(db)
+    try {
+      const model = createModel({
+          provider: 'anthropic',
+          model: 'claude-fixture',
+          baseURL: 'http://127.0.0.1:' + address.port + '/v1',
+          apiKey: 'fixture-only',
+        }),
+        env = { tools: {}, policy: {}, close: async () => {} }
+      store.ensureSession('s', 'scope')
+      const run = store.start('s', '普通问答', undefined, 'off', { chatMode: 'chat' })
+      const result = await streamChat(store, run, model, env, 64000, () => {})
+      const modelEvents = () => store.events('s', run.id).filter((e) => e.type === 'model.finished')
+      const unknown = raw === 'sensitive-fixture-unregistered-code'
+      expect(modelEvents()[0]?.data).toMatchObject({
+        finishReason: unknown ? 'other' : 'length',
+        providerFinishReason: unknown ? 'unrecognized' : raw,
+      })
+      expect(JSON.stringify(store.events('s', run.id))).not.toContain(
+        'sensitive-fixture-unregistered-code'
+      )
+      if (raw === 'max_tokens') {
+        expect(result.status).toBe('completed')
+        expect(calls).toBe(2)
+        expect(store.autoContinuationCount(run.id)).toBe(1)
+        expect(modelEvents()[1]?.data).toMatchObject({
+          finishReason: 'stop',
+          providerFinishReason: 'end_turn',
+        })
+      } else {
+        expect(result.status).toBe('paused')
+        expect(calls).toBe(1)
+        expect(store.autoContinuationCount(run.id)).toBe(0)
+        if (!unknown) {
+          expect(store.state('s')).toMatchObject({
+            status: 'paused',
+            truncated: true,
+            budgetReason: 'budget-context',
+          })
+          store.close()
+          store = new AppStore(db)
+          expect(modelEvents()[0]?.data).toMatchObject({
+            providerFinishReason: 'model_context_window_exceeded',
+          })
+          const resumed = store.claim('s')
+          expect(resumed.id).toBe(run.id)
+          expect(store.continuationMode(run.id)).toBe('answer')
+          expect(JSON.stringify(resumed.messages)).toContain('合成正文1')
+          expect((await streamChat(store, resumed, model, env, 64000, () => {})).status).toBe(
+            'completed'
+          )
+          expect(calls).toBe(2)
+          expect(store.autoContinuationCount(run.id)).toBe(0)
+        }
+      }
+    } finally {
+      store.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+)

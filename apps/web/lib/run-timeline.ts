@@ -1,6 +1,7 @@
 import {
   deliveryCheckSchema,
   runActivitySchema,
+  providerFinishReasonSchema,
   type RunSummary,
   type RunEvent,
   type DeliveryCheck,
@@ -190,6 +191,11 @@ export function timelineItem(event: RunEvent): TimelineItem {
       unknown: '未知',
     }
     detail = reasons[d.finishReason] ?? '结束原因未确认'
+    const provider = providerFinishReasonSchema.safeParse(d.providerFinishReason)
+    if (provider.success) {
+      if (provider.data === 'model_context_window_exceeded') detail = '供应商报告上下文窗口耗尽'
+      detail += ' · 供应商结束码：' + (provider.data === 'unrecognized' ? '未识别' : provider.data)
+    }
     if (d.finishReason === 'length' || d.finishReason === 'content-filter') tone = 'warning'
     if (d.finishReason === 'error') tone = 'error'
   }

@@ -16,6 +16,8 @@ import { z } from 'zod'
 import { questionSchema } from '@agent-workbench/protocol/question'
 import {
   planSchema,
+  observedProviderFinishReason,
+  type ProviderFinishReason,
   verificationConditionsSchema,
   type RunActivity,
   type RunActivityPhase,
@@ -359,6 +361,7 @@ export async function streamChat(
       let promptOverhead = 0
       let firstEventMs: number | null = null
       let firstTextMs: number | null = null
+      let providerFinishReason: ProviderFinishReason | undefined
       let checkpointResponses: ModelMessage[] = []
       // SDK notify 吞回调异常；真正 provider 请求必须取得一次性许可。
       const recovered = modelWithRecovery(model, store, run, !!retryEnabled, () => {
@@ -379,6 +382,7 @@ export async function streamChat(
           wrapStream: async ({ doStream }) => {
             firstEventMs = null
             firstTextMs = null
+            providerFinishReason = undefined
             const started = performance.now()
             const result = await doStream()
             return {
@@ -394,6 +398,8 @@ export async function streamChat(
                       firstEventMs = elapsed
                     if (firstTextMs === null && part.type === 'text-delta' && part.delta)
                       firstTextMs = elapsed
+                    if (part.type === 'finish')
+                      providerFinishReason = observedProviderFinishReason(part.finishReason.raw)
                     controller.enqueue(part)
                   },
                 })
@@ -570,6 +576,7 @@ export async function streamChat(
             store.finishModelCall(run, requestId, usage, event.finishReason, {
               firstEventMs,
               firstTextMs,
+              providerFinishReason,
               requestedToolCount: requests.length,
               providerToolCount: requests.filter((p) => p.providerExecuted === true).length,
               invalidToolCount: requests.filter((p) => p.invalid === true).length,
@@ -847,6 +854,16 @@ export async function streamChat(
           finalCheckpoint = prepared.messages
           if (blocked) throw blocked
           active.throwIfAborted()
+          // Anthropic 将上下文窗口耗尽和输出 token 上限都规范化为 length。
+          // 已明确上下文不足时不能自动追加更长输入。保留 length 安全检查点，
+          // 以 budget-context 提示人工处理；显式恢复仍沿用仅回答、不重放工具的路径。
+          if (providerFinishReason === 'model_context_window_exceeded') {
+            failedFinish = emittedFinish
+            throw new BudgetError(
+              '供应商报告上下文窗口已耗尽；请调整可用窗口后恢复，或放弃后缩短/安全压缩上下文。',
+              'budget-context'
+            )
+          }
           const used = remaining()
           const projected = prepareContext(
             store,

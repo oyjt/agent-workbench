@@ -58,6 +58,8 @@ import {
   planSchema,
   runPauseReasonSchema,
   runBudgetReasonSchema,
+  observedProviderFinishReason,
+  type ProviderFinishReason,
   deliveryRequirementSchema,
   deliveryCheckSchema,
   type DeliveryCheck,
@@ -2146,6 +2148,7 @@ export class AppStore {
     diagnostics?: {
       firstEventMs: number | null
       firstTextMs: number | null
+      providerFinishReason?: ProviderFinishReason
       requestedToolCount: number
       providerToolCount: number
       invalidToolCount: number
@@ -2167,6 +2170,8 @@ export class AppStore {
         outputTokens: usage.outputTokens,
         ...(finishReason ? { finishReason } : {}),
         ...diagnostics,
+        // 即使未来其他调用方直接提供诊断，也只允许固定枚举落库。
+        providerFinishReason: observedProviderFinishReason(diagnostics?.providerFinishReason),
       })
     })
   }
