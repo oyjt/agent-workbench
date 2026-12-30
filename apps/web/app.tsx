@@ -21,6 +21,8 @@ import {
   LoaderCircle,
   Sparkles,
   MessageCircle,
+  BrainCircuit,
+  Cpu,
 } from 'lucide-react'
 import { Popover, PopoverTrigger, PopoverContent } from './components/ui/popover.tsx'
 import { useStickToBottom } from 'use-stick-to-bottom'
@@ -309,6 +311,7 @@ function App() {
     presetChoice = useRef<PresetId | undefined>(undefined),
     busyRef = useRef(false),
     streamRun = useRef<string | null>(null),
+    streamedApproval = useRef(false),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -676,6 +679,7 @@ function App() {
     stopIntent.current = false
     setBusy(true)
     streamRun.current = null
+    streamedApproval.current = false
     setRepairRun(null)
     setLive(null)
     setUserText(mode === 'send' ? text || '请分析用户提供的附件。' : '')
@@ -741,6 +745,9 @@ function App() {
           setNotice('运行中断，正在同步权威会话状态')
         },
       })) {
+        streamedApproval.current = message.parts.some(
+          (part) => 'state' in part && part.state === 'approval-requested'
+        )
         setLive(structuredClone(message))
         const raw = message.metadata as { continuation?: unknown; activity?: unknown } | undefined
         const observed = runActivitySchema.safeParse(raw?.activity)
@@ -1033,11 +1040,17 @@ function App() {
     current.archived ||
     current.readOnly ||
     current.state.status !== 'idle'
+  const mustAbandon =
+    current?.state.status === 'paused' &&
+    ['budget-unknown', 'continuation-review'].includes(
+      current.state.budgetReason ?? current.state.reason ?? ''
+    )
   const queueable =
     !!current &&
     !current.archived &&
     !current.readOnly &&
     !creating &&
+    !mustAbandon &&
     !['awaiting', 'reconcile'].includes(current.state.status) &&
     !live?.parts.some((part) => 'state' in part && part.state === 'approval-requested') &&
     (busy || ['running', 'paused'].includes(current.state.status))
@@ -1350,11 +1363,6 @@ function App() {
     return () => cancelAnimationFrame(frame)
   }, [approvalTarget, current?.id, current?.state.id, pendingApprovals, stopScroll])
 
-  const mustAbandon =
-    current?.state.status === 'paused' &&
-    ['budget-unknown', 'continuation-review'].includes(
-      current.state.budgetReason ?? current.state.reason ?? ''
-    )
   const baseNotice =
     !busy && current
       ? runNotice(current.state) ||
@@ -1370,7 +1378,7 @@ function App() {
   const displayNotice = repairUsed
     ? [baseNotice, '自动补救已使用 1/1'].filter(Boolean).join(' · ')
     : baseNotice
-  const primaryAction =
+  const runAction =
     busy || (actionable && current?.state.status === 'running')
       ? 'stop'
       : actionable && mustAbandon
@@ -1383,26 +1391,58 @@ function App() {
               (current?.state.status === 'awaiting' || current?.state.status === 'reconcile')
             ? 'abandon'
             : 'send'
+  const selectedSearchMode = searchMode ?? listing?.search?.mode ?? 'auto'
+  const searchModeLabels = {
+    auto: '自动联网',
+    on:
+      listing?.search?.provider === 'native' && current?.model?.nativeSearch
+        ? '开启联网'
+        : '允许网页读取',
+    off: '关闭联网',
+  }
+  const reasoningLabels: Record<string, string> = {
+    none: '关闭',
+    minimal: '最低',
+    low: '低',
+    medium: '中',
+    high: '高',
+    xhigh: '极高',
+    max: '最大',
+  }
+  const reasoningLabel = reasoning ? (reasoningLabels[reasoning] ?? reasoning) : '默认'
+  const newModelLabel =
+    current?.model?.label ?? listing?.profiles?.find((p) => p.id === chosenProfile)?.label ?? '默认'
+  const newModelSummary =
+    newModelLabel + (current?.preset && current.preset !== 'general' ? ' · ' + current.preset : '')
+  const hasDraft = !!prompt.trim() || attachments.length > 0
+  const sendSupplement = queueable && hasDraft && (runAction === 'stop' || runAction === 'resume')
+  const primaryAction = sendSupplement ? 'queue' : runAction
+  const resumeLabel = current?.state.truncated && !current.state.budgetReason ? '继续生成' : '恢复'
   const primaryLabel =
-    primaryAction === 'stop'
-      ? '停止'
-      : primaryAction === 'resume'
-        ? current?.state.truncated && !current.state.budgetReason
-          ? '继续生成'
-          : '恢复'
-        : primaryAction === 'abandon'
-          ? '放弃'
-          : '发送消息'
+    primaryAction === 'queue'
+      ? '发送补充消息'
+      : primaryAction === 'stop'
+        ? '停止'
+        : primaryAction === 'resume'
+          ? resumeLabel
+          : primaryAction === 'abandon'
+            ? '放弃'
+            : '发送消息'
+  const showStop = sendSupplement && runAction === 'stop'
+  const showResume = sendSupplement && runAction === 'resume'
+  const showAbandon = runAction === 'resume'
+  const showRunControls = showStop || showResume || showAbandon
+  const submitting = primaryAction === 'send' || primaryAction === 'queue'
   const composerHint =
-    primaryAction === 'stop'
+    runAction === 'stop'
       ? '正在生成，可点击停止'
-      : primaryAction === 'abandon'
+      : runAction === 'abandon'
         ? current?.state.status === 'reconcile'
           ? '结果待核实，请确认后放弃'
           : mustAbandon
             ? '请核实原因后放弃任务'
             : '请先处理工具审批'
-        : primaryAction === 'resume'
+        : runAction === 'resume'
           ? '运行已暂停，可恢复或放弃'
           : current?.archived
             ? '会话已归档，请取消归档'
@@ -1436,8 +1476,27 @@ function App() {
     shortcuts.cancelSelection()
     const text = draftRef.current.text.trim(),
       files = draftRef.current.files
-    if ((!text && !files.length) || inputDisabled || attachmentBusy || !currentRef.current) return
     const session = currentRef.current
+    // 草稿提交和主按钮共用此入口。复核最新会话/审批，而不是只信任本次渲染。
+    if (
+      (!text && !files.length) ||
+      inputDisabled ||
+      attachmentBusy ||
+      attachmentLock.current ||
+      controlLock.current ||
+      approvalBusy ||
+      !session ||
+      session.id !== current?.id ||
+      session.archived ||
+      session.readOnly ||
+      ['awaiting', 'reconcile'].includes(session.state.status) ||
+      (session.state.status === 'paused' &&
+        ['budget-unknown', 'continuation-review'].includes(
+          session.state.budgetReason ?? session.state.reason ?? ''
+        )) ||
+      (busyRef.current && streamedApproval.current)
+    )
+      return
     if (queueRef.current.length >= MAX_QUEUE) {
       setNotice('待发送队列最多 6 条，请先取消或发送已有消息')
       return
@@ -1455,6 +1514,7 @@ function App() {
           reasoning,
           auto:
             ownedSend.current &&
+            session.state.status !== 'paused' &&
             !stopIntent.current &&
             !items.some((item) => item.session === session.id && !item.auto),
         },
@@ -2508,8 +2568,17 @@ function App() {
                     }
                   }}
                 />
-                <div className="mt-1 flex items-end justify-between gap-2 px-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                {attachmentBusy && (
+                  <p
+                    role="status"
+                    className="flex items-center gap-1 px-2 text-xs text-muted-foreground"
+                  >
+                    <LoaderCircle className="size-4 animate-spin" />
+                    读取附件…
+                  </p>
+                )}
+                <div className="mt-1 flex items-center justify-between gap-2 px-1">
+                  <div className="aw-composer-toolbar flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
                       disabled={inputDisabled || attachmentBusy}
                       supportsImages={current?.model?.supportsImages === true}
@@ -2517,15 +2586,6 @@ function App() {
                       onExtension={(kind) => setExtension({ kind, seq: Date.now() })}
                       onWorkspace={workspaceAvailable ? openWorkspace : undefined}
                     />
-                    {attachmentBusy && (
-                      <span
-                        role="status"
-                        className="flex items-center gap-1 text-xs text-muted-foreground"
-                      >
-                        <LoaderCircle className="size-4 animate-spin" />
-                        读取附件…
-                      </span>
-                    )}
                     <label
                       className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground"
                       title={
@@ -2538,24 +2598,33 @@ function App() {
                         leading={<Globe className="size-4 shrink-0" />}
                         disabled={disabled}
                         aria-label="联网搜索模式"
+                        aria-description={'当前：' + searchModeLabels[selectedSearchMode]}
+                        title={searchModeLabels[selectedSearchMode]}
+                        className="aw-composer-tool aw-composer-select"
                         compact
-                        value={searchMode ?? listing?.search?.mode ?? 'auto'}
+                        value={selectedSearchMode}
                         onValueChange={(nextValue) => setSearchMode(nextValue as SearchMode)}
                       >
-                        <SelectOption value="auto">自动联网</SelectOption>
-                        <SelectOption value="on">
-                          {listing?.search?.provider === 'native' && current?.model?.nativeSearch
-                            ? '开启联网'
-                            : '允许网页读取'}
-                        </SelectOption>
-                        <SelectOption value="off">关闭联网</SelectOption>
+                        <SelectOption value="auto">{searchModeLabels.auto}</SelectOption>
+                        <SelectOption value="on">{searchModeLabels.on}</SelectOption>
+                        <SelectOption value="off">{searchModeLabels.off}</SelectOption>
                       </SelectField>
                     </label>
                     {current?.model?.reasoning && (
                       <label className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground">
                         <SelectField
-                          leading={<span className="text-muted-foreground">深度思考</span>}
+                          leading={
+                            <>
+                              <BrainCircuit aria-hidden="true" className="size-4 shrink-0" />
+                              <span className="hidden text-muted-foreground md:inline">
+                                深度思考
+                              </span>
+                            </>
+                          }
                           aria-label="深度思考"
+                          aria-description={'当前：' + reasoningLabel}
+                          title={'深度思考 · ' + reasoningLabel}
+                          className="aw-composer-tool aw-composer-select"
                           compact
                           disabled={disabled}
                           value={reasoning ?? ''}
@@ -2566,17 +2635,7 @@ function App() {
                           <SelectOption value="">默认</SelectOption>
                           {current.model.reasoning.levels.map((level) => (
                             <SelectOption key={level} value={level}>
-                              {(
-                                {
-                                  none: '关闭',
-                                  minimal: '最低',
-                                  low: '低',
-                                  medium: '中',
-                                  high: '高',
-                                  xhigh: '极高',
-                                  max: '最大',
-                                } as Record<string, string>
-                              )[level] ?? level}
+                              {reasoningLabels[level] ?? level}
                             </SelectOption>
                           ))}
                         </SelectField>
@@ -2585,6 +2644,11 @@ function App() {
                     <label className="flex min-w-0 items-center text-xs text-muted-foreground">
                       <SelectField
                         aria-label="对话模式"
+                        aria-description={
+                          chatMode === 'agent' ? '当前：Agent 模式' : '当前：普通对话'
+                        }
+                        title={chatMode === 'agent' ? 'Agent 模式' : '普通对话'}
+                        className="aw-composer-tool aw-composer-mode"
                         compact
                         disabled={disabled}
                         value={chatMode}
@@ -2613,15 +2677,13 @@ function App() {
                               variant="ghost"
                               size="sm"
                               aria-label="新会话配置"
-                              className="aw-action text-xs font-normal"
+                              aria-description={newModelSummary}
+                              title={'新会话配置 · ' + newModelSummary}
+                              className="aw-action aw-composer-tool text-xs font-normal"
                             >
-                              {current?.model?.label ??
-                                listing.profiles.find((p) => p.id === chosenProfile)?.label ??
-                                '默认'}
-                              {current?.preset && current.preset !== 'general'
-                                ? ' · ' + current.preset
-                                : ''}
-                              <ChevronDown size={12} />
+                              <Cpu aria-hidden="true" className="size-4 shrink-0" />
+                              <span className="hidden md:inline">{newModelSummary}</span>
+                              <ChevronDown size={12} className="hidden md:block" />
                             </Button>
                           </PopoverTrigger>
 
@@ -2737,47 +2799,28 @@ function App() {
                       </div>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {primaryAction === 'resume' && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="aw-action"
-                        aria-label="放弃"
-                        title="放弃本次运行"
-                        disabled={controlBusy || approvalBusy}
-                        onClick={() => void control('abandon')}
-                      >
-                        <X size={16} />
-                      </Button>
-                    )}
+                  <div className="aw-composer-actions flex shrink-0 items-center gap-1">
                     <ContextRing
                       usage={usage}
                       onOpen={() => setPanel((v) => (v === 'context' ? null : 'context'))}
                     />
-                    {queueable && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={attachmentBusy || (!prompt.trim() && !attachments.length)}
-                        onClick={submit}
-                      >
-                        加入队列
-                      </Button>
-                    )}
                     <Button
                       id="send"
                       size="icon"
-                      type={primaryAction === 'send' ? 'submit' : 'button'}
+                      type={submitting ? 'submit' : 'button'}
                       className="size-[34px] rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                       variant={primaryAction === 'abandon' ? 'outline' : 'default'}
                       aria-label={primaryLabel}
-                      title={primaryLabel}
+                      title={
+                        primaryAction === 'queue' ? '发送补充消息（进入待发送队列）' : primaryLabel
+                      }
                       disabled={
-                        primaryAction === 'send'
-                          ? disabled || attachmentBusy || (!prompt.trim() && !attachments.length)
+                        submitting
+                          ? (primaryAction === 'send' ? disabled : inputDisabled) ||
+                            controlBusy ||
+                            approvalBusy ||
+                            attachmentBusy ||
+                            !hasDraft
                           : controlBusy || (primaryAction !== 'stop' && approvalBusy)
                       }
                       onClick={
@@ -2806,18 +2849,68 @@ function App() {
               <div
                 className={
                   'aw-content mt-2 flex flex-wrap' +
-                  (!displayNotice || displayNotice === '运行状态已同步' ? ' sr-only' : '') +
-                  ' items-center justify-between gap-x-3 text-[11px] leading-5 text-muted-foreground'
+                  (!showRunControls && (!displayNotice || displayNotice === '运行状态已同步')
+                    ? ' sr-only'
+                    : '') +
+                  ' items-center justify-between gap-x-2 text-[11px] leading-5 text-muted-foreground'
                 }
               >
-                <p id="notice" role="status">
+                <p id="notice" role="status" className="min-w-0 flex-1">
                   {displayNotice}
                 </p>
-                <span className="hidden sm:inline">
-                  {primaryAction === 'send'
-                    ? 'Enter 发送 · Shift+Enter 换行'
-                    : statusName(busy ? 'running' : (current?.state.status ?? 'running'))}
-                </span>
+                {showRunControls ? (
+                  <div
+                    className="ml-auto flex shrink-0 items-center gap-1"
+                    role="group"
+                    aria-label="运行控制"
+                  >
+                    {showStop && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 px-2 text-xs text-foreground md:min-h-8"
+                        disabled={controlBusy}
+                        onClick={() => void control('stop')}
+                      >
+                        <Square className="size-3.5" aria-hidden="true" />
+                        停止生成
+                      </Button>
+                    )}
+                    {showResume && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 px-2 text-xs text-foreground md:min-h-8"
+                        disabled={controlBusy || approvalBusy}
+                        onClick={() => void drive('resume')}
+                      >
+                        <Play className="size-3.5" aria-hidden="true" />
+                        {resumeLabel === '继续生成' ? resumeLabel : '恢复运行'}
+                      </Button>
+                    )}
+                    {showAbandon && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 px-2 text-xs text-foreground md:min-h-8"
+                        disabled={controlBusy || approvalBusy}
+                        onClick={() => void control('abandon')}
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                        放弃
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="hidden sm:inline">
+                    {primaryAction === 'send'
+                      ? 'Enter 发送 · Shift+Enter 换行'
+                      : statusName(busy ? 'running' : (current?.state.status ?? 'running'))}
+                  </span>
+                )}
               </div>
             </div>
           </section>

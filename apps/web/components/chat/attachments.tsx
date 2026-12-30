@@ -132,7 +132,7 @@ export function AttachmentPicker({
             variant="ghost"
             type="button"
             size="icon-sm"
-            className="aw-action"
+            className="aw-action aw-composer-tool"
             aria-label="输入工具菜单"
             title="输入工具菜单"
           >

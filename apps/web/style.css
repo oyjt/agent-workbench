@@ -105,6 +105,15 @@
 @media (max-width: 767px) {
   input:not([type]), input[type="text"], input[type="search"], input[type="password"],
   input[type="url"], input[type="email"], input[type="number"], textarea { font-size:16px; }
+  /* 仅 Composer 的触发器收敛成图标；菜单选项保留真实文本、选中态及无障碍名称。 */
+  .aw-composer-toolbar { flex-wrap:nowrap; gap:0; }
+  .aw-composer-tool { flex:none; width:44px; min-width:44px; height:44px; min-height:44px; padding:0; gap:0; justify-content:center; }
+  .aw-composer-tool[data-slot="select-trigger"] > svg:last-child,
+  .aw-composer-select > [data-slot="select-value"] { display:none; }
+  .aw-composer-mode > [data-slot="select-value"], .aw-composer-mode > [data-slot="select-value"] > span { font-size:0; line-height:0; gap:0; }
+  .aw-composer-tool svg { width:18px; height:18px; }
+  .aw-composer-actions > button { width:44px; min-width:44px; height:44px; min-height:44px; }
+
 }
 @media (pointer: coarse) {
   .aw-trace > summary, .aw-run-event > summary { min-height:44px; align-content:center; }

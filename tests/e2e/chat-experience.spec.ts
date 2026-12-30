@@ -231,6 +231,9 @@ test('移动端自动续接期间刷新恢复真实进度，停止后不发起�
   await expect(page.locator('#send')).toHaveAccessibleName('放弃')
   const blocked = await authority(page, id)
   expect(blocked.state).toMatchObject({ id: run, status: 'paused', budgetReason: 'budget-unknown' })
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '发送补充消息', exact: true })).toHaveCount(0)
+
   expect(blocked.usage.calls.filter((call) => call.run === run)).toHaveLength(2)
   await evidence(page, 'auto-mobile-unknown-usage')
   page.once('dialog', (dialog) => dialog.accept())
