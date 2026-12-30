@@ -20,7 +20,7 @@
 - [阶段 E：任务提醒及真实渲染](research/runtime-refinement-e.md)
 - [阶段 F：已有能力与实证复核](research/runtime-refinement-f.md)
 - [阶段 G：范围与取舍](research/runtime-refinement-g.md)
-- [阶段 H：文档精简及最终验收](research/runtime-refinement-h.md)
+- [阶段 H：文档精简及最终验收](runtime-refinement-final-review.md)
 
 ### 高价值技术与验收证据
 
