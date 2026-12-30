@@ -264,6 +264,15 @@ function App() {
   const [hasSelection, setHasSelection] = useState(false)
   const cancelComposerSelection = useRef<() => void>(() => {})
   const composerInteraction = useRef(0)
+  const pendingCaret = useRef<
+    | {
+        session?: string
+        text: string
+        caret: number
+        interaction: number
+      }
+    | undefined
+  >(undefined)
   const [composing, setComposing] = useState(false)
   const [settingsRequest, setSettingsRequest] = useState<number>()
   const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
@@ -285,7 +294,16 @@ function App() {
   const openTasks = (status: TaskFilter['status'] = 'active') => {
     setExtension({ kind: 'tasks', seq: Date.now(), status })
   }
-  const taskPulse = useTaskPulse((status) => openTasks(status))
+  const taskPulse = useTaskPulse(
+    (status) => openTasks(status),
+    () => {
+      const session = currentRef.current
+      // 仅当前真实 Run ID，绝不从会话标题、列表位置或其它任务推测归属。
+      return busyRef.current && streamRun.current
+        ? streamRun.current
+        : (session?.state.id ?? session?.runs?.[0]?.id)
+    }
+  )
   const artifactDirty = useRef(false)
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
@@ -349,6 +367,23 @@ function App() {
     streamedApproval = useRef(false),
     currentRef = useRef<Session | null>(null),
     promptRef = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const request = pendingCaret.current
+    if (!request) return
+    pendingCaret.current = undefined
+    const input = promptRef.current
+    // controlled value 提交会将原生光标移至末尾；同次布局提交后恢复，避免迟到帧与 select 事件竞争。
+    if (
+      !composing &&
+      composerInteraction.current === request.interaction &&
+      currentRef.current?.id === request.session &&
+      draftRef.current.text === request.text &&
+      input?.value === request.text
+    ) {
+      input.focus()
+      input.setSelectionRange(request.caret, request.caret)
+    }
+  }, [prompt, caret, current?.id, composing])
   useLayoutEffect(() => {
     const input = promptRef.current
     if (!input) return
@@ -507,6 +542,7 @@ function App() {
   const select = useCallback(
     async (id: string, searchLocator?: string, approvalRun?: string) => {
       if (busyRef.current || !confirmArtifact()) return
+      pendingCaret.current = undefined
       cancelComposerSelection.current()
       artifactDirty.current = false
       setApprovalTarget(undefined)
@@ -589,6 +625,7 @@ function App() {
   }
   const newChat = useCallback(async () => {
     if (busyRef.current || createLock.current || !confirmArtifact()) return
+    pendingCaret.current = undefined
     cancelComposerSelection.current()
     createLock.current = true
     setCreating(true)
@@ -1306,21 +1343,14 @@ function App() {
     onCommand: runShortcut,
     onText: (text, nextCaret) => {
       draftRef.current = { ...draftRef.current, text }
+      pendingCaret.current = {
+        session: current?.id,
+        text,
+        caret: nextCaret,
+        interaction: composerInteraction.current,
+      }
       setPrompt(text)
       setCaret(nextCaret)
-      const session = current?.id
-      const interaction = composerInteraction.current
-      requestAnimationFrame(() => {
-        if (
-          composerInteraction.current === interaction &&
-          currentRef.current?.id === session &&
-          draftRef.current.text === text &&
-          promptRef.current?.value === text
-        ) {
-          promptRef.current.focus()
-          promptRef.current.setSelectionRange(nextCaret, nextCaret)
-        }
-      })
     },
   })
   cancelComposerSelection.current = shortcuts.cancelSelection
@@ -1561,6 +1591,7 @@ function App() {
   ])
 
   const submit = () => {
+    pendingCaret.current = undefined
     shortcuts.cancelSelection()
     const text = draftRef.current.text.trim(),
       files = draftRef.current.files
@@ -1893,6 +1924,20 @@ function App() {
         </div>
       </>
     ) : null
+  // 只为真实活动、未完成处理或更新失败保留侧栏入口；手动查看仍走 Composer 工具菜单。
+  const counts = taskPulse.pulse?.counts
+  const taskFilter = counts?.approval ? 'approval' : counts?.attention ? 'attention' : 'active'
+  const taskCount = counts?.approval || counts?.attention || counts?.running
+  const taskBadge = [
+    taskCount
+      ? (taskPulse.pulse?.truncated ? '≥' : '') +
+        taskCount +
+        (taskFilter === 'approval' ? ' 待审批' : taskFilter === 'attention' ? ' 需核实' : ' 运行中')
+      : '',
+    taskPulse.stale ? '待更新' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <SessionSidebar
@@ -1905,29 +1950,8 @@ function App() {
           setSearchArchived(false)
           setSearchOpen(true)
         }}
-        onTasks={() => openTasks(taskPulse.pulse?.counts.approval ? 'approval' : 'active')}
-        taskBadge={
-          taskPulse.pulse
-            ? [
-                taskPulse.pulse.counts.approval
-                  ? (taskPulse.pulse.truncated ? '≥' : '') +
-                    taskPulse.pulse.counts.approval +
-                    ' 待审批'
-                  : taskPulse.pulse.counts.running
-                    ? (taskPulse.pulse.truncated ? '≥' : '') +
-                      taskPulse.pulse.counts.running +
-                      ' 运行中'
-                    : taskPulse.pulse.counts.attention
-                      ? (taskPulse.pulse.truncated ? '≥' : '') +
-                        taskPulse.pulse.counts.attention +
-                        ' 需核实'
-                      : '',
-                taskPulse.stale ? '待更新' : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')
-            : undefined
-        }
+        onTasks={() => openTasks(taskFilter)}
+        taskBadge={taskBadge}
         footer={
           <ThemeManager
             extensionThemes={listing?.harness?.themes}
@@ -2615,6 +2639,7 @@ function App() {
                   aria-controls={shortcuts.visible ? 'composer-shortcut-options' : undefined}
                   aria-activedescendant={shortcuts.activeId}
                   onCompositionStart={() => {
+                    pendingCaret.current = undefined
                     composerInteraction.current++
                     shortcuts.cancelSelection()
                     setComposing(true)
@@ -2628,6 +2653,7 @@ function App() {
                     const next = e.currentTarget.selectionStart ?? e.currentTarget.value.length
                     const selected = next !== e.currentTarget.selectionEnd
                     if (next !== caret || selected !== hasSelection) {
+                      pendingCaret.current = undefined
                       composerInteraction.current++
                       shortcuts.cancelSelection()
                       setCaret(next)
@@ -2635,6 +2661,7 @@ function App() {
                     }
                   }}
                   onChange={(e) => {
+                    pendingCaret.current = undefined
                     composerInteraction.current++
                     shortcuts.cancelSelection()
                     draftRef.current = { ...draftRef.current, text: e.target.value }

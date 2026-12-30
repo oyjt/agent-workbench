@@ -33,7 +33,7 @@ test('@ 键盘选择真实文件、保存光标和草稿正文，普通发送只
     page.getByRole('button', { name: '移除附件 reference-fixture/index.ts' })
   ).toBeVisible()
   await expect(prompt).toHaveValue('分析  后续')
-  // 光标由实际 requestAnimationFrame 恢复；等待真实位置，不放宽期望值。
+  // controlled value 提交后实际恢复光标；等待真实位置，不放宽期望值。
   await expect.poll(() => prompt.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(3)
   expect(calls).toEqual([])
   await page.getByRole('button', { name: '发送消息' }).click()

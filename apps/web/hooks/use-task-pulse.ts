@@ -11,7 +11,10 @@ function notificationStatus(): BrowserReminderState {
       : 'off'
 }
 /** 页面内有限轮询，只有用户主动点击才申请浏览器权限；不启动后台服务或自动操作。 */
-export function useTaskPulse(onOpen: (status: TaskFilter['status']) => void) {
+export function useTaskPulse(
+  onOpen: (status: TaskFilter['status']) => void,
+  visibleRun: () => string | undefined
+) {
   const [pulse, setPulse] = useState<TaskPulse>()
   const [stale, setStale] = useState(false)
   const [reminders, setReminders] = useState<{ kind: ReminderKind; count: number }[]>([])
@@ -19,6 +22,8 @@ export function useTaskPulse(onOpen: (status: TaskFilter['status']) => void) {
   const browserRef = useRef<BrowserReminderState>(browserState)
   const openRef = useRef(onOpen)
   openRef.current = onOpen
+  const visibleRunRef = useRef(visibleRun)
+  visibleRunRef.current = visibleRun
   const notification = useRef<Notification | undefined>(undefined)
   const requestingPermission = useRef(false)
   useEffect(() => {
@@ -35,7 +40,12 @@ export function useTaskPulse(onOpen: (status: TaskFilter['status']) => void) {
         const next = await api<TaskPulse>('/api/tasks/pulse', undefined, abort.signal)
         if (abort.signal.aborted) return
         if (previous && next.observedAt < previous.observedAt) return
-        const changes = observeTaskPulse(previous, next, seen)
+        const changes = observeTaskPulse(
+          previous,
+          next,
+          seen,
+          document.visibilityState === 'visible' ? visibleRunRef.current() : undefined
+        )
         previous = next
         setPulse(next)
         setStale(false)

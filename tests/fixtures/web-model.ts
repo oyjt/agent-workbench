@@ -532,6 +532,9 @@ export async function startWebModel() {
                       '## Markdown 验证',
                       '**重点文字** 与中文。',
                       '',
+                      '- 第一项真实增量',
+                      '- 第二项真实增量',
+                      '',
                       '| 项目 | 状态 |',
                       '| --- | --- |',
                       '| 渲染 | 完成 |',
@@ -673,6 +676,15 @@ export async function startWebModel() {
             }) +
             '\n\n'
         )
+        // 真实 SSE 暂停在尚未闭合的代码围栏；浏览器必须展示真实部分输出而非最终快照。
+        if (
+          wantsMarkdown &&
+          delta &&
+          typeof delta === 'object' &&
+          'content' in delta &&
+          String(delta.content).includes('const result = 42')
+        )
+          await delay(1500)
       }
       if (
         body.stream_options?.include_usage === true &&
