@@ -6,7 +6,7 @@
 
 ## 1. 实证根因与边界
 
-详见[源码审查与实测数据](execution-reliability-preflight.md)。在基线真实本地 OpenAI Compatible HTTP/SSE fixture 中，相同用户输入、承诺一句 + 正常 stop + 完整 usage，模型调用一次、实际工具执行零次、无计划及配置验收，旧 Core 直接完成 Run。可确认的代码缺口是 **正常 stop 不证明实际目标已交付**，而基线缺省验收不能识别这类明确交付任务。
+详见[源码审查与实测数据](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/execution-reliability-preflight.md)。在基线真实本地 OpenAI Compatible HTTP/SSE fixture 中，相同用户输入、承诺一句 + 正常 stop + 完整 usage，模型调用一次、实际工具执行零次、无计划及配置验收，旧 Core 直接完成 Run。可确认的代码缺口是 **正常 stop 不证明实际目标已交付**，而基线缺省验收不能识别这类明确交付任务。
 
 基线实测慢首包 180ms 场景中 SDK 已 start，但文本增量在 224/265ms 才出现；仅 reasoning 不含文字；JSON 分段输入完整解析后才真正执行工具。这证明框架能解析本地真实协议，也说明前端通用提示和将参数就绪标为执行中不能反映真实活动。没有取得用户原始 Run ID、模型配置、真实 SSE 响应、代理日志或权限配置，因此不宣称该用户的线上暂停由模型、SDK、代理或 Web 的哪一方造成，也不把 fixture 时间当性能保证。
 

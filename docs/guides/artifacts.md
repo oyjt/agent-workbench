@@ -67,3 +67,5 @@ v0.9.0 顶部「文件与产物」面板同时显示实际附件及独立的文�
 - 生成依赖固定为 PDFKit 0.21.0、fontkit 3.1.1（验证字体覆盖）、docx 9.21.0、write-excel-file 4.1.23；仅服务端按需加载。docx 内部依赖 @types/node 26，项目直接 Node 类型仍为 22；支持既有 Node 22/24/26 LTS/兼容测试矩阵。
 
 验证使用真实生成文件及独立解析（PDF 含 ASCII、配置 Noto TTC 时验证实际中文，DOCX/XLSX 含中文内容），真实 SDK 审批、SQLite 重开恢复、拒绝与未知副作用保护；Chromium 通过本地 HTTP SDK fixture 加载技能、批准生成、下载各格式并比对字节哈希/解析内容。无在线付费模型调用。
+
+拟议与实际 Diff、前后 SHA 用于版本校验与审查，并非完整原字节备份或通用文件回退。不会自动 rollback、覆盖用户未提交改动或撤销已发生的外部作用。[安全评估](../research/runtime-refinement-g.md)。
