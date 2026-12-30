@@ -7,7 +7,7 @@ test('Agent 预设设置、新会话绑定、首选模型和工具真实限制',
   await page.goto('/')
   await freshBrowserSession(page)
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: 'Agent 预设' }).click()
+  await page.getByRole('tab', { name: 'Agent 预设' }).click()
   await chooseOption(page.getByLabel('编辑 Agent 预设'), 'research')
   await page.getByLabel('预设提示词').fill('真实研究预设')
   const preferred = page.getByLabel('预设首选模型')
