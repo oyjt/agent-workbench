@@ -36,7 +36,14 @@ import {
   type ToolDelta,
 } from '../agent/metrics.ts'
 import type { RequestContextEstimate } from '@agent-workbench/protocol/context'
-import type { ContextChange } from '../agent/context-snapshot.ts'
+import {
+  archiveEntryBytes,
+  archiveSessionBytes,
+  archiveReadBytes,
+  eligibleArchiveOutput,
+  utf8Prefix,
+  type ContextChange,
+} from '../agent/context-snapshot.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { questionSchema, validateAnswer } from '@agent-workbench/protocol/question'
 import { refreshReasoningTiming, refreshHistorySources } from './history-event-refresh.ts'
@@ -2308,27 +2315,187 @@ export class AppStore {
         })),
     }
   }
-  archiveContext(session: string, value: unknown) {
+  private archiveContextInTransaction(session: string, value: unknown): string | undefined {
     const body = JSON.stringify(value)
-    if (!body || body.length > 1_000_000) throw Error('归档数据超出安全上限')
+    if (!body || Buffer.byteLength(body) > archiveEntryBytes) return undefined
     const id = stableHash(value)
+    const prior = this.db
+      .prepare('SELECT content FROM context_archives WHERE session=? AND id=?')
+      .get(session, id)
+    if (prior) {
+      if (prior.content !== body) throw Error('归档内容校验失败')
+      return id
+    }
+    const used = Number(
+      this.db
+        .prepare(
+          'SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) AS bytes FROM context_archives WHERE session=?'
+        )
+        .get(session)?.bytes
+    )
+    if (used + Buffer.byteLength(body) > archiveSessionBytes) return undefined
     this.db
-      .prepare('INSERT OR IGNORE INTO context_archives(session,id,content) VALUES(?,?,?)')
+      .prepare('INSERT INTO context_archives(session,id,content) VALUES(?,?,?)')
       .run(session, id, body)
     return id
   }
-  readContextArchive(session: string, id: string, offset = 0) {
+  archiveContext(session: string, value: unknown) {
+    return this.transaction(() => {
+      const id = this.archiveContextInTransaction(session, value)
+      if (!id) throw Error('归档数据超出安全上限')
+      return id
+    })
+  }
+  /** 当前执行尝试必须持有 Run，归档只能来自其已落地的唯一真实工具调用与结果。 */
+  archiveToolOutputs(
+    run: ChatRun,
+    candidates: readonly { callId: string; tool: string; output: unknown }[]
+  ) {
+    return this.transaction(() => {
+      this.ownAttempt(run)
+      const row = this.db.prepare('SELECT session,messages FROM chat_runs WHERE id=?').get(run.id)
+      if (!row || row.session !== run.session) throw Error('归档会话不匹配')
+      if (candidates.length > 32) throw Error('归档候选超出安全上限')
+      const candidateCounts = new Map<string, number>()
+      for (const item of candidates)
+        candidateCounts.set(item.callId, (candidateCounts.get(item.callId) ?? 0) + 1)
+      const raw = decodeMessages(row.messages)
+      const calls = new Map<string, { index: number; tool: string }[]>()
+      const results = new Map<string, { index: number; tool: string; output: unknown }[]>()
+      const wanted = new Set(candidates.map((item) => item.callId))
+      for (let index = 0; index < raw.length; index++) {
+        const message = raw[index]
+        if (!Array.isArray(message.content)) continue
+        for (const part of message.content) {
+          if (part.type === 'tool-call' && wanted.has(part.toolCallId)) {
+            const entries = calls.get(part.toolCallId) ?? []
+            entries.push({
+              index: message.role === 'assistant' && !part.providerExecuted ? index : -1,
+              tool: part.toolName,
+            })
+            calls.set(part.toolCallId, entries)
+          }
+          if (part.type === 'tool-result' && wanted.has(part.toolCallId)) {
+            const entries = results.get(part.toolCallId) ?? []
+            entries.push({
+              index: message.role === 'tool' ? index : -1,
+              tool: part.toolName,
+              output: part.output,
+            })
+            results.set(part.toolCallId, entries)
+          }
+        }
+      }
+      const archived = new Map<string, string>()
+      const boundary = this.deliveryUserIndex(run.id)
+      for (const { callId, tool, output } of candidates) {
+        if (candidateCounts.get(callId) !== 1) continue
+        if (!/^[a-zA-Z0-9_.:-]{1,200}$/.test(callId) || !/^[a-zA-Z0-9_.-]{1,128}$/.test(tool))
+          continue
+        const pairedCalls = calls.get(callId),
+          pairedResults = results.get(callId)
+        if (pairedCalls?.length !== 1 || pairedResults?.length !== 1) continue
+        const call = pairedCalls[0],
+          result = pairedResults[0]
+        if (
+          call.index < 0 ||
+          result.index <= call.index ||
+          call.tool !== tool ||
+          result.tool !== tool
+        )
+          continue
+        if (!eligibleArchiveOutput(tool, output)) continue
+        const value = output as { type?: string; value?: { truncated?: unknown } }
+        if (!value || (value.type !== 'text' && value.type !== 'json')) continue
+        const body = JSON.stringify(output),
+          id = stableHash(output)
+        if (stableHash(result.output) !== id || Buffer.byteLength(body) > archiveEntryBytes)
+          continue
+        const recorded = this.db
+          .prepare(
+            "SELECT 1 FROM run_events e JOIN chat_runs r ON r.id=e.run WHERE r.session=? AND e.type='context.archived' AND json_extract(e.data,'$.id')=? AND json_extract(e.data,'$.callId')=? AND json_extract(e.data,'$.tool')=? LIMIT 1"
+          )
+          .get(run.session, id, callId, tool)
+        if (recorded) {
+          const existing = this.db
+            .prepare('SELECT content FROM context_archives WHERE session=? AND id=?')
+            .get(run.session, id)
+          if (existing?.content === body) archived.set(callId, id)
+          continue
+        }
+        // 导入/分支和未完成工具不能冒充本轮来源；再次恢复也需要原有实际执行证据。
+        if (call.index <= boundary) continue
+        const timings = this.db
+          .prepare('SELECT tool,status FROM tool_timings WHERE run=? AND call_id=?')
+          .all(run.id, callId)
+        if (timings.length !== 1 || timings[0].tool !== tool || timings[0].status !== 'completed')
+          continue
+        const effect = this.db
+          .prepare('SELECT tool,status FROM effects WHERE run=? AND call_id=?')
+          .get(run.id, callId)
+        if (effect && (effect.tool !== tool || effect.status !== 'done')) continue
+        if (!this.archiveContextInTransaction(run.session, output)) continue
+        this.event(run.id, 'context.archived', {
+          id,
+          callId,
+          tool,
+          bytes: Buffer.byteLength(body),
+          contentType: value.type,
+          upstreamTruncated:
+            value.value?.truncated === true
+              ? 'yes'
+              : value.value?.truncated === false
+                ? 'no'
+                : 'unknown',
+          attempt: run.attempts,
+        })
+        archived.set(callId, id)
+      }
+      return archived
+    })
+  }
+  readContextArchive(session: string, id: string, offset = 0, query?: string) {
     const row = this.db
       .prepare('SELECT content FROM context_archives WHERE session=? AND id=?')
       .get(session, id)
     if (!row) throw Error('当前会话无此归档')
     const content = String(row.content)
+    if (createHash('sha256').update(content).digest('hex') !== id) throw Error('归档内容校验失败')
+    if (
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset > content.length ||
+      (offset > 0 &&
+        offset < content.length &&
+        /[\uDC00-\uDFFF]/.test(content[offset]) &&
+        /[\uD800-\uDBFF]/.test(content[offset - 1]))
+    )
+      throw Error('无效归档读取位置')
+    if (
+      query !== undefined &&
+      (!query.length || query.length > 200 || /[\uD800-\uDFFF]/u.test(query))
+    )
+      throw Error('无效归档查询')
+    const start = query === undefined ? offset : content.indexOf(query, offset)
+    if (start === -1)
+      return {
+        id,
+        offset,
+        text: '',
+        nextOffset: null,
+        totalChars: content.length,
+        totalBytes: Buffer.byteLength(content),
+        matched: false,
+      }
+    const text = utf8Prefix(content.slice(start), archiveReadBytes)
     return {
       id,
-      offset,
-      text: content.slice(offset, offset + 4000),
-      nextOffset: offset + 4000 < content.length ? offset + 4000 : null,
+      offset: start,
+      text,
+      nextOffset: start + text.length < content.length ? start + text.length : null,
       totalChars: content.length,
+      totalBytes: Buffer.byteLength(content),
+      ...(query === undefined ? {} : { matched: true }),
     }
   }
   contextSnapshot(session: string) {
@@ -2377,7 +2544,8 @@ export class AppStore {
       this.assertContextCompactable(session)
       if (stableHash(this.history(session)) !== stableHash(raw))
         throw Error('会话历史已经更新，压缩未提交')
-      for (const archive of archives) this.archiveContext(session, archive)
+      for (const archive of archives)
+        if (!this.archiveContextInTransaction(session, archive)) throw Error('归档数据超出安全上限')
       this.db
         .prepare(
           'INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages'

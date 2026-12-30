@@ -31,7 +31,12 @@ import { captureGitBaseline, captureGitLatest } from '../storage/git.ts'
 import { workspaceWritePreview } from '../workspace/file-changes.ts'
 import { guardedTools } from '../tools/effect-guard.ts'
 import { ContextLimitError, contextChars, estimatedContextTokens } from './context.ts'
-import { prepareContext, canReadContext, estimateRequestContext } from './context-snapshot.ts'
+import {
+  prepareContext,
+  canReadContext,
+  estimateRequestContext,
+  projectLargeToolResults,
+} from './context-snapshot.ts'
 import { metricConfig, normalizeUsage } from './metrics.ts'
 import { permission, registeredPermission } from '../policy/index.ts'
 import { configuredPreset, filterPresetTools } from '../presets/index.ts'
@@ -71,14 +76,16 @@ type ChatResult = {
 }
 function contextArchiveTool(store: AppStore, session: string) {
   return tool({
-    description: '只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset。',
+    description:
+      '只读取当前会话已归档的历史或工具输出；不执行原工具。输入归档 ID 和字符 offset，或用 query 在该归档内字面定位。',
     inputSchema: z
       .object({
         id: z.string().regex(/^[a-f0-9]{64}$/),
         offset: z.int().min(0).max(1_000_000).default(0),
+        query: z.string().min(1).max(200).optional(),
       })
       .strict(),
-    execute: ({ id, offset }) => store.readContextArchive(session, id, offset),
+    execute: ({ id, offset, query }) => store.readContextArchive(session, id, offset, query),
   })
 }
 // 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
@@ -338,15 +345,15 @@ export async function streamChat(
           : env.harness?.env
       )
       const tools = discovery.tools
+      const archiveAvailable =
+        !plain &&
+        !continuing &&
+        !options.child &&
+        discovery.active.includes('read_context') &&
+        !!guarded.read_context?.execute &&
+        canReadContext(env.policy, env.harness?.env, allowedTools)
       const initial = cacheHistory(
-        prepareContext(
-          store,
-          run,
-          !plain &&
-            !continuing &&
-            !options.child &&
-            canReadContext(env.policy, env.harness?.env, allowedTools)
-        ),
+        prepareContext(store, run, archiveAvailable),
         model,
         env.harness?.env
       )
@@ -494,12 +501,15 @@ export async function streamChat(
                   },
                 }
               : {}
-          // 默认不自动压缩；超出预算安全暂停，原始检查点不变。
+          // 只归档已持久化的大型普通工具返回值；原始检查点与执行账本不变。
           if (blocked) throw blocked
           active.throwIfAborted()
           remaining()
-          if (contextChars(messages) > budget) throw new ContextLimitError()
-          return nativeOptions
+          const projected = archiveAvailable
+            ? projectLargeToolResults(store, run, messages)
+            : messages
+          if (contextChars(projected) > budget) throw new ContextLimitError()
+          return { ...nativeOptions, ...(projected !== messages ? { messages: projected } : {}) }
         },
         onStepEnd: (event) => {
           // length 的 SDK 当前末段可能包含未经执行的调用；仅在最终安全事务提交。

@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import type { Session } from '@agent-workbench/protocol/api'
+import type { RunEvent } from '@agent-workbench/protocol/run'
 
 test('分页长历史、稳定锚点、切换还原、搜索真实旧消息与按需读取工具结果', async ({ page }) => {
   const imported = await page.request.post('/api/sessions/import?view=page', {
@@ -75,7 +76,27 @@ test('分页长历史、稳定锚点、切换还原、搜索真实旧消息与�
   expect(initialDetails.filter((url) => url.includes('/history-output?'))).toHaveLength(0)
   await calls.locator('summary').click()
   await expect(calls).toContainText('真实工具输出标记')
+  await expect(calls).toContainText('真实归档尾部标记')
   expect(initialDetails.filter((url) => url.includes('/history-output?'))).toHaveLength(1)
   const actual = (await (await page.request.get('/api/sessions/' + id)).json()) as Session
   expect(actual.history.length).toBeGreaterThan(120)
+  const run = actual.runs?.[0]
+  expect(run?.status).toBe('completed')
+  const response = await page.request.get(`/api/sessions/${id}/runs/${run!.id}/events`)
+  expect(response.ok()).toBe(true)
+  const events = (await response.json()) as RunEvent[]
+  const archived = events.filter((event) => event.type === 'context.archived')
+  expect(archived).toHaveLength(1)
+  expect(archived[0]?.data).toMatchObject({ tool: 'read_file', bytes: expect.any(Number) })
+  expect((archived[0]?.data as { bytes: number }).bytes).toBeGreaterThan(16 * 1024)
+  expect(JSON.stringify(archived)).not.toContain('真实归档尾部标记')
+  await calls.locator('summary').click()
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  const archiveEvent = page.getByText('工具完整返回值已归档', { exact: true })
+  await expect(archiveEvent).toHaveCount(1)
+  await archiveEvent.scrollIntoViewIfNeeded()
+  if (process.env.AW_SCREENSHOTS) {
+    mkdirSync(process.env.AW_SCREENSHOTS, { recursive: true })
+    await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/runtime-c-file-archive.png' })
+  }
 })

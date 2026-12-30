@@ -33,6 +33,7 @@ const labels: Record<string, [string, Tone]> = {
   'run.cancelled': ['运行取消', 'warning'],
   'model.started': ['模型调用开始', 'neutral'],
   'model.finished': ['模型调用结束', 'neutral'],
+  'context.archived': ['工具完整返回值已归档', 'neutral'],
   'model.rejected': ['模型请求被拒绝', 'warning'],
   'tool.checkpoint': ['工具检查点', 'neutral'],
   'model.response': ['模型响应', 'neutral'],
@@ -217,6 +218,30 @@ export function timelineItem(event: RunEvent): TimelineItem {
       '供应商执行工具 ' + count(d.providerToolCount),
       '无效工具 ' + count(d.invalidToolCount),
     ].join(' · ')
+  if (event.type === 'context.archived') {
+    const bytes =
+      typeof d.bytes === 'number' &&
+      Number.isSafeInteger(d.bytes) &&
+      d.bytes >= 0 &&
+      d.bytes <= 1_000_000
+        ? d.bytes
+        : undefined
+    const id = typeof d.id === 'string' && /^[a-f0-9]{64}$/.test(d.id) ? d.id : undefined
+    const tool =
+      typeof d.tool === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(d.tool)
+        ? toolLabel(d.tool)
+        : '工具'
+    const truncated =
+      d.upstreamTruncated === 'yes' ? '是' : d.upstreamTruncated === 'no' ? '否' : '未知'
+    detail = [
+      tool,
+      bytes === undefined ? '大小未确认' : `${Math.ceil(bytes / 1024)} KiB`,
+      '上游截断：' + truncated,
+      id ? '归档 ' + id.slice(0, 12) : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (event.type === 'run.activity') {
     const observed = runActivitySchema.safeParse(d)
     if (observed.success && observed.data.run === event.run)

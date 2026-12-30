@@ -15,7 +15,7 @@ await writeFile(join(dir, 'reference-fixture', 'queue.txt'), 'reference-queue-v1
 
 await writeFile(
   join(dir, 'history-large.txt'),
-  '真实工具输出标记\n' + 'history payload line\n'.repeat(700)
+  '真实工具输出标记\n' + 'history payload line\n'.repeat(3000) + '真实归档尾部标记'
 )
 const provider = await startWebModel()
 const profiles = join(dir, 'models.json')
