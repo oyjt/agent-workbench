@@ -561,7 +561,8 @@ export const Message = memo(function Message({
           </div>
         )}
         <p
-          role="status"
+          aria-live="polite"
+          aria-atomic="true"
           className={copyStatus === 'failed' ? 'mt-1 text-xs text-error' : 'sr-only'}
         >
           {copyStatus === 'copied'
