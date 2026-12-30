@@ -154,11 +154,27 @@ test('真实全局待审批和跨会话完成提醒，当前可见完成不重�
 test('浏览器拒绝权限仍有页面内提醒；移动端深色无横向溢出', async ({ page, context }) => {
   const cdp = await context.newCDPSession(page)
   const origin = new URL(test.info().project.use.baseURL!).origin
+  const { targetInfo } = await cdp.send('Target.getTargetInfo')
+  const browserContextId = targetInfo.browserContextId
+  expect(browserContextId).toBeTruthy()
+  // 默认 CDP context 并非 Playwright 为此测试创建的隔离 context。
   await cdp.send('Browser.setPermission', {
     permission: { name: 'notifications' },
     setting: 'denied',
     origin,
+    browserContextId,
   })
+  // 先在真实同源页面核实权限，避免将 headless 的默认 denied 当作已设置的浏览器策略。
+  // 只读脉搏页不初始化工作台，应用随后首次加载即可看到真实权限。
+  await page.goto('/api/tasks/pulse')
+  await expect
+    .poll(() =>
+      page.evaluate(async () => ({
+        notification: Notification.permission,
+        permission: (await navigator.permissions.query({ name: 'notifications' })).state,
+      }))
+    )
+    .toEqual({ notification: 'denied', permission: 'denied' })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
   const seeded = page.waitForResponse((r) => r.url().endsWith('/api/tasks/pulse') && r.ok())

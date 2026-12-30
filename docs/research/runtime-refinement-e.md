@@ -42,3 +42,11 @@
 | 真实截图、性能原始数据 | 同会话/跨会话/后台 Job/审批/状态失败与恢复、深色手机、实际 Markdown中间态及最终，4规模前后各3样本 |
 
 Git 精确 push/PR 与独立 main CI 结果随最终交付提供。
+
+### 合并后 CI 的补充验收
+
+E #31 初始 push/PR 6/6成功并合并至 `16315f2b2952cf61d23827d3fa154dc7be437c10`。独立 main [CI 52783204666](https://github.com/oyjt/agent-workbench/actions/runs/52783204666) 的24.x真实浏览器移动端权限拒绝检查失败（62/63），其他矩阵通过。未把分支绿灯当作 main 已绿，也未放宽测试。
+
+真实 Chromium 158 loopback CDP 探针：目标 Playwright 隔离 browserContextId 存在；本地 headless 默认 Notification.permission=denied 但原生 Permissions API state=prompt；之前 Browser.setPermission 不指定 context 仍 prompt；显式设置实际 context ID 后 state=denied 且刷新仍 denied。因此原测试不能可靠证明真正当前上下文被拒绝。只补既有测试 fixture：Target.getTargetInfo 获取真实 browserContextId，在实际同源只读脉搏页核实 Notification.permission 和 Permissions API 均 denied，再进入工作台。保留原实际界面拒绝状态、页面内跨会话完成提醒、深色移动布局的全部严格断言；不伪造浏览器授权、不改生产通知hook或协议。真实定向通知3/3，拒绝权限重复5/5，核心相关8/8，格式/Lint/类型/Web构建通过。补充全量回归及独立PR/合并证据随交付记录。
+
+补充源码最终本机完整 `pnpm check`（46文件224/224、format/typecheck/lint/build）绿，`pnpm eval` 9/9，实 Chromium `pnpm test:e2e` 63/63，原断言及新增真实授权检查均通过。生产代码、配置与锁文件未变化。
