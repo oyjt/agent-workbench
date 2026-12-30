@@ -144,7 +144,7 @@ test('审批阻断自动队列；当前产物前进后仍手动发送排队中�
   await page.getByRole('button', { name: original.name, exact: true }).click()
   await page.getByRole('button', { name: '引用 v1 到输入框' }).click()
   await prompt.fill('排队历史产物验证')
-  await page.getByRole('button', { name: '加入队列' }).click()
+  await page.getByRole('button', { name: '发送补充消息', exact: true }).click()
   const queue = page.getByRole('region', { name: '待发送队列' })
   await expect(queue).toContainText('产物版本 v1')
   await expect(page.getByRole('radio', { name: '方案 B' })).toBeVisible({ timeout: 15000 })

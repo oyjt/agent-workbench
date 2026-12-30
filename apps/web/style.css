@@ -13,9 +13,14 @@
  --color-background:var(--background);--color-foreground:var(--foreground);--color-card:var(--card);
  --color-card-foreground:var(--foreground);--color-primary:var(--primary);--color-primary-foreground:var(--primary-foreground);
  --color-accent:var(--accent);--color-accent-foreground:var(--foreground);--color-border:var(--border);
- --color-input:var(--border);--color-ring:var(--primary);--color-muted:var(--muted);--color-muted-foreground:var(--muted-foreground);
+ --color-input:var(--border);--color-ring:var(--primary);--color-muted:var(--muted);
+ --color-muted-foreground:color-mix(in srgb,var(--muted-foreground) 82%,var(--foreground));
  --color-secondary:var(--muted);--color-secondary-foreground:var(--foreground);--color-destructive:var(--error);
- --color-success:var(--success);--color-warning:var(--warning);--color-error:var(--error);--color-sidebar:var(--sidebar);
+ /* 仅派生呈现角色；保留用户选择的原始主题色及22个持久化字段。 */
+ --color-success:color-mix(in srgb,var(--success) 82%,var(--foreground));
+ --color-warning:color-mix(in srgb,var(--warning) 68%,var(--foreground));
+ --color-error:color-mix(in srgb,var(--error) 90%,var(--foreground));--color-sidebar:var(--sidebar);
+ --text-ui-caption:13px;--text-ui-caption--line-height:18px;
  --color-message:var(--message);--color-tool:var(--tool);--color-code:var(--code);--color-code-foreground:var(--code-foreground);
  --color-diff-add:var(--diff-add);--color-diff-remove:var(--diff-remove);
  --color-syntax-keyword:var(--syntax-keyword);--color-syntax-string:var(--syntax-string);--color-syntax-comment:var(--syntax-comment);
@@ -90,10 +95,28 @@
   summary { cursor: pointer; border-radius: var(--radius-sm); }
   summary:hover { color: var(--foreground); }
   input[type="color"] { cursor: pointer; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--background); padding: 2px; }
-  input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
+  input::placeholder, textarea::placeholder { color: color-mix(in srgb,var(--muted-foreground) 82%,var(--foreground)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
+}
+
+/* 仅可编辑控件使用移动端安全字号；正文仍维持独立阅读尺度。 */
+@media (max-width: 767px) {
+  input:not([type]), input[type="text"], input[type="search"], input[type="password"],
+  input[type="url"], input[type="email"], input[type="number"], textarea { font-size:16px; }
+  /* 仅 Composer 的触发器收敛成图标；菜单选项保留真实文本、选中态及无障碍名称。 */
+  .aw-composer-toolbar { flex-wrap:nowrap; gap:0; }
+  .aw-composer-tool { flex:none; width:44px; min-width:44px; height:44px; min-height:44px; padding:0; gap:0; justify-content:center; }
+  .aw-composer-tool[data-slot="select-trigger"] > svg:last-child,
+  .aw-composer-select > [data-slot="select-value"] { display:none; }
+  .aw-composer-mode > [data-slot="select-value"], .aw-composer-mode > [data-slot="select-value"] > span { font-size:0; line-height:0; gap:0; }
+  .aw-composer-tool svg { width:18px; height:18px; }
+  .aw-composer-actions > button { width:44px; min-width:44px; height:44px; min-height:44px; }
+
+}
+@media (pointer: coarse) {
+  .aw-trace > summary, .aw-run-event > summary { min-height:44px; align-content:center; }
 }
 
 @media (max-width: 480px) { .aw-message-list > .aw-trace { margin-inline-start: 0; } }
@@ -101,6 +124,6 @@
 /* Streamdown 保留流式表格、复制与下载，仅对齐 Table 的视觉 token。 */
 .aw-message-text [data-streamdown="table"] { border-color:var(--border); }
 .aw-message-text [data-streamdown="table-header"] { background:var(--muted); }
-.aw-message-text [data-streamdown="table-header-cell"] { color:var(--muted-foreground); font-weight:500; padding: 10px 12px; }
+.aw-message-text [data-streamdown="table-header-cell"] { color:color-mix(in srgb,var(--muted-foreground) 82%,var(--foreground)); font-weight:500; padding: 10px 12px; }
 .aw-message-text [data-streamdown="table-cell"] { padding: 10px 12px; }
 .aw-message-text [data-streamdown="table-row"]:hover { background:color-mix(in srgb,var(--muted) 50%, transparent); }

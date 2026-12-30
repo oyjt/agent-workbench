@@ -20,7 +20,7 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
   await expect(page.getByText('artifact_create', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '工具与扩展', exact: true }).click()
+  await page.getByRole('tab', { name: '工具与扩展', exact: true }).click()
   await expect(page.getByLabel('搜索服务')).toHaveAttribute('data-value', 'native')
   await page.getByRole('button', { name: '检查模型能力' }).click()
   await expect(page.getByText(/未识别当前默认模型的原生搜索能力/)).toBeVisible()

@@ -33,7 +33,7 @@
 - 记忆修改须用户显式确认、同冻结 scope、事务版本校验；模型只读检索。任务中心仅索引 Core 的真实状态和审批，不启动或重放任务。预设只限定当前新会话的已注册模型、技能、工具及资源上限，不能绕开启动策略、现有审批及隔离；已绑定的会话配置变化只读，不做迁移或备份。
 
 - v1.0 P0：真实模型评测及模型诊断必须显式确认可能计费，遵守实际策略及预算，不默认进入 CI；测试只用本地 fixture，无原凭据日志。手动 Compact 只替换已完成可读归档工具结果，原始历史、约束、决定、Run、审批与 effect 账本不变，不默认自动压缩。
-- 待发送队列仅当前页，使用真实服务器 Run ID 和 SQLite CAS 核实安全完成，编辑/停止/审批/未知结果不可自动执行，禁止注入在途工具链。真实二进制产物只通过有界结构化工具和独立验证入库，不能用文本冒充、执行任意模板或暴露宿主路径。
+- 待发送队列仅当前页，使用真实服务器 Run ID 和 SQLite CAS 核实安全完成，编辑/停止/审批/未知结果不可自动执行，禁止注入在途工具链。Composer 仅一个圆形主按钮，合法补充草稿通过发送箭头存入待发队列，原任务操作保留于下方状态行；无独立加入队列按钮。等待审批、结果待核实、归档/只读禁止提交新任务，暂停稿仅人工待发，必须放弃的状态不得恢复。窄屏工具采用可访问图标名称和 ≥44px 触控区，保留完整菜单；不得为此新增状态机、依赖或改变 Runtime。真实二进制产物只通过有界结构化工具和独立验证入库，不能用文本冒充、执行任意模板或暴露宿主路径。
 
 
 - 受管 MCP/Skills 安装仅允许本地可信清单及单个有界 SKILL.md 文本；变更要显式确认且核对内容摘要与版本。暂存与启动快照分离，不热加载、不执行安装脚本、不修改外部配置；重启实际校验失败回退外部配置，原会话不能获得新增权限。
@@ -59,5 +59,5 @@
 
 ## Web UI 组件约定
 
-- 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
-- 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。
+- 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible、Tooltip（必要的纯图标操作）。现有 Radix/new-york、esbuild + Tailwind CLI、Streamdown 和局部状态保持；避免全量 preset 改写或重复运行状态框架。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
+- 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出，包括移动覆盖层跨断点解除 inert。条件确认不得因迁移成异步弹窗而失去原子目标保护。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。

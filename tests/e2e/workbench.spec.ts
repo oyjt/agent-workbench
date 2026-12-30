@@ -233,7 +233,7 @@ test('会话搜索、重命名、置顶、分支、归档、导入和导出', as
     page.locator('#sidebar').getByRole('button', { name: '导入会话', exact: true })
   ).toHaveCount(0)
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '会话数据', exact: true }).click()
+  await page.getByRole('tab', { name: '会话数据', exact: true }).click()
   await page.getByLabel('导入会话文件').setInputFiles({
     name: 'transcript.json',
     mimeType: 'application/json',
@@ -272,7 +272,7 @@ test('真实设置保存新的模型和只读工作区，选择后创建运行�
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15000 })
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '工作区与权限', exact: true }).click()
+  await page.getByRole('tab', { name: '工作区与权限', exact: true }).click()
   await page.getByRole('button', { name: '添加工作区' }).click()
   await page.getByRole('textbox', { name: '工作区名称 2' }).fill('只读项目')
   await page.getByRole('textbox', { name: '工作区路径 2' }).fill(originalRoot)

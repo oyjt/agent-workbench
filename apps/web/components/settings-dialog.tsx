@@ -3,7 +3,15 @@ import { SelectField, SelectOption } from './ui/select-field.tsx'
 import { Textarea } from './ui/textarea.tsx'
 import { Checkbox } from './ui/checkbox.tsx'
 import { Input } from './ui/input.tsx'
-import { useRef, useState, useEffect, type ReactNode } from 'react'
+import {
+  cloneElement,
+  useId,
+  useRef,
+  useState,
+  useEffect,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { FileUp, Plus, Settings2, Trash2 } from 'lucide-react'
 import {
   type ModelSetting,
@@ -16,6 +24,8 @@ import {
 import type { SearchSettings } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs.tsx'
+import { Tooltip } from './ui/tooltip.tsx'
 import { ModelDiagnostics } from './model-diagnostics.tsx'
 import {
   Dialog,
@@ -26,14 +36,43 @@ import {
 } from './ui/dialog.tsx'
 
 const inputClass = 'mt-1'
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({
+  label,
+  help,
+  children,
+}: {
+  label: string
+  help?: string
+  children: ReactElement<{ id?: string; 'aria-describedby'?: string }>
+}) {
+  const generatedId = useId()
+  const id = children.props.id ?? generatedId
+  const description = [children.props['aria-describedby'], help ? id + '-help' : undefined]
+    .filter(Boolean)
+    .join(' ')
   return (
-    <Label className="block text-xs font-medium text-foreground">
-      {label}
-      {children}
-    </Label>
+    <div className="block text-xs text-foreground">
+      <Label htmlFor={id} className="block text-xs font-medium">
+        {label}
+      </Label>
+      {cloneElement(children, { id, 'aria-describedby': description || undefined })}
+      {help && (
+        <p id={id + '-help'} className="mt-1 leading-relaxed text-muted-foreground">
+          {help}
+        </p>
+      )}
+    </div>
   )
 }
+const categories = [
+  ['models', '模型供应商'],
+  ['workspaces', '工作区与权限'],
+  ['search', '工具与扩展'],
+  ['presets', 'Agent 预设'],
+  ['appearance', '外观'],
+  ['data', '会话数据'],
+] as const
+type SettingsTab = (typeof categories)[number][0]
 export function SettingsDialog({
   onSaved,
   onImport,
@@ -61,9 +100,7 @@ export function SettingsDialog({
     [settings, setSettings] = useState<Settings>()
   const [savedSettings, setSavedSettings] = useState<Settings>()
   const [diagnosticProfile, setDiagnosticProfile] = useState<ModelSetting>()
-  const [tab, setTab] = useState<
-      'models' | 'workspaces' | 'search' | 'presets' | 'data' | 'appearance'
-    >('models'),
+  const [tab, setTab] = useState<SettingsTab>('models'),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   useEffect(() => {
@@ -72,6 +109,13 @@ export function SettingsDialog({
       setOpen(true)
     } else if (tab === 'appearance') setOpen(false)
   }, [appearanceOpen])
+  const [wide, setWide] = useState(() => matchMedia('(min-width: 640px)').matches)
+  useEffect(() => {
+    const media = matchMedia('(min-width: 640px)')
+    const change = () => setWide(media.matches)
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [])
   const close = () => {
     setOpen(false)
     setDiagnosticProfile(undefined)
@@ -84,6 +128,7 @@ export function SettingsDialog({
       onAppearanceClose()
       void show()
     }
+    if (next === 'search') setTestResult('')
     setTab(next)
   }
   const upload = useRef<HTMLInputElement>(null)
@@ -213,71 +258,39 @@ export function SettingsDialog({
           <DialogDescription className="sr-only">
             修改模型与工作区设置不会改变已有会话权限。
           </DialogDescription>
-          <div className="flex min-h-0 flex-1 flex-col gap-4 sm:flex-row">
-            <div
-              role="group"
+          <Tabs
+            value={tab}
+            onValueChange={(next) => selectTab(next as SettingsTab)}
+            orientation={wide ? 'vertical' : 'horizontal'}
+            activationMode="manual"
+            className="min-h-0 flex-1 gap-4 sm:flex-row"
+          >
+            <TabsList
               aria-label="设置分类"
-              className="grid shrink-0 grid-cols-3 gap-1 sm:flex sm:w-44 sm:flex-col"
+              className="grid h-auto w-full shrink-0 grid-cols-3 gap-1 bg-transparent p-0 sm:flex sm:w-44 sm:flex-col"
             >
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'models' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'models'}
-                onClick={() => selectTab('models')}
-              >
-                模型供应商
-              </Button>
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'workspaces' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'workspaces'}
-                onClick={() => selectTab('workspaces')}
-              >
-                工作区与权限
-              </Button>
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'search' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'search'}
-                onClick={() => {
-                  selectTab('search')
-                  setTestResult('')
-                }}
-              >
-                工具与扩展
-              </Button>
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'presets' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'presets'}
-                onClick={() => selectTab('presets')}
-              >
-                Agent 预设
-              </Button>
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'appearance' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'appearance'}
-                onClick={() => selectTab('appearance')}
-              >
-                外观
-              </Button>
-              <Button
-                size="sm"
-                className="justify-center px-1.5 text-xs sm:justify-start sm:px-3 sm:text-sm"
-                variant={tab === 'data' ? 'secondary' : 'ghost'}
-                aria-pressed={tab === 'data'}
-                onClick={() => selectTab('data')}
-              >
-                会话数据
-              </Button>
-            </div>
-            <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-1 sm:px-2">
+              {categories.map(([id, label]) => (
+                <TabsTrigger
+                  key={id}
+                  value={id}
+                  disabled={busy}
+                  className="h-8 min-w-0 justify-center px-1.5 text-xs data-[state=active]:bg-secondary data-[state=active]:text-secondary-foreground data-[state=active]:shadow-none sm:w-full sm:justify-start sm:px-3 sm:text-sm"
+                >
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <TabsContent
+              key={tab}
+              value={tab}
+              className="min-h-0 min-w-0 space-y-4 overflow-y-auto pr-1 focus-visible:ring-2 focus-visible:ring-ring sm:px-2"
+              aria-busy={busy}
+            >
+              {busy && !settings && tab !== 'appearance' && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  正在读取设置…
+                </p>
+              )}
               {tab === 'appearance' && appearance}
               {error && (
                 <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">
@@ -436,28 +449,30 @@ export function SettingsDialog({
                           >
                             能力诊断
                           </Button>
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={'移除模型 ' + (index + 1)}
-                            disabled={settings.models.profiles.length < 2}
-                            onClick={() => {
-                              const profiles = settings.models.profiles.filter(
-                                (_, i) => i !== index
-                              )
-                              setSettings({
-                                ...settings,
-                                models: {
-                                  default: profiles.some((p) => p.id === settings.models.default)
-                                    ? settings.models.default
-                                    : profiles[0].id,
-                                  profiles,
-                                },
-                              })
-                            }}
-                          >
-                            <Trash2 size={15} />
-                          </Button>
+                          <Tooltip text={'移除模型 ' + (index + 1)}>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={'移除模型 ' + (index + 1)}
+                              disabled={settings.models.profiles.length < 2}
+                              onClick={() => {
+                                const profiles = settings.models.profiles.filter(
+                                  (_, i) => i !== index
+                                )
+                                setSettings({
+                                  ...settings,
+                                  models: {
+                                    default: profiles.some((p) => p.id === settings.models.default)
+                                      ? settings.models.default
+                                      : profiles[0].id,
+                                    profiles,
+                                  },
+                                })
+                              }}
+                            >
+                              <Trash2 size={15} />
+                            </Button>
+                          </Tooltip>
                         </div>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
@@ -524,7 +539,7 @@ export function SettingsDialog({
                             onChange={(e) => patchModel(index, { model: e.target.value })}
                           />
                         </Field>
-                        <Field label="Base URL（可选）">
+                        <Field label="Base URL（可选）" help="留空使用供应商默认地址。">
                           <Input
                             className={inputClass}
                             value={profile.baseURL ?? ''}
@@ -534,7 +549,10 @@ export function SettingsDialog({
                             }
                           />
                         </Field>
-                        <Field label="API Key 环境变量（可选）">
+                        <Field
+                          label="API Key 环境变量（可选）"
+                          help="仅填写环境变量名称，不填写实际密钥。"
+                        >
                           <Input
                             className={inputClass}
                             value={profile.apiKeyEnv ?? ''}
@@ -544,7 +562,7 @@ export function SettingsDialog({
                             }
                           />
                         </Field>
-                        <Field label="上下文窗口（Token）">
+                        <Field label="上下文窗口（Token）" help="未声明时不猜测模型上下文大小。">
                           <Input
                             type="number"
                             min={1024}
@@ -712,30 +730,32 @@ export function SettingsDialog({
                     <section key={index} className="aw-surface p-4">
                       <div className="mb-3 flex items-center justify-between">
                         <h3 className="text-sm font-semibold">{workspace.label}</h3>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={'移除工作区 ' + (index + 1)}
-                          disabled={settings.workspaces.workspaces.length < 2}
-                          onClick={() => {
-                            const workspaces = settings.workspaces.workspaces.filter(
-                              (_, i) => i !== index
-                            )
-                            setSettings({
-                              ...settings,
-                              workspaces: {
-                                default: workspaces.some(
-                                  (w) => w.id === settings.workspaces.default
-                                )
-                                  ? settings.workspaces.default
-                                  : workspaces[0].id,
-                                workspaces,
-                              },
-                            })
-                          }}
-                        >
-                          <Trash2 size={15} />
-                        </Button>
+                        <Tooltip text={'移除工作区 ' + (index + 1)}>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={'移除工作区 ' + (index + 1)}
+                            disabled={settings.workspaces.workspaces.length < 2}
+                            onClick={() => {
+                              const workspaces = settings.workspaces.workspaces.filter(
+                                (_, i) => i !== index
+                              )
+                              setSettings({
+                                ...settings,
+                                workspaces: {
+                                  default: workspaces.some(
+                                    (w) => w.id === settings.workspaces.default
+                                  )
+                                    ? settings.workspaces.default
+                                    : workspaces[0].id,
+                                  workspaces,
+                                },
+                              })
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </Button>
+                        </Tooltip>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="工作区 ID">
@@ -789,7 +809,7 @@ export function SettingsDialog({
                             <SelectOption value="edit">编辑（写入需批准）</SelectOption>
                           </SelectField>
                         </Field>
-                        <Field label="宿主项目绝对路径">
+                        <Field label="宿主项目绝对路径" help="仅在明确选择只读或编辑模式时可设置。">
                           <Input
                             aria-label={'工作区路径 ' + (index + 1)}
                             disabled={workspace.mode === 'off'}
@@ -931,8 +951,8 @@ export function SettingsDialog({
                   )}
                 </DialogFooter>
               )}
-            </div>
-          </div>
+            </TabsContent>
+          </Tabs>
         </DialogContent>
       </Dialog>
       {diagnosticProfile && savedSettings?.diagnosticRevision && (

@@ -99,6 +99,35 @@ test('移动端触摸引用、取消及 IME；延迟旧搜索响应不污染新�
   await freshBrowserSession(page)
   await page.setViewportSize({ width: 390, height: 844 })
   const prompt = page.getByRole('textbox', { name: '输入消息' })
+  // 图标工具栏保留可访问名称且实际菜单仍展示当前状态；窄屏不换行。
+  const composer = page.locator('#composer')
+  const controls = [
+    composer.getByRole('button', { name: '输入工具菜单' }),
+    composer.getByRole('combobox', { name: '联网搜索模式' }),
+    composer.getByRole('combobox', { name: '深度思考' }),
+    composer.getByRole('combobox', { name: '对话模式' }),
+    composer.getByRole('button', { name: '新会话配置' }),
+  ]
+  for (const width of [375, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    const boxes = await Promise.all(controls.map((control) => control.boundingBox()))
+    for (const box of boxes) {
+      expect(box?.width).toBeGreaterThanOrEqual(44)
+      expect(box?.height).toBeGreaterThanOrEqual(44)
+    }
+    expect(new Set(boxes.map((box) => Math.round(box!.y))).size).toBe(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  const thinking = composer.getByRole('combobox', { name: '深度思考' })
+  await expect(thinking).toHaveAccessibleDescription('当前：默认')
+  await thinking.click()
+  await expect(page.getByRole('option', { name: '默认', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await page.getByRole('option', { name: '高', exact: true }).click()
+  await expect(thinking).toHaveAccessibleDescription('当前：高')
+  await shot(page, 'composer-v3-mobile-icons')
   let oldSearch = 0
   await page.route('**/workspace/suggest?*', async (route) => {
     if (route.request().url().includes('index')) {

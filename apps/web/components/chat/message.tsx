@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   CircleX,
   CheckCircle2,
+  Clock3,
 } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
@@ -130,11 +131,11 @@ function ReasoningCard({ entry, historyId }: { entry: Entry; historyId?: string 
     <details
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
+      className="aw-trace group rounded-lg bg-tool px-3 py-1.5 text-ui-caption text-muted-foreground"
       id={historyId}
       data-role="reasoning"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground">
+      <summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 font-medium text-foreground">
         {thinking ? (
           <LoaderCircle className="size-4 animate-spin text-primary" />
         ) : (
@@ -163,8 +164,9 @@ function ToolState({ state }: { state?: string }) {
     case 'approval-requested':
     case 'approval-responded':
       return <ShieldAlert className="size-4 shrink-0 text-warning" />
-    case 'input-streaming':
     case 'input-available':
+      return <Clock3 className="size-4 shrink-0 text-muted-foreground" />
+    case 'input-streaming':
       return <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
     default:
       return <FileCode2 className="size-4 shrink-0 text-muted-foreground" />
@@ -189,7 +191,16 @@ export const Message = memo(function Message({
   onRetry?: () => void
   versions?: { index: number; count: number; onSelect: (index: number) => void }
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
+  const copied = copyStatus === 'copied'
+  useEffect(() => {
+    if (!copyStatus) return
+    const timeout = setTimeout(
+      () => setCopyStatus(undefined),
+      copyStatus === 'failed' ? 4500 : 1800
+    )
+    return () => clearTimeout(timeout)
+  }, [copyStatus])
   const [expanded, setExpanded] = useState(false)
   const [loaded, setLoaded] = useState<{ ref: string; output: unknown }>()
   const [outputError, setOutputError] = useState('')
@@ -246,13 +257,13 @@ export const Message = memo(function Message({
     const reason = entry.toolState === 'output-error' ? toolOutput(output) : undefined
     return (
       <details
-        className="aw-trace group rounded-lg bg-tool px-3 py-2 text-xs text-muted-foreground"
+        className="aw-trace group rounded-lg bg-tool px-3 py-1.5 text-ui-caption text-muted-foreground"
         id={historyId}
         onToggle={(event) => setExpanded(event.currentTarget.open)}
         data-tool-call={entry.callId}
         data-tool-state={entry.toolState}
       >
-        <summary className="flex cursor-pointer list-none items-start gap-2 text-foreground">
+        <summary className="flex min-h-7 cursor-pointer list-none items-start gap-2 text-foreground">
           <ToolState state={entry.toolState} />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 leading-5">
@@ -268,7 +279,11 @@ export const Message = memo(function Message({
               {entry.toolState && (
                 <span
                   className={
-                    entry.toolState === 'output-error' ? 'text-error' : 'text-muted-foreground'
+                    entry.toolState === 'output-error' || entry.toolState === 'output-denied'
+                      ? 'text-error'
+                      : ['interrupted', 'approval-requested'].includes(entry.toolState)
+                        ? 'text-warning'
+                        : 'text-muted-foreground'
                   }
                 >
                   {toolStatus(entry.toolState)}
@@ -292,7 +307,7 @@ export const Message = memo(function Message({
               <CodeOutput value={entry.text} />
             ) : (
               <>
-                {name && <p className="text-[11px] text-muted-foreground">{name}</p>}
+                {name && <p className="text-xs text-muted-foreground">{name}</p>}
                 {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
                 {output !== undefined ? (
                   <CodeOutput title="输出" value={toolOutput(output)} />
@@ -327,10 +342,9 @@ export const Message = memo(function Message({
   const copyMessage = async () => {
     try {
       await navigator.clipboard.writeText(entry.text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
+      setCopyStatus('copied')
     } catch {
-      setCopied(false)
+      setCopyStatus('failed')
     }
   }
   const downloadReply = () => {
@@ -546,6 +560,17 @@ export const Message = memo(function Message({
             )}
           </div>
         )}
+        <p
+          aria-live="polite"
+          aria-atomic="true"
+          className={copyStatus === 'failed' ? 'mt-1 text-xs text-error' : 'sr-only'}
+        >
+          {copyStatus === 'copied'
+            ? '已复制消息'
+            : copyStatus === 'failed'
+              ? '复制失败，请手动选中文本复制。'
+              : ''}
+        </p>
       </div>
     </article>
   )

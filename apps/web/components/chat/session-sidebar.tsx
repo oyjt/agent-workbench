@@ -66,6 +66,7 @@ export function SessionSidebar(props: Props) {
     if (!open || !matchMedia('(max-width:767px)').matches) return
     const previous = document.activeElement as HTMLElement | null
     const main = document.querySelector('main')
+    const wasInert = main?.inert ?? false
     if (main) main.inert = true
     const timer = requestAnimationFrame(() =>
       sidebarRef.current?.querySelector<HTMLElement>('button')?.focus()
@@ -101,8 +102,8 @@ export function SessionSidebar(props: Props) {
     return () => {
       cancelAnimationFrame(timer)
       window.removeEventListener('keydown', handle)
-      if (main) main.inert = false
-      previous?.focus()
+      if (main) main.inert = wasInert
+      if (previous?.isConnected && previous.getClientRects().length > 0) previous.focus()
     }
   }, [open])
   return (

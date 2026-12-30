@@ -71,7 +71,7 @@ test('待发送的文件引用在实际运行完成后版本失效，阻止自�
   await expect(browser.getByLabel('工作区文件内容')).toContainText('reference-queue-v1')
   await browser.getByRole('button', { name: '引用到消息' }).click()
   await prompt.fill('排队引用')
-  await page.getByRole('button', { name: '加入队列' }).click()
+  await page.getByRole('button', { name: '发送补充消息', exact: true }).click()
   await expect(page.getByRole('region', { name: '待发送队列' })).toContainText(
     'reference-fixture/queue.txt'
   )
