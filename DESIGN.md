@@ -18,6 +18,7 @@
 
 ### UI 基础组件与使用边界
 
+- 2026-12-30 UI 架构审查结论：沿用现有 Radix / shadcn new-york、esbuild + Tailwind CLI、Streamdown、React 局部状态；只借鉴 ZCode / Mira 的紧凑层次与语义色，不全量替换 preset、不迁移 Base UI / React Aria、不引入运行状态框架。现有 AI Elements Task 保留，其他业务组件直接复用当前 DTO；不接入另一套 assistant-ui runtime。模型目录上限 32，现有分组及搜索足够，暂不引入额外组合框或虚拟列表。
 - `apps/web/components/ui` 是唯一通用组件入口。优先直接采用 shadcn/ui new-york-v4 官方 registry（已有 Radix 与 Tailwind）；仅调整本地 import、语义主题、尺寸、溢出边界，不自建交互状态机。新增业务表单使用 Input、Textarea、Label、Checkbox、RadioGroup 与 SelectField（复用 Select 原语，支持空值继承、分组、禁用项）；禁止另写 `aw-field` 或裸 `select`。
 - 表单 Input / Select 默认高 36px、统一 8px 圆角、边框/焦点和禁用状态；紧凑 Composer 选择器高 32px、无常驻边框，和工具按钮使用相同的悬浮/焦点反馈。Select 菜单使用 Portal、键盘导航、滚动上限及碰撞处理；菜单/浮层同样使用 DropdownMenu、Popover，而非手写定位/点击关闭。
 - Table 使用语义表头、浅色表面、水平行分隔、适度内间距与局部横向滚动；诊断与 CSV 均使用 Table，长文本允许换行。状态标签采用 Badge 与已有 success/warning/error 主题 token，不按暗色或模型手写色值。Markdown 的 Streamdown 表格保留原复制、下载、流式和安全渲染，只统一表头、行距及悬浮样式。
