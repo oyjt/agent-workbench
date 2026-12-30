@@ -191,7 +191,16 @@ export const Message = memo(function Message({
   onRetry?: () => void
   versions?: { index: number; count: number; onSelect: (index: number) => void }
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
+  const copied = copyStatus === 'copied'
+  useEffect(() => {
+    if (!copyStatus) return
+    const timeout = setTimeout(
+      () => setCopyStatus(undefined),
+      copyStatus === 'failed' ? 4500 : 1800
+    )
+    return () => clearTimeout(timeout)
+  }, [copyStatus])
   const [expanded, setExpanded] = useState(false)
   const [loaded, setLoaded] = useState<{ ref: string; output: unknown }>()
   const [outputError, setOutputError] = useState('')
@@ -333,10 +342,9 @@ export const Message = memo(function Message({
   const copyMessage = async () => {
     try {
       await navigator.clipboard.writeText(entry.text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
+      setCopyStatus('copied')
     } catch {
-      setCopied(false)
+      setCopyStatus('failed')
     }
   }
   const downloadReply = () => {
@@ -552,6 +560,16 @@ export const Message = memo(function Message({
             )}
           </div>
         )}
+        <p
+          role="status"
+          className={copyStatus === 'failed' ? 'mt-1 text-xs text-error' : 'sr-only'}
+        >
+          {copyStatus === 'copied'
+            ? '已复制消息'
+            : copyStatus === 'failed'
+              ? '复制失败，请手动选中文本复制。'
+              : ''}
+        </p>
       </div>
     </article>
   )
