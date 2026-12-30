@@ -59,5 +59,5 @@
 
 ## Web UI 组件约定
 
-- 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
-- 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。
+- 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible、Tooltip（必要的纯图标操作）。现有 Radix/new-york、esbuild + Tailwind CLI、Streamdown 和局部状态保持；避免全量 preset 改写或重复运行状态框架。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
+- 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出，包括移动覆盖层跨断点解除 inert。条件确认不得因迁移成异步弹窗而失去原子目标保护。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。
