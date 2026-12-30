@@ -48,6 +48,7 @@ export function guardedTools(
         ...definition,
         execute: async (input, options) => {
           if (permission(name, tools, policy, input) === 'deny') throw Error('当前权限已禁止工具')
+          options.abortSignal?.throwIfAborted()
           return await execute(input, options)
         },
       }

@@ -188,3 +188,34 @@ it('计划不能跨会话或使用重复 ID', () => {
     store.close()
   }
 })
+
+it('在途工具阻止完成，恢复后的新尝试不接受旧工具迟到事件', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('s', 'scope')
+    const run = store.start('s', '读取事实')
+    store.attempt(run)
+    store.startToolTiming(run, 'slow-read', 'read_file')
+    expect(() => store.complete(run, run.messages)).toThrow('未结束的工具')
+    expect(store.state('s').status).toBe('running')
+    store.pause(run)
+    const resumed = store.claim('s')
+    store.attempt(resumed)
+    expect(resumed.attempts).toBeGreaterThan(run.attempts)
+    const before = store.events('s', run.id)
+    store.finishToolTiming(run, 'slow-read', 'read_file', 'completed', 100)
+    expect(store.events('s', run.id)).toEqual(before)
+    expect(() =>
+      store.recordActivity(run, { run: run.id, phase: 'settling', at: Date.now() })
+    ).toThrow('尝试已失效')
+    expect(() => store.checkpoint(run, run.messages)).toThrow('尝试已失效')
+    expect(() => store.complete(run, run.messages)).toThrow('尝试已失效')
+    store.complete(resumed, [...resumed.messages, { role: 'assistant', content: '已重新核实' }])
+    expect(store.state('s').status).toBe('idle')
+    expect(
+      store.events('s', run.id).filter((event) => event.type === 'run.completed')
+    ).toHaveLength(1)
+  } finally {
+    store.close()
+  }
+})

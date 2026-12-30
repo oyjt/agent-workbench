@@ -3,6 +3,10 @@ import { tool, simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { ExtensionRegistry, loadExtensions } from '@agent-workbench/core/extensions/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { discoveryTools } from '@agent-workbench/core/agent/deferred'
@@ -166,4 +170,173 @@ describe('可信扩展与 SDK 工具发现', () => {
       await base.close()
     }
   })
+})
+
+it('运行结束通知是有界旁路；真实 SDK finish 只在权威完成提交之后发出', async () => {
+  const registry = new ExtensionRegistry()
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>(),
+    stopped = Promise.withResolvers<void>()
+  let later = 0
+  await registry.add(
+    {
+      id: 'end-gate',
+      setup(api) {
+        api.on('run:end', async (event) => {
+          event.signal?.addEventListener('abort', () => stopped.resolve(), { once: true })
+          entered.resolve()
+          await release.promise
+        })
+        api.on('run:end', () => {
+          later++
+        })
+      },
+    },
+    'local'
+  )
+  registry.seal()
+  const base = await openEnvironment({ AGENT_WORKSPACE_MODE: 'off' })
+  const env: Environment = { ...base, harness: { ...base.harness, extensions: registry } }
+  const store = new AppStore(':memory:')
+  const timeout = Symbol('timeout')
+  try {
+    store.ensureSession('settle', 'scope')
+    const run = store.start('settle', '普通问答', undefined, 'off', { chatMode: 'chat' })
+    const terminal: string[] = []
+    const model = normal()
+    const pending = streamChat(store, run, model, env, 64000, (part) => {
+      if (part.type === 'finish') terminal.push(store.listRuns('settle')[0].status)
+    })
+    await entered.promise
+    const result = await Promise.race([
+      pending,
+      new Promise<typeof timeout>((resolve) => setTimeout(() => resolve(timeout), 1500)),
+    ])
+    expect(result).toMatchObject({ status: 'completed' })
+    expect(terminal).toEqual(['completed'])
+    expect(store.state('settle').status).toBe('idle')
+    expect(model.doStreamCalls).toHaveLength(1)
+    // 等待边界只阻止后续通知，不承诺强杀已经启动的宿主 JS。
+    await stopped.promise
+    release.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(later).toBe(0)
+    expect(
+      store.events('settle', run.id).filter((event) => event.type === 'run.completed')
+    ).toHaveLength(1)
+  } finally {
+    release.resolve()
+    store.close()
+    await base.close()
+  }
+})
+
+it.each(['run:start', 'run:step'] as const)(
+  '真实 %s 钩子等待时取消，后续钩子及模型请求不再启动',
+  async (phase) => {
+    const registry = new ExtensionRegistry()
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>()
+    const cancellation = new AbortController()
+    let later = 0,
+      observedSignal: AbortSignal | undefined
+    await registry.add(
+      {
+        id: 'cancel-gate',
+        setup(api) {
+          api.on(phase, async (event) => {
+            observedSignal = event.signal
+            entered.resolve()
+            await release.promise
+          })
+          api.on(phase, () => {
+            later++
+          })
+        },
+      },
+      'local'
+    )
+    registry.seal()
+    const base = await openEnvironment({ AGENT_WORKSPACE_MODE: 'off' })
+    const store = new AppStore(':memory:')
+    const env: Environment = { ...base, harness: { ...base.harness, extensions: registry } }
+    try {
+      store.ensureSession('hook-cancel', 'scope')
+      const run = store.start('hook-cancel', '普通问答', undefined, 'off', { chatMode: 'chat' })
+      const model = normal()
+      const pending = streamChat(store, run, model, env, 64000, () => {}, cancellation.signal)
+      await entered.promise
+      cancellation.abort()
+      const result = await pending
+      expect(observedSignal?.aborted).toBe(true)
+      expect(result.status).toBe('paused')
+      expect(store.state('hook-cancel').status).toBe('paused')
+      expect(model.doStreamCalls).toHaveLength(phase === 'run:start' ? 0 : 1)
+      release.resolve()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(later).toBe(0)
+      expect(
+        store.events('hook-cancel', run.id).some((event) => event.type === 'run.completed')
+      ).toBe(false)
+    } finally {
+      release.resolve()
+      store.close()
+      await base.close()
+    }
+  }
+)
+
+it('真实一次性 CLI 挂起的可信 start hook 仍保持截止时间并持久暂停，不提前返回成功', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-cli-hook-deadline-'))
+  try {
+    const ext = join(dir, 'trusted-gate.mjs'),
+      data = join(dir, 'data')
+    await writeFile(
+      ext,
+      'export default {id:"gate",setup(api){api.on("run:start",()=>new Promise(()=>{}))}}'
+    )
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('../apps/cli/src/index.ts', import.meta.url)),
+        '--session',
+        'deadline',
+        '--prompt',
+        '普通问答：禁止发出模型请求',
+      ],
+      {
+        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          AGENT_DATA_DIR: data,
+          AGENT_PROVIDER: 'compatible',
+          AGENT_MODEL: 'local-fixture',
+          AGENT_BASE_URL: 'http://127.0.0.1:1/v1',
+          AGENT_API_KEY: 'fixture-only',
+          AGENT_WORKSPACE_MODE: 'off',
+          AGENT_RUN_TIMEOUT_MS: '1000',
+          AGENT_EXTENSIONS: JSON.stringify([ext]),
+          AGENT_TRUST_LOCAL_EXTENSIONS: '1',
+        },
+        encoding: 'utf8',
+        timeout: 8000,
+      }
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    const store = new AppStore(join(data, 'workbench.sqlite'))
+    try {
+      expect(store.listRuns('deadline')[0]?.status).toBe('paused')
+      expect(store.state('deadline')).toMatchObject({
+        status: 'paused',
+        budgetReason: 'budget-time',
+      })
+      expect(store.db.prepare('SELECT count(*) AS n FROM model_calls').get()?.n).toBe(0)
+    } finally {
+      store.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

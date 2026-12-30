@@ -4,6 +4,7 @@ import type { PresetId } from '@agent-workbench/protocol/api'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { DefaultChatTransport, readUIMessageStream, type UIMessage } from 'ai/ui'
+import type { UIMessageChunk } from 'ai'
 import {
   PanelLeft,
   ChevronDown,
@@ -300,7 +301,9 @@ function App() {
   }, [])
   const filters = useRef({ query: '', archived: false }),
     listGeneration = useRef(0),
-    selectionGeneration = useRef(0)
+    selectionGeneration = useRef(0),
+    snapshotSequence = useRef(0),
+    appliedSnapshot = useRef(0)
   const drafts = useRef(new Map<string, { text: string; files: DraftAttachment[] }>()),
     draftRef = useRef({ text: '', files: [] as DraftAttachment[] })
   useEffect(() => {
@@ -360,7 +363,9 @@ function App() {
       }
     }
   }, [historyWindow, scrollRef, stopScroll])
-  const update = useCallback((value: Session) => {
+  const update = useCallback((value: Session, sequence = ++snapshotSequence.current) => {
+    // 本地权威状态更新与已接收的快照共用单调序号，迟到的旧请求不能回退会话。
+    appliedSnapshot.current = sequence
     currentRef.current = value
     setCurrent(value)
     setHistoryWindow((old) => {
@@ -496,7 +501,7 @@ function App() {
       const match = searchLocator
         ? await api<HistoryPage>(path(id) + '/history?locate=' + encodeURIComponent(searchLocator))
         : undefined
-      if (generation !== selectionGeneration.current) return
+      if (generation !== selectionGeneration.current || busyRef.current) return
       if (old !== id) setNotice('')
       const sameModel = session.model?.id === currentRef.current?.model?.id
       setReasoning((value) =>
@@ -572,18 +577,24 @@ function App() {
   const reload = useCallback(
     async (id = currentRef.current?.id, settleStream = false) => {
       if (!id) return
+      const generation = selectionGeneration.current,
+        sequence = ++snapshotSequence.current
       const value = await api<Session>(paged(path(id)))
-      if (currentRef.current?.id === id || !currentRef.current) {
+      const sameSession =
+        generation === selectionGeneration.current && currentRef.current?.id === id
+      const accepted = sameSession && sequence > appliedSnapshot.current
+      if (sameSession) {
         // 权威历史与临时流式消息在同一个 React 更新批次交接，不能等待异步列表刷新后才清除。
         if (settleStream) {
           setLive(null)
           setUserText('')
           setSentAttachments([])
         }
-        update(value)
+        if (accepted) update(value, sequence)
       }
       await list()
-      return value
+      // 被丢弃的快照也不能作为后续自动发送的权威依据。
+      return accepted ? value : undefined
     },
     [list, update]
   )
@@ -626,11 +637,25 @@ function App() {
   useEffect(() => {
     if (!current) return
     const id = current.id
+    let closed = false,
+      request = 0,
+      latestRuns = 0,
+      latestUsage = 0,
+      latestJobs = 0
     const timer = setInterval(() => {
+      const sequence = ++request,
+        generation = selectionGeneration.current,
+        snapshot = appliedSnapshot.current
+      const sameSnapshot = () =>
+        !closed &&
+        currentRef.current?.id === id &&
+        selectionGeneration.current === generation &&
+        appliedSnapshot.current === snapshot
       if (busyRef.current) {
         void api<RunSummary[]>(path(id) + '/runs')
           .then((runs) => {
-            if (currentRef.current?.id === id && busyRef.current) {
+            if (sameSnapshot() && currentRef.current && busyRef.current && sequence > latestRuns) {
+              latestRuns = sequence
               const next = { ...currentRef.current, runs, plan: runs[0]?.plan ?? [] }
               currentRef.current = next
               setCurrent(next)
@@ -640,14 +665,18 @@ function App() {
         if (panel === 'usage' || panel === 'context')
           void api<Usage>(path(id) + '/usage')
             .then((v) => {
-              if (currentRef.current?.id === id) setUsage(v)
+              if (sameSnapshot() && sequence > latestUsage) {
+                latestUsage = sequence
+                setUsage(v)
+              }
             })
             .catch(() => {})
       } else if (currentRef.current?.state.status === 'running') void reload(id).catch(() => {})
       if (currentRef.current?.jobs?.some((j) => j.status === 'running'))
         void api<JobSummary[]>(path(id) + '/jobs')
           .then((jobs) => {
-            if (currentRef.current?.id === id) {
+            if (sameSnapshot() && currentRef.current && sequence > latestJobs) {
+              latestJobs = sequence
               const next = { ...currentRef.current, jobs }
               currentRef.current = next
               setCurrent(next)
@@ -655,7 +684,10 @@ function App() {
           })
           .catch(() => {})
     }, 1800)
-    return () => clearInterval(timer)
+    return () => {
+      closed = true
+      clearInterval(timer)
+    }
   }, [current?.id, reload, panel])
   async function drive(
     mode: 'send' | 'resume',
@@ -672,8 +704,11 @@ function App() {
     if (!session) {
       session = (await newChat()) ?? currentRef.current
     }
-    if (!session) return
+    if (!session || session.id !== currentRef.current?.id) return
     const id = session.id
+    // 发送开始后不能接收此前的会话选择或旧轮询；最终仍从服务端读取真实状态。
+    ++selectionGeneration.current
+    appliedSnapshot.current = ++snapshotSequence.current
     busyRef.current = true
     ownedSend.current = mode === 'send'
     stopIntent.current = false
@@ -737,8 +772,17 @@ function App() {
         messageId: undefined,
         abortSignal: undefined,
       })
+      let receivedFinish = false
+      const observedStream = stream.pipeThrough(
+        new TransformStream<UIMessageChunk, UIMessageChunk>({
+          transform(chunk, controller) {
+            if (chunk.type === 'finish') receivedFinish = true
+            controller.enqueue(chunk)
+          },
+        })
+      )
       for await (const message of readUIMessageStream({
-        stream,
+        stream: observedStream,
         message: mode === 'resume' ? seedApproval(session) : undefined,
         onError: () => {
           streamFailed = true
@@ -768,7 +812,11 @@ function App() {
           )
         }
       }
-      if (!streamFailed) setNotice('运行状态已同步')
+      // SSE 被中间层无错误截断也可能正常 EOF；没有真实 finish 就不能自动领取下一条。
+      if (!receivedFinish) {
+        streamFailed = true
+        setNotice('运行流未确认结束，正在同步权威会话状态；待发送消息不会自动发出')
+      } else if (!streamFailed) setNotice('运行状态已同步')
     } catch {
       transferFailed = true
       setNotice(
@@ -844,9 +892,15 @@ function App() {
   async function approve(id: string, allow: boolean, answer?: string) {
     const session = currentRef.current
     if (!session || approvalBusy || busyRef.current) return
+    const generation = selectionGeneration.current
     setApprovalBusy(true)
     try {
       const next = await api<Session>(paged(path(session.id) + '/approval'), { id, allow, answer })
+      // 审批可能已经持久化，但用户切换会话后不能把原 Run 继续到当前会话。
+      if (generation !== selectionGeneration.current || currentRef.current?.id !== session.id) {
+        await list()
+        return
+      }
       update(next)
       if (!next.state.approvals?.some((a) => a.decision === undefined))
         await drive('resume', '', next)
@@ -863,11 +917,13 @@ function App() {
       stopIntent.current = true
       pauseQueue(s.id)
     }
+    const generation = selectionGeneration.current
     controlLock.current = true
     setControlBusy(true)
     try {
       if (action === 'abandon' && !confirm('放弃未完成请求？已完成的外部工具操作不会撤销。')) return
       const next = await api<Session>(paged(path(s.id) + '/' + action), {})
+      if (generation !== selectionGeneration.current || currentRef.current?.id !== s.id) return
       if (!busyRef.current) update(next)
       if (action === 'stop') setNotice('已请求停止，正在同步运行状态')
       else {

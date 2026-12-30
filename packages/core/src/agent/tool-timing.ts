@@ -20,18 +20,20 @@ export function timedTools(
         {
           ...definition,
           execute: async (input: unknown, options: Parameters<NonNullable<typeof execute>>[1]) => {
+            options.abortSignal?.throwIfAborted()
             const start = performance.now()
             store.startToolTiming(run, options.toolCallId, name)
             onExecution?.(options.toolCallId, true)
             const finish = (status: 'completed' | 'failed' | 'cancelled') => {
-              store.finishToolTiming(
+              const recorded = store.finishToolTiming(
                 run,
                 options.toolCallId,
                 name,
                 status,
                 Math.max(0, Math.round(performance.now() - start))
               )
-              onExecution?.(options.toolCallId, false)
+              if (recorded) onExecution?.(options.toolCallId, false)
+              return recorded
             }
             try {
               const result = await execute(input, options)
@@ -47,8 +49,8 @@ export function timedTools(
               )
               return result
             } catch (error) {
-              finish(options.abortSignal?.aborted ? 'cancelled' : 'failed')
-              if (recoveryCause(error) === 'tool_timeout')
+              const recorded = finish(options.abortSignal?.aborted ? 'cancelled' : 'failed')
+              if (recorded && recoveryCause(error) === 'tool_timeout')
                 store.recordRecovery(run.id, {
                   cause: 'tool_timeout',
                   strategy: 'escalate',
