@@ -13,7 +13,7 @@ Anthropic 使用稳定系统 checkpoint 以及已完成历史的 cacheControl。
 - AGENT_DEFER_THRESHOLD：默认 8，AGENT_DEFER_TOOLS=off 可对比关闭延迟发现。
 - AGENT_CONTEXT_CHARS：默认 64000，近似 JSON 字符硬限额。
 - AGENT_CONTEXT_WINDOW：显式真实窗口；未设置就不计算占用率。
-- 自动上下文压缩已默认关闭（v1.0）；历史 AGENT_CONTEXT_TRIGGER 不触发自动压缩。
+- 不自动摘要用户或助手正文；手动 Compact 显式确认。活跃 Agent 仅实际允许 read_context 时使用已验证大工具结果的有界请求投影。
 - AGENT_TOKEN_PRICES：用户自主核实的美元/百万 token 输入、输出、cacheRead、cacheWrite；不会自动查询价格。
 
 ## 压缩与恢复
@@ -24,4 +24,4 @@ CLI /compact 或 Web 压缩操作在安全边界生成快照，保留当前轮�
 
 SDK 原生调用事件记录每次模型调用返回的 input/output/cache read/cache write/non-cached/reasoning/total tokens、首个输出时间、总响应时间以及调用次数。CLI /usage 和 Web Token 用量页按调用、轮次与会话展示。缺失值显示未知；完整覆盖才算总量和命中率，已知部分仅作为带覆盖率的小计。估算费用只有定价和实际 token 分解都完备时才生成；不以代理商计费账单为准，不把估算上下文当成真实用量。SDK 7.1.20 的 tokenUsage() 对缺失值做零填充，本项目保留原生 normalized usage 的未知语义。
 
-真实 HTTP loopback 验证实际 Anthropic cache_control、OpenAI prompt_cache_key 参数及 normalized usage；没有付费模型请求。Benchmark 为 SDK Mock 的序列化前缀实验，而非云服务 token 缓存实测。当前新增指标针对普通对话 Runtime；持久 WorkflowAgent 仍使用既有执行机制，不宣称已覆盖全部任务模型调用。
+真实 HTTP loopback 验证实际 Anthropic cache_control、OpenAI prompt_cache_key 参数及 normalized usage；没有付费模型请求。Benchmark 为 SDK Mock 的序列化前缀实验，而非云服务 token 缓存实测。运行指标来自现有 SDK 及持久 Run 事件，未知覆盖不推测；详见 [实际工具结果投影](../research/runtime-refinement-c.md)。

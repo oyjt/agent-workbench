@@ -8,7 +8,7 @@
 
 保持原 Vercel AI SDK ToolLoopAgent、Agent Runtime、Core/Protocol/SQLite、审批、Effect Guard、原始 ModelMessage、Final v1.0 Web 视觉与现有 CLI 共用核心。未添加通用 Agent 调度器、第二审批链、OS 沙箱框架或无关业务功能；现有 schema2 不迁移、不备份、不更改用户数据目录。测试使用合成临时目录、独立 SQLite、受控 HTTP fixture 与真实浏览器，不请求付费模型、不使用真实用户凭据或历史。
 
-阶段 0（[基线及方案](v11-hardening-plan.md)）实际 Node22.23.2/pnpm11.25.0/SQLite3.51.3/Chromium158：冻结安装及 pnpm check（47 文件/172 测试、格式、TypeScript、Lint、构建）通过。真实 Chromium 首次 59/60：Composer @ 文件选择后的即时 DOM 断言在 requestAnimationFrame 恢复光标前偶发读取到6，实际要求3；同一代码树独立连续三轮相关文件15/15（光标3/3），保留初次失败日志，不隐瞒且不放宽正确位置。阶段 4 采用精确等待实际光标位置等于3再确认的验收方式，不改变 UI；真实连续三轮15/15通过。
+阶段 0（[基线及方案](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-hardening-plan.md)）实际 Node22.23.2/pnpm11.25.0/SQLite3.51.3/Chromium158：冻结安装及 pnpm check（47 文件/172 测试、格式、TypeScript、Lint、构建）通过。真实 Chromium 首次 59/60：Composer @ 文件选择后的即时 DOM 断言在 requestAnimationFrame 恢复光标前偶发读取到6，实际要求3；同一代码树独立连续三轮相关文件15/15（光标3/3），保留初次失败日志，不隐瞒且不放宽正确位置。阶段 4 采用精确等待实际光标位置等于3再确认的验收方式，不改变 UI；真实连续三轮15/15通过。
 
 验收状态：**verified** 为实际检查通过；**failed** 为真实检查失败；**not_tested** 为没有相应实际证据；**unsupported** 为不支持/未实现的能力；**manual** 为真实部署、具体项目或商业模型等需用户独立验证的条件。不能用测试通过、静态推断或模拟成功替代真实平台能力。
 

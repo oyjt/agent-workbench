@@ -6,7 +6,7 @@
 
 - 默认 `AGENT_MAX_OUTPUT_TOKENS=32768` 是单次模型输出请求限制；累计 Run Token 默认 200000，Steps 默认 8，活跃时间默认 180000 ms，彼此独立。用户报告的 Run 没有提供可核实的 ID/记录，不能判定每次暂停都因长度；实际 SDK 标准化 `finishReason=length` 才进入截断策略，Token 数值相近不能替代证据。
 - 基线实际代码在 length 时保存完整 SDK responseMessages，却直接暂停等待手动继续。旧 SDK 单次循环 callId 被复用，存储 `INSERT OR IGNORE` 实际漏计后续模型请求；旧逐步 checkpoint 错把单步 response.messages 当累计，后续异常步骤可能覆盖之前工具结果。通过实际 HTTP 多步记录与 SDK 安装源码核实，两项均修正。最终验收另发现官方 Compatible Provider 的 `includeUsage` 默认未开启；原请求可能不会拿到供应商流式 usage，安全准入因此无法续接。旧库原始历史不回填、不推测未记录的用量。
-- [阶段 0 预审](./auto-continuation-preflight.md) 包含最新基线代码路径、官方 SDK 本地源码与固定 [OpenCode 参考实现](https://github.com/anomalyco/opencode/blob/dd14a178cea51da1a3ac3a581ad4776750fc555c/packages/core/src/session/runner/llm.ts#L494-L523)。只借鉴有限 length 续接，不引入另一个调度器或重写 ToolLoopAgent。
+- [阶段 0 预审](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/auto-continuation-preflight.md) 包含最新基线代码路径、官方 SDK 本地源码与固定 [OpenCode 参考实现](https://github.com/anomalyco/opencode/blob/dd14a178cea51da1a3ac3a581ad4776750fc555c/packages/core/src/session/runner/llm.ts#L494-L523)。只借鉴有限 length 续接，不引入另一个调度器或重写 ToolLoopAgent。
 
 ## 实施结果
 

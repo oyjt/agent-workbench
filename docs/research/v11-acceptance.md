@@ -4,7 +4,7 @@
 
 ## 1. 版本目标、基线与统一约束
 
-由实际需求理解、规划、安全执行、客观验收、失败修复和可审查交付组成同一 Agent 执行链。初始 main 为 `79a002b8a28b288bfb32e2af45ff369ab17b421e`（PR #15 已合并），实施前审查见 [v11-preflight-review.md](v11-preflight-review.md)。按 0→A→B→C→D→E→F→G 独立检查和提交；已有能力不重复开发。
+由实际需求理解、规划、安全执行、客观验收、失败修复和可审查交付组成同一 Agent 执行链。初始 main 为 `79a002b8a28b288bfb32e2af45ff369ab17b421e`（PR #15 已合并），实施前审查见 [v11-preflight-review.md](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-preflight-review.md)。按 0→A→B→C→D→E→F→G 独立检查和提交；已有能力不重复开发。
 
 维持 Vercel AI SDK ToolLoopAgent、原 Run/Checkpoint/Policy/Approval/Effect Guard、Core/Protocol/Workspace/SQLite 与 CLI/Web。未新增第二套 Agent Loop、调度器、审批或副作用账本；未新增依赖、未修改原始 ModelMessage，未迁移旧库、未自动备份或删除用户历史。保留原 Final v1.0 UI/UX、单侧栏、Neutral 默认主题和按需运行详情。新增信息由真实执行状态驱动，不伪造运行、推理、测试或审批结果。
 
@@ -16,11 +16,11 @@
 
 | 阶段 | 核心功能、验收结论 | 实际阶段检查 | 详细报告 |
 |---|---|---|---|
-| 0 实施前审查 | 已核实最新 main，现有实现入口、缺口、安全风险、最小方案、依赖顺序 | 冻结安装、格式/类型/Lint/构建、137/137 Vitest、9/9 确定性 Eval、55/55 Chromium | [审查](v11-preflight-review.md) |
-| A Task Verification | **已通过**：按 Run 存储结构化目标、方法、预期、六种状态及证据；文件真内容/应用 SHA、精确登记命令实际退出、同 Run 测试、产物格式/内容检查；部分、失败、阻塞、跳过区分，重启恢复，不接受模型自报证据或跨 Run 结果 | 42 文件 / 142 测试，专项 5/5，实际 Chromium 1/1 | [任务验收](v11-a-verification.md) |
-| B Self Recovery | **已通过**：类型化限流/连接/无效模型输出与工具参数、工具/子任务失败、预算/取消/超时、崩溃/检查点不全/未知效果；安全 Retry、Replan、已授权 Fallback、Resume、Reconcile、Escalate，明确审批/未知效果不自动重放 | 43 文件 / 153 测试，专项 11/11；实际 Chromium 恢复 1/1，修正共享 fixture 后连贯回归 15/15 | [失败恢复](v11-b-recovery.md) |
-| C Git Integration | **已通过**：真实 Git status/diff/cached/log/branch/show；新增/删除/修改/重命名/未跟踪/暂存识别；Run 前后快照、归因置信度、Changed Files、Unified Diff、统计、刷新恢复 | 44 文件 / 159 测试；新增 6/6 与原相关 7/7；实际 Chromium Git+历史 2/2 | [Git 审查](v11-c-git.md) |
-| D Project Test Automation | **已通过有界范围**：可信 package.json 的 Node/TS、Vue/Nuxt/React 依赖及已有脚本识别；固定登记命令及原审批，实际 stdout/stderr/退出码/耗时、完整 Node TAP 解析、TypeScript 文件行列、Run/Git/验收证据；修复后显式重测 | 45 文件 / 164 测试；专项 15/15；实际 Chromium 项目测试+恢复 2/2 | [项目测试](v11-d-tests.md) |
+| 0 实施前审查 | 已核实最新 main，现有实现入口、缺口、安全风险、最小方案、依赖顺序 | 冻结安装、格式/类型/Lint/构建、137/137 Vitest、9/9 确定性 Eval、55/55 Chromium | [审查](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-preflight-review.md) |
+| A Task Verification | **已通过**：按 Run 存储结构化目标、方法、预期、六种状态及证据；文件真内容/应用 SHA、精确登记命令实际退出、同 Run 测试、产物格式/内容检查；部分、失败、阻塞、跳过区分，重启恢复，不接受模型自报证据或跨 Run 结果 | 42 文件 / 142 测试，专项 5/5，实际 Chromium 1/1 | [任务验收](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-a-verification.md) |
+| B Self Recovery | **已通过**：类型化限流/连接/无效模型输出与工具参数、工具/子任务失败、预算/取消/超时、崩溃/检查点不全/未知效果；安全 Retry、Replan、已授权 Fallback、Resume、Reconcile、Escalate，明确审批/未知效果不自动重放 | 43 文件 / 153 测试，专项 11/11；实际 Chromium 恢复 1/1，修正共享 fixture 后连贯回归 15/15 | [失败恢复](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-b-recovery.md) |
+| C Git Integration | **已通过**：真实 Git status/diff/cached/log/branch/show；新增/删除/修改/重命名/未跟踪/暂存识别；Run 前后快照、归因置信度、Changed Files、Unified Diff、统计、刷新恢复 | 44 文件 / 159 测试；新增 6/6 与原相关 7/7；实际 Chromium Git+历史 2/2 | [Git 审查](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-c-git.md) |
+| D Project Test Automation | **已通过有界范围**：可信 package.json 的 Node/TS、Vue/Nuxt/React 依赖及已有脚本识别；固定登记命令及原审批，实际 stdout/stderr/退出码/耗时、完整 Node TAP 解析、TypeScript 文件行列、Run/Git/验收证据；修复后显式重测 | 45 文件 / 164 测试；专项 15/15；实际 Chromium 项目测试+恢复 2/2 | [项目测试](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/research/v11-d-tests.md) |
 | E SQLite History Optimization | **已通过**：真实 SQLite 范围切页、独立大工具结果、搜索/附件/来源、稳定原文游标、滚动锚点；保持模型原始历史完整；四规模前后实测，读取与写入代价分别报告 | 46 文件 / 170 测试；专项 10/10；真实完整 Chromium 59/59（2.5 分钟） | [索引和性能](v11-e-history.md) |
 | F OS Isolation | **部分已通过**：Linux 可信二进制/命名空间启动检测及 fail-closed、安全目录/文件类型检查；本 Linux 宿主实际启动失败，已证明不回退宿主；macOS 仅有限可行性实测、生产 unsupported；Windows unsupported、未验证正向本机执行 | 47 文件 / 172 测试；真实相关专项 12/12；实际 Chromium 项目命令+Workbench 11/11（不代表沙箱验证通过） | [平台隔离矩阵](v11-f-isolation.md) |
 

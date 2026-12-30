@@ -9,13 +9,9 @@
 - `pnpm@11.25.0`、Vercel AI SDK v7 和实际锁定的依赖 Node engines 已覆盖 22.18.0；`@types/node` 的声明范围统一为 `^22.0.0`。不再额外引入 SQLite 驱动。
 - **22.13.0、22.18.0 与 22.23.2 的兼容性验证并不意味着安全部署推荐。** 按 2026-12-25 官方安全发布，生产或运行不可信输入应至少采用对应已修复安全问题的 Node.js 22.24.0、24.24.0 或 26.15.1，并及时更新后续安全补丁。不建议开发环境版本直接用于不可信任务或生产。
 
-## 依赖审计
+## 依赖
 
-逐项以 semver 检查锁文件中的直接、间接、可选包 engines：main 原有 530 个包条目（373 声明 Node 版本），Harness 分支原有 613 个包条目（384 声明 Node 版本），对 22.13.0、22.18.0、22.23.2、22.24.0、24.24.0、26.15.1 均无声明冲突；未声明 engines 的包以实际安装和运行矩阵验证。仅变更开发类型依赖：@types/node 24.19.5 → 22.20.8（范围 ^22.0.0），其间接依赖 undici-types 7.24.6 → 6.21.0；Vitest/Vite 的 peer snapshot 随类型版本更新，实际运行依赖版本不变，Vercel AI SDK 仍为 7.1.20。
-
-### 内置工具和文档读取增量审计
-
-本轮冻结锁文件共 707 个 package entries，其中 360 个声明 Node engines。通过 semver 对 22.18.0、22.23.2、22.24.0、24.24.0、26.15.1 逐项检查，均无声明冲突。Readability、linkedom、Turndown、Undici、ipaddr.js、PDF.js、yauzl、saxes 与类型依赖保持现有最低兼容要求；Node 22.23.2 实际安装、63 项核心测试、构建及 SQLite FTS5 trigram 验证成功。SQLite 仍为原生 node:sqlite，不新增驱动。PDF.js 可选 canvas 平台二进制仅在服务端依赖图中。
+使用原生 node:sqlite，不增加第三方驱动；实际直接、间接依赖兼容性由冻结安装和现行 CI 验证。早期精确锁文件审计见 [历史原文](https://github.com/oyjt/agent-workbench/blob/1f6088161998f8bc8ad945c6fabd2bed6b896d73/docs/runtime/node-compatibility.md#依赖审计)。
 
 ## SQLite Engine
 
