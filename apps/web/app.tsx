@@ -275,6 +275,14 @@ function App() {
   const attachmentLock = useRef(false)
   const controlLock = useRef(false)
   useEffect(() => {
+    const desktop = matchMedia('(min-width:768px)')
+    const change = () => {
+      if (desktop.matches) setSidebar(false)
+    }
+    desktop.addEventListener('change', change)
+    return () => desktop.removeEventListener('change', change)
+  }, [])
+  useEffect(() => {
     localStorage.setItem('aw-sidebar-collapsed', desktopCollapsed ? '1' : '0')
   }, [desktopCollapsed])
   useEffect(() => {
