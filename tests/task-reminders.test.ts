@@ -67,3 +67,44 @@ it('死后台进程先由只读轮询发现，再由任务中心持久化中断�
   expect(observeTaskPulse(pulse(100, []), a, approvalSeen).map((v) => v.kind)).toEqual(['approval'])
   expect(observeTaskPulse(r, b, approvalSeen).map((v) => v.kind)).toEqual(['approval'])
 })
+
+it('当前可见 Run 的普通完成仅观察去重，其他 Run、后台命令、审批和异常仍提醒', () => {
+  const seen = new Set<string>()
+  const old = pulse(100, [item('current', 'running', null)])
+  const done = pulse(200, [
+    item('current', 'completed', 150),
+    item('different', 'completed', 151),
+    item('current', 'succeeded', 152, 'job'),
+    item('approval', 'awaiting', 153),
+    item('attention', 'reconcile', 154),
+  ])
+  const changes = observeTaskPulse(old, done, seen, 'current')
+  expect(changes).toEqual([
+    { kind: 'completed', key: 'run:different:completed:151' },
+    { kind: 'completed', key: 'job:current:succeeded:152' },
+    { kind: 'approval', key: 'run:approval:awaiting:153' },
+    { kind: 'attention', key: 'run:attention:reconcile:154' },
+  ])
+  expect(observeTaskPulse(old, done, seen, undefined)).toEqual([])
+  // 页面隐藏或无法确认当前 Run 时不得过滤；审批/需核实也不依赖完成抑制条件。
+  expect(observeTaskPulse(old, done, new Set()).map((change) => change.kind)).toEqual([
+    'completed',
+    'completed',
+    'completed',
+    'approval',
+    'attention',
+  ])
+  expect(
+    observeTaskPulse(old, pulse(300, [item('current', 'awaiting', 250)]), new Set(), 'current').map(
+      (change) => change.kind
+    )
+  ).toEqual(['approval'])
+  expect(
+    observeTaskPulse(
+      old,
+      pulse(300, [item('current', 'reconcile', 250)]),
+      new Set(),
+      'current'
+    ).map((change) => change.kind)
+  ).toEqual(['attention'])
+})

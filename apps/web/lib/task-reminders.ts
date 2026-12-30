@@ -22,7 +22,8 @@ const syntheticInterruptedJob = (item: TaskPulseItem) =>
 export function observeTaskPulse(
   previous: TaskPulse | undefined,
   next: TaskPulse,
-  seen: Set<string>
+  seen: Set<string>,
+  visibleRun?: string
 ): TaskReminder[] {
   if (!previous) {
     // 首次观察到的进程中断已经是当前状态；后续持久化同一状态不是新事件。
@@ -59,6 +60,9 @@ export function observeTaskPulse(
     }
     if (seen.has(key)) continue
     remember(seen, key)
+    // 当前可见对话的普通完成已由自身 Run 展示，不重复提醒；切换后也不重放。
+    // 后台 Job、其他 Run、审批及异常均继续提醒，即使当前页面正显示该会话。
+    if (kind === 'completed' && item.kind === 'run' && item.id === visibleRun) continue
     reminders.push({ kind, key })
   }
   return reminders

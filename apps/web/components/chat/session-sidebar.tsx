@@ -168,20 +168,20 @@ export function SessionSidebar(props: Props) {
             新对话
           </Button>
         </div>
-        <Button
-          variant="ghost"
-          className="mb-2 h-9 w-full justify-start text-foreground"
-          onClick={props.onTasks}
-          aria-label="全局任务中心"
-        >
-          <ListTodo size={17} />
-          任务中心
-          {props.taskBadge && (
+        {props.taskBadge && (
+          <Button
+            variant="ghost"
+            className="mb-2 h-9 w-full justify-start text-foreground"
+            onClick={props.onTasks}
+            aria-label="全局任务中心"
+          >
+            <ListTodo size={17} />
+            任务中心
             <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
               {props.taskBadge}
             </span>
-          )}
-        </Button>
+          </Button>
+        )}
         <nav
           id="sessions"
           aria-label="历史会话"

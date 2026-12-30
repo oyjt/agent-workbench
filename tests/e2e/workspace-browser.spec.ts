@@ -92,14 +92,12 @@ test('待发送的文件引用在实际运行完成后版本失效，阻止自�
   ])
   await shot(page, 'workspace-stale-queue')
   await expect(queue.getByRole('button', { name: '手动发送' })).toHaveCount(0)
-  // 全局完成提醒仍可显示，但不能遮挡 Composer 的文件入口或恢复草稿操作。
-  const reminder = page.getByRole('status', { name: '任务提醒' })
-  await expect(reminder).toContainText('有任务已完成', { timeout: 15000 })
+  // 当前会话实际完成与引用拒绝由服务器和队列证明，不依赖重复的全局完成提醒。
+  expect(final.runs?.[0]?.status).toBe('completed')
   await queue.getByRole('button', { name: '取回草稿' }).click()
   await expect(prompt).toHaveValue('排队引用')
   await page.getByRole('button', { name: '移除附件 reference-fixture/queue.txt' }).click()
   const revised = await openWorkspace(page)
-  await expect(reminder).toBeVisible()
   await revised.getByRole('button', { name: 'queue.txt', exact: true }).click()
   await expect(revised.getByLabel('工作区文件内容')).toContainText('reference-queue-v2')
   await revised.getByRole('button', { name: '引用到消息' }).click()
