@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { mkdtemp, rm, mkdir, writeFile, readFile, rename, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -366,3 +366,107 @@ it('Git 直接读取 ask/deny 不被自动基线或运行时绕过', async () =>
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it.each(['complete', 'cancel'] as const)(
+  '真实 Git 最终捕获等待边界与迟到快照：%s',
+  async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), 'aw-git-settle-'))
+    const store = new AppStore(':memory:')
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>(),
+      late = Promise.withResolvers<void>()
+    const cancellation = new AbortController()
+    let env: Awaited<ReturnType<typeof openEnvironment>> | undefined
+    try {
+      git(root, 'init', '-q')
+      await writeFile(join(root, 'file.txt'), 'initial\n')
+      git(root, 'add', '.')
+      commit(root)
+      env = await openEnvironment({ AGENT_WORKSPACE: root, AGENT_WORKSPACE_MODE: 'edit' })
+      const service = env.verificationWorkspace!.gitService
+      const capture = service.capture.bind(service)
+      const spy = vi
+        .spyOn(service, 'capture')
+        .mockImplementation(async (signal, withDiff, extraPaths) => {
+          // 真实 Git 读取，只有本轮首次最终捕获延迟返回；不伪造 Git 状态。
+          const actual = await capture(signal, withDiff, extraPaths)
+          if (withDiff && spy.mock.calls.filter((params) => params[1]).length === 1) {
+            entered.resolve()
+            await release.promise
+            late.resolve()
+          }
+          return actual
+        })
+      store.ensureSession('settling', 'scope')
+      const run = store.start('settling', '普通任务')
+      const terminal: string[] = []
+      const pending = streamChat(
+        store,
+        run,
+        answer(async () => {
+          await writeFile(join(root, 'file.txt'), 'first change\n')
+        }),
+        env,
+        64000,
+        (part) => {
+          if (part.type === 'finish') terminal.push(store.listRuns('settling')[0].status)
+        },
+        cancellation.signal
+      )
+      await entered.promise
+      expect(store.state('settling')).toMatchObject({
+        status: 'running',
+        activity: { phase: 'settling' },
+      })
+      expect(terminal).toEqual([])
+      expect(gitReview(store, 'settling', run.id).review?.latest).toBeUndefined()
+      if (mode === 'complete') {
+        release.resolve()
+        expect((await pending).status).toBe('completed')
+        expect(terminal).toEqual(['completed'])
+        expect(
+          gitReview(store, 'settling', run.id).review?.latest?.files[0]?.unstaged?.diff
+        ).toContain('+first change')
+      } else {
+        cancellation.abort()
+        expect((await pending).status).toBe('paused')
+        expect(terminal).toEqual([])
+        const first = gitReview(store, 'settling', run.id).review!
+        expect(first.status).toBe('paused')
+        expect(first.latest?.state).toBe('unavailable')
+        const resumed = store.claim('settling')
+        expect(resumed.id).toBe(run.id)
+        expect(
+          (
+            await streamChat(
+              store,
+              resumed,
+              answer(async () => {
+                await writeFile(join(root, 'file.txt'), 'new attempt\n')
+              }),
+              env,
+              64000,
+              () => {}
+            )
+          ).status
+        ).toBe('completed')
+        const final = gitReview(store, 'settling', run.id).review!
+        expect(final.baseline).toEqual(first.baseline)
+        expect(final.latest?.files[0]?.unstaged?.diff).toContain('+new attempt')
+        release.resolve()
+        await late.promise
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(gitReview(store, 'settling', run.id).review).toEqual(final)
+        expect(
+          store.events('settling', run.id).filter((event) => event.type === 'run.completed')
+        ).toHaveLength(1)
+      }
+    } finally {
+      release.resolve()
+      await env?.close()
+      store.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30000
+)

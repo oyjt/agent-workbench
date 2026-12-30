@@ -61,3 +61,9 @@
 
 - 通用 UI 优先复用 `apps/web/components/ui` 的 shadcn/ui 官方 registry 组件与语义 token：Button、Dialog、Select/SelectField、Input、Textarea、Checkbox、RadioGroup、Table、Badge、DropdownMenu、Popover、Tabs、Label、Collapsible、Tooltip（必要的纯图标操作）。现有 Radix/new-york、esbuild + Tailwind CLI、Streamdown 和局部状态保持；避免全量 preset 改写或重复运行状态框架。禁止新增裸 select、手写表单通用样式、业务内重复 Radix 样式/浮层或硬编码明暗状态色；确有专用原生交互理由的控件按 DESIGN.md 边界保留。
 - 表单/UI 改动验收同时覆盖键盘、默认/继承值、禁用、焦点、真实主题和窄屏溢出，包括移动覆盖层跨断点解除 inert。条件确认不得因迁移成异步弹窗而失去原子目标保护。E2E 必须点击可见组件及真实选项，不操作隐藏 form bridge 或伪造事件。保持现有 API、审批、未保存守卫、权限、会话及产物事实。
+
+
+## Runtime Refinement A
+
+- Run 完成由原 SQLite 所有权和本次 attempt、有效消息链、未决审批、在途工具、effect 与现有交付守卫共同决定；SDK finish 仅在权威结束事务后通知。不得把 detached Job 或 `run:end` 可选通知当成已完成执行，待发队列仍用真实同 Run CAS。
+- Git 最终审查在当前 attempt 读取并保存，超时/取消明确不可用；晚到的读结果不允许落入已释放所有权或新 attempt。可信扩展 start/step 在原累计截止的可清理真实计时器内等待（一次性 CLI 不得因 unref timer 提前 exit 0），end 仅限时协作通知，不阻塞终态，无法强杀任意不合作宿主 JS。浏览器只接收同会话、当前选择与足够新的权威响应；不重放 POST、不虚构进度。

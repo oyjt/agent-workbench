@@ -1,8 +1,16 @@
+import { abortable } from '../agent/abortable.ts'
 import type { AppStore, ChatRun } from './index.ts'
 import type { GitService } from '../workspace/git.ts'
 import type { GitReview, GitSnapshot } from '@agent-workbench/protocol/git'
 import type { FileChangeProposal } from '@agent-workbench/protocol/api'
 
+const unavailable = (): GitSnapshot => ({
+  observedAt: Date.now(),
+  state: 'unavailable',
+  head: null,
+  branch: null,
+  files: [],
+})
 const parse = (value: unknown) => JSON.parse(String(value)) as GitSnapshot
 type Native = FileChangeProposal
 function writes(store: AppStore, run: string): Native[] {
@@ -73,42 +81,52 @@ export async function captureGitBaseline(
   store: AppStore,
   run: ChatRun,
   git: GitService,
-  signal?: AbortSignal
+  signal: AbortSignal
 ) {
   if (store.db.prepare('SELECT 1 FROM run_git_reviews WHERE run=?').get(run.id)) return
+  const active = AbortSignal.any([signal, AbortSignal.timeout(12000)])
   const snapshot: GitSnapshot =
     run.attempts === 1
-      ? await git.capture(signal)
-      : { observedAt: Date.now(), state: 'unavailable', head: null, branch: null, files: [] }
+      ? await abortable(active, () => git.capture(active)).catch(unavailable)
+      : unavailable()
   // 缺失旧基线（例如中断或旧会话）不能在恢复后伪造任务开始前状态。
   // 原始基线仅首次领取；恢复绝不覆盖。
   store.db
     .prepare(`INSERT OR IGNORE INTO run_git_reviews(run,baseline,status)
-    SELECT id,?,'running' FROM chat_runs WHERE id=? AND owner=? AND status='running'`)
-    .run(JSON.stringify(snapshot), run.id, store.owner)
+    SELECT id,?,'running' FROM chat_runs WHERE id=? AND owner=? AND attempts=? AND status='running'`)
+    .run(JSON.stringify(snapshot), run.id, store.owner, run.attempts)
 }
-export async function captureGitLatest(store: AppStore, run: ChatRun, git: GitService) {
+/** 在仍持有本次执行所有权时核实并保存审查；取消/超时是 unavailable 而不是虚假成功。 */
+export async function captureGitLatest(
+  store: AppStore,
+  run: ChatRun,
+  git: GitService,
+  signal: AbortSignal
+) {
   const attempt = run.attempts
-  const initial = store.db.prepare('SELECT status,attempts FROM chat_runs WHERE id=?').get(run.id)
-  if (!initial || Number(initial.attempts) !== attempt) return
-  const row = store.db.prepare('SELECT baseline FROM run_git_reviews WHERE run=?').get(run.id)
+  const row = store.db
+    .prepare(`SELECT g.baseline FROM run_git_reviews g JOIN chat_runs r ON r.id=g.run
+    WHERE r.id=? AND r.owner=? AND r.attempts=? AND r.status='running'`)
+    .get(run.id, store.owner, attempt)
   if (!row) return
   const baseline = parse(row.baseline),
     native = writes(store, run.id)
-  const latest = await git.capture(undefined, true, [
-    ...baseline.files.map((file) => file.path),
-    ...native.map((proposal) => proposal.path),
-  ])
+  const active = AbortSignal.any([signal, AbortSignal.timeout(12000)])
+  const latest = await abortable(active, () =>
+    git.capture(active, true, [
+      ...baseline.files.map((file) => file.path),
+      ...native.map((proposal) => proposal.path),
+    ])
+  ).catch(unavailable)
   const attributed = attributeGitChanges(baseline, latest, native)
   const pending = store.db
     .prepare("SELECT 1 FROM background_jobs WHERE run=? AND status IN ('running','interrupted')")
     .get(run.id)
-  const status = store.db.prepare('SELECT status,attempts FROM chat_runs WHERE id=?').get(run.id)
-  // 若另一个请求已恢复，不覆盖其更晚的审查状态。
-  if (!status || Number(status.attempts) !== attempt || status.status !== initial.status) return
+  // 迟到的只读任务不能写回已暂停、已完成或已被新尝试领取的 Run。
   store.db
-    .prepare('UPDATE run_git_reviews SET latest=?,status=?,pending_jobs=? WHERE run=?')
-    .run(JSON.stringify(attributed), String(status.status), pending ? 1 : 0, run.id)
+    .prepare(`UPDATE run_git_reviews SET latest=?,pending_jobs=? WHERE run=?
+    AND EXISTS(SELECT 1 FROM chat_runs WHERE id=? AND owner=? AND attempts=? AND status='running')`)
+    .run(JSON.stringify(attributed), pending ? 1 : 0, run.id, run.id, store.owner, attempt)
 }
 export function gitReviewCount(store: AppStore, session: string) {
   return Number(

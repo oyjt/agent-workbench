@@ -131,6 +131,7 @@ export const runActivityPhaseSchema = z.enum([
   'verification',
   'verification-finished',
   'repair',
+  'settling',
 ])
 export type RunActivityPhase = z.infer<typeof runActivityPhaseSchema>
 export const runActivitySchema = z

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import type { Tool, ToolSet } from 'ai'
 import { createHash } from 'node:crypto'
+import { abortable } from '../agent/abortable.ts'
 import type { ContextSection, PromptSection } from '../agent/prompt.ts'
 import { parseCustomTheme, type Theme } from '@agent-workbench/protocol/theme'
 const identifier = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
@@ -51,7 +52,13 @@ const reserved = new Set([
   'usage',
 ])
 export type Lifecycle = 'run:start' | 'run:step' | 'run:end' | 'close'
-export type ExtensionEvent = { session?: string; run?: string; status?: string; attempt?: number }
+export type ExtensionEvent = {
+  session?: string
+  run?: string
+  status?: string
+  attempt?: number
+  signal?: AbortSignal
+}
 export type Hook = (event: ExtensionEvent) => void | Promise<void>
 export type Command = (args: string, ctx: { session: string }) => string | Promise<string>
 export type ContextContribution = (ctx: { session: string }) => string | Promise<string>
@@ -166,8 +173,11 @@ export class ExtensionRegistry {
       })
     return result
   }
-  async emit(event: Lifecycle, data: ExtensionEvent) {
-    for (const fn of this.hooks.get(event) ?? []) await fn(data)
+  async emit(event: Lifecycle, data: ExtensionEvent, signal?: AbortSignal) {
+    for (const fn of this.hooks.get(event) ?? []) {
+      if (signal) await abortable(signal, async () => fn({ ...data, signal }))
+      else await fn(data)
+    }
   }
   info() {
     return {

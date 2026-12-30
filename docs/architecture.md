@@ -87,3 +87,8 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ### SQLite 真实范围历史读取（v1.1 P0-E）
 
 复用原可见历史投影，以 `(session, view, ordinal)` 作为实际 SQLite 范围键；committed 和 active 展示视图独立，原 ModelMessage 仍为权威。权威写事务中维护索引，原生敏感写入参数不进入索引，大型工具结果单独按内容绑定引用读取；推理/来源事件按真实序号与当前 Run 范围局部更新，不能证明边界只在写事务严格重算。UI 页面最多读取 50 个索引范围项，搜索、附件、定位、滚动及版本关联保持旧语义，不在 GET 中完整解码权威历史。实际性能、写入与空间代价、格式 2 旧库拒绝详见 [E 历史性能](research/v11-e-history.md)。
+
+
+## Runtime Refinement A：可靠收尾
+
+`agent/chat.ts` 继续使用官方 ToolLoopAgent 的消息链、流及 hooks：SDK stop 之后沿用验收与交付检查，校验完整消息链、未完成执行与当前 attempt；授权 Git 审查在原 Run 仍持有所有权时由只读服务有界保存，失败如实 unavailable。`AppStore` 的原事务检查未决审批、执行中/不明的 effect 与当前 attempt 的在途工具，完成事务释放所有权后才发 SDK 消息 finish 通知。通知失败不反转权威终态。`run:start`、`run:step` 的等待受原累计 deadline，使用可清理且在执行期间保持进程活跃的计时器，避免一次性 CLI 无句柄时提前退出，`run:end` 仅为终态后可选通知、协作截止时间 1 秒，不属于任务证据、不得作为执行/交付门槛。任意受信任宿主 JS 不能通过 Promise 超时保证强制终止。前端对会话选择和实际返回快照做顺序核实，保留原 SSE、持久化历史重新读取及待发队列 CAS。无新运行引擎、数据库格式或 Provider。

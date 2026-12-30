@@ -11,7 +11,7 @@
 
 ## Run 基线、证据与归因
 
-在真实 Agent Run 第一次尝试开始、扩展 run:start 前，记录 Git 基线；在尝试结束及 run:end 后捕获当前审查结果。初始基线只写一次，批准/恢复不覆盖；如果旧 Run 或崩溃未写入首次基线，则明确不可用，不根据后来工作区反推。当前 Run 状态、快照时刻、后台命令仍未完成或待核实单独展示。只有既有原生 `create_file/replace_text` 的真实 `file_changes.applied` 且 effect 完成、输入和文件指纹匹配，并由 tool.completed 事件排序的证据才用于证明 Agent 原生修改。Git 不推测未登记的工具作者：
+在真实 Agent Run 第一次尝试开始、扩展 run:start 前，记录 Git 基线；在当前 Runtime Refinement A 中，尝试结束事务前仍持有同一次所有权时有界捕获审查结果，run:end 仅终态后的可选通知。初始基线只写一次，批准/恢复不覆盖；如果旧 Run 或崩溃未写入首次基线，则明确不可用，不根据后来工作区反推。当前 Run 状态、快照时刻、后台命令仍未完成或待核实单独展示。只有既有原生 `create_file/replace_text` 的真实 `file_changes.applied` 且 effect 完成、输入和文件指纹匹配，并由 tool.completed 事件排序的证据才用于证明 Agent 原生修改。Git 不推测未登记的工具作者：
 
 - **任务前已有**：基线脏文件且安全正文、暂存及工作树状态一致，无已记录原生变更。
 - **原生 Agent 证据**：基线无该脏文件，原生链 beforeSha→afterSha 连通且最终真实正文一致、HEAD 不变，暂存状态无覆盖，证明可观察的原生贡献；不证明其排他作者。

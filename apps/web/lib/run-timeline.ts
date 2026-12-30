@@ -77,6 +77,7 @@ export const activityLabels: Record<RunActivityPhase, string> = {
   verification: '正在验收',
   'verification-finished': '验收已结束，等待运行结果',
   repair: '发现交付缺口，正在补救',
+  settling: '正在核实并保存运行结果',
 }
 const categories: Record<DeliveryCheck['category'], string> = {
   webpage: '网页',

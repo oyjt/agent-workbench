@@ -6,6 +6,7 @@ import type { WebSource } from '@agent-workbench/protocol/search'
 import {
   tool,
   wrapLanguageModel,
+  validateModelMessages,
   type LanguageModel,
   type ModelMessage,
   type TextStreamPart,
@@ -107,7 +108,7 @@ export async function streamChat(
     const activity = { run: run.id, phase, at: Date.now() }
     // 观测失败不能改变执行、审批或已提交效果。
     try {
-      store.recordActivity(run.id, activity)
+      store.recordActivity(run, activity)
       options.onActivity?.(activity)
     } catch {
       /* 仅观测 */
@@ -161,11 +162,7 @@ export async function streamChat(
   let truncated = false
   let unsafeLength = false
   let finalCheckpoint: ModelMessage[] | undefined
-  const active = AbortSignal.any([
-    abort.signal,
-    AbortSignal.timeout(Math.max(0, timeout - store.runBudget(run.id).elapsed)),
-    ...(signal ? [signal] : []),
-  ])
+  let failedFinish: TextStreamPart<ToolSet> | undefined
   const useGit =
     !options.child &&
     store.turnOptions(run.id).chatMode === 'agent' &&
@@ -177,15 +174,43 @@ export async function streamChat(
     )
       ? env.verificationWorkspace.gitService
       : undefined
+  // 原生 AbortSignal.timeout 使用 unref timer。一次性 CLI 若只有等待中的扩展
+  // Promise，可能在 deadline 到达前直接以 0 退出；执行期间必须保留一个真实计时器。
+  const deadline = new AbortController()
+  const deadlineTimer = setTimeout(
+    () => deadline.abort(new DOMException('累计运行时间已耗尽', 'TimeoutError')),
+    Math.max(0, timeout - store.runBudget(run.id).elapsed)
+  )
+  const active = AbortSignal.any([abort.signal, deadline.signal, ...(signal ? [signal] : [])])
+  let gitSettled = false
+  const settleGit = async () => {
+    if (!useGit || gitSettled) return
+    gitSettled = true
+    await captureGitLatest(store, run, useGit, active)
+  }
+  // 消息层 finish 是传输通知，不得反转已经持久化的运行终态。
+  const notifyFinish = (part: TextStreamPart<ToolSet> | undefined) => {
+    if (part) {
+      try {
+        emit(part)
+      } catch {
+        /* 传输失败不改变权威结果 */
+      }
+    }
+  }
   try {
     store.attempt(run)
-    if (useGit) await captureGitBaseline(store, run, useGit, active).catch(() => {})
+    if (useGit) await captureGitBaseline(store, run, useGit, active)
     remaining()
-    await env.harness?.extensions.emit('run:start', {
-      session: run.session,
-      run: run.id,
-      attempt: run.attempts,
-    })
+    await env.harness?.extensions.emit(
+      'run:start',
+      {
+        session: run.session,
+        run: run.id,
+        attempt: run.attempts,
+      },
+      active
+    )
     const config = metricConfig(env.harness?.env)
     let segment = 0
     for (;;) {
@@ -572,11 +597,15 @@ export async function streamChat(
                   used.unknown ? 'budget-unknown' : 'budget-tokens'
                 )
             }
-            await env.harness?.extensions.emit('run:step', {
-              session: run.session,
-              run: run.id,
-              attempt: run.attempts,
-            })
+            await env.harness?.extensions.emit(
+              'run:step',
+              {
+                session: run.session,
+                run: run.id,
+                attempt: run.attempts,
+              },
+              active
+            )
           } catch (error) {
             fail(error)
           }
@@ -781,9 +810,11 @@ export async function streamChat(
           const preview = workspaceWritePreview(guarded[request.tool])
           if (preview) request.fileProposal = await preview(request.input).catch(() => null)
         }
+        // 审批消息必须和审批记录同一事务保存；取消时不能写孤立的待批准消息。
+        await settleGit()
         active.throwIfAborted()
         store.waiting(run, messages, requests)
-        if (emittedFinish) emit(emittedFinish)
+        notifyFinish(emittedFinish)
         return { status: 'awaiting' }
       }
       const finishReason = await result.finishReason
@@ -860,7 +891,7 @@ export async function streamChat(
         }
       }
       if (finishReason !== 'stop') {
-        if (emittedFinish) emit(emittedFinish)
+        failedFinish = emittedFinish
         remaining()
         throw Error('执行预算或模型未正常结束')
       }
@@ -871,12 +902,15 @@ export async function streamChat(
         verification.status === 'unconfigured' &&
         store.plan(run.id).some((item) => !['succeeded', 'skipped'].includes(item.status))
       ) {
-        if (emittedFinish) emit(emittedFinish)
+        finalCheckpoint = messages
+        await settleGit()
+        active.throwIfAborted()
         store.pause(run, 'continuation-review', messages, {
           cause: 'verification',
           strategy: 'escalate',
           outcome: 'blocked',
         })
+        notifyFinish(emittedFinish)
         return {
           status: 'paused',
           message: '执行计划仍有未完成事项；安全续写不会重放工具，请核实后放弃并开启新任务。',
@@ -903,12 +937,15 @@ export async function streamChat(
           onVerification
         )
         if (finalVerification.status !== 'passed') {
-          if (emittedFinish) emit(emittedFinish)
+          finalCheckpoint = messages
+          await settleGit()
+          active.throwIfAborted()
           store.pause(run, 'verification', messages, {
             cause: 'verification',
             strategy: 'replan',
             outcome: 'blocked',
           })
+          notifyFinish(emittedFinish)
           return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
         }
       }
@@ -993,12 +1030,14 @@ export async function streamChat(
               continue
             }
           }
-          if (emittedFinish) emit(emittedFinish)
+          await settleGit()
+          active.throwIfAborted()
           store.pause(run, reason, messages, {
             cause: 'verification',
             strategy: 'escalate',
             outcome: 'blocked',
           })
+          notifyFinish(emittedFinish)
           return {
             status: 'paused',
             message:
@@ -1010,9 +1049,21 @@ export async function streamChat(
           }
         }
       }
+      observe('settling')
+      // SDK 完整消息链、真实本地执行、审批及现有验收均已结束，才有资格提交 Run。
+      if (
+        executing.size ||
+        !validateModelMessages({ messages, allowTrailingPendingToolCalls: false }).valid
+      )
+        throw Error('仍有未完成的工具或无法核实的消息链')
+      finalCheckpoint = messages
+      await settleGit()
       active.throwIfAborted()
-      if (emittedFinish) emit(emittedFinish)
+      // 同步工作后定时器可能尚未回调；完成前再核实原累计时钟，不重置预算。
+      if (store.runBudget(run.id).elapsed >= timeout)
+        throw new BudgetError('累计运行时间已耗尽；请放弃任务或调整明确预算后恢复。', 'budget-time')
       store.complete(run, messages)
+      notifyFinish(emittedFinish)
       return { status: 'completed' }
     }
   } catch (error) {
@@ -1032,6 +1083,8 @@ export async function streamChat(
               active.reason.name === 'TimeoutError'
             ? 'tool_timeout'
             : recoveryCause(error)
+    // 失败时也只观察本次仍持有的 Git 状态，不因收尾失败掩盖原始错误。
+    await settleGit().catch(() => {})
     store.pause(
       run,
       unsafeLength
@@ -1055,6 +1108,7 @@ export async function streamChat(
           ? 'budget-context'
           : undefined
     )
+    notifyFinish(failedFinish)
     if (store.state(run.session).status === 'reconcile')
       return {
         status: 'reconcile',
@@ -1077,16 +1131,28 @@ export async function streamChat(
                 : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
     }
   } finally {
-    try {
-      await env.harness?.extensions.emit('run:end', {
-        session: run.session,
-        run: run.id,
-        attempt: run.attempts,
-        status: store.state(run.session).status,
-      })
-    } catch {
-      /* hook 错误不改变已经持久化的运行结果 */
+    clearTimeout(deadlineTimer)
+    // run:end 是完成后通知，不是任务执行或验收。只限制等待/后续 hook，无法强杀可信宿主 JS。
+    if (env.harness) {
+      const row = store.db
+        .prepare('SELECT status FROM chat_runs WHERE id=? AND attempts=?')
+        .get(run.id, run.attempts)
+      const actual = String(row?.status)
+      if (['completed', 'awaiting', 'paused', 'reconcile'].includes(actual))
+        void env.harness.extensions
+          .emit(
+            'run:end',
+            {
+              session: run.session,
+              run: run.id,
+              attempt: run.attempts,
+              status: actual === 'completed' ? 'idle' : actual,
+            },
+            AbortSignal.timeout(1000)
+          )
+          .catch(() => {
+            console.warn('运行结束扩展通知失败或超时；不影响已持久化的运行结果。')
+          })
     }
-    if (useGit) await captureGitLatest(store, run, useGit).catch(() => {})
   }
 }

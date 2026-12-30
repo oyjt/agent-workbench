@@ -788,10 +788,11 @@ export class AppStore {
     }
   }
   /** 只记录变化的阶段，调用者须持有原 Run。 */
-  recordActivity(run: string, activity: RunActivity) {
+  recordActivity(run: ChatRun, activity: RunActivity) {
     this.transaction(() => {
-      this.own(run)
-      this.event(run, 'run.activity', runActivitySchema.parse(activity))
+      this.ownAttempt(run)
+      if (activity.run !== run.id) throw Error('运行活动不属于当前任务')
+      this.event(run.id, 'run.activity', runActivitySchema.parse(activity))
     })
   }
   start(
@@ -1051,7 +1052,7 @@ export class AppStore {
   }
   recordDelivery(run: ChatRun, check: DeliveryCheck) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       this.event(run.id, 'run.delivery_checked', check)
     })
   }
@@ -1062,7 +1063,7 @@ export class AppStore {
     reason: 'delivery-missing' | 'delivery-blocked' | 'completion-review'
   ) {
     return this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       if (
         this.autoContinuationCount(run.id) >= 2 ||
         this.deliveryUserIndex(run.id) >= run.messages.length ||
@@ -1110,7 +1111,7 @@ export class AppStore {
     candidates: readonly string[],
     needsReplan: boolean
   ) {
-    this.own(run.id)
+    this.ownAttempt(run)
     if (
       this.pending(run.id).length ||
       this.hasUnknown(run.id) ||
@@ -1205,7 +1206,7 @@ export class AppStore {
     prepared: NonNullable<ReturnType<AppStore['prepareLengthContinuation']>>
   ) {
     return this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const count = this.autoContinuationCount(run.id)
       if (
         count >= 2 ||
@@ -1365,9 +1366,18 @@ export class AppStore {
     )
       throw Error('执行所有权已失效')
   }
+  private ownAttempt(run: ChatRun) {
+    this.own(run.id)
+    if (
+      !this.db
+        .prepare('SELECT 1 FROM chat_runs WHERE id=? AND attempts=?')
+        .get(run.id, run.attempts)
+    )
+      throw Error('执行尝试已失效')
+  }
   attempt(run: ChatRun) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       if (run.attempts >= 16) throw Error('请求预算耗尽')
       this.db
         .prepare(
@@ -1381,7 +1391,7 @@ export class AppStore {
   }
   waiting(run: ChatRun, messages: ModelMessage[], requests: ApprovalRequest[]) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const count = Number(
         this.db.prepare('SELECT count(*) AS n FROM chat_approvals WHERE run=?').get(run.id)?.n
       )
@@ -1423,6 +1433,7 @@ export class AppStore {
         strategy: 'escalate',
         outcome: 'blocked',
       } satisfies RecoveryObservation)
+      this.db.prepare("UPDATE run_git_reviews SET status='awaiting' WHERE run=?").run(run.id)
       this.event(run.id, 'run.awaiting', {
         approvals: requests.map((a) => ({ id: a.id, tool: a.tool, callId: a.toolCallId })),
       })
@@ -1502,11 +1513,28 @@ export class AppStore {
   }
   complete(run: ChatRun, messages: ModelMessage[]) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       if (!['unconfigured', 'passed'].includes(this.verification(run.id).status))
         throw Error('任务验收未通过')
-      if (this.hasUnknown(run.id) || this.hasOrphanEffect(run.id, messages))
-        throw Error('存在不确定工具结果或缺失检查点')
+      if (
+        this.pending(run.id).length ||
+        this.hasUnknown(run.id) ||
+        this.hasOrphanEffect(run.id, messages) ||
+        this.db
+          .prepare("SELECT 1 FROM effects WHERE run=? AND status='executing' LIMIT 1")
+          .get(run.id) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM tool_timings WHERE run=? AND attempt=? AND status='started' LIMIT 1"
+          )
+          .get(run.id, run.attempts) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM model_calls WHERE run=? AND attempt=? AND status='started' LIMIT 1"
+          )
+          .get(run.id, run.attempts)
+      )
+        throw Error('存在未结束的工具、模型请求、审批、不确定工具结果或缺失检查点')
       const delta = this.db.prepare('SELECT hash FROM run_context WHERE run=?').get(run.id)
       if (delta)
         this.db
@@ -1519,6 +1547,7 @@ export class AppStore {
           "UPDATE chat_runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?"
         )
         .run(JSON.stringify(messages), run.id)
+      this.db.prepare("UPDATE run_git_reviews SET status='completed' WHERE run=?").run(run.id)
       this.event(run.id, 'run.completed', {})
       this.updateHistoryView(run.session, committedView, messages, run.id)
       this.db
@@ -1535,7 +1564,7 @@ export class AppStore {
     budgetReason?: string
   ) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       if (finalCheckpoint) {
         const parsed = messageSchema.parse(finalCheckpoint)
         this.db
@@ -1566,6 +1595,7 @@ export class AppStore {
           outcome: 'blocked',
         } satisfies RecoveryObservation)
       else if (recovery) this.event(run.id, 'recovery.observed', recovery)
+      this.db.prepare('UPDATE run_git_reviews SET status=? WHERE run=?').run(state, run.id)
       this.event(run.id, 'run.' + state, {
         ...(reason ? { reason } : {}),
         ...(budgetReason ? { budgetReason } : {}),
@@ -1591,7 +1621,7 @@ export class AppStore {
   /** 仅在持有 run 所有权时写入检查点，绝不覆盖已完成 Session 历史。 */
   checkpoint(run: ChatRun, messages: ModelMessage[], callId?: string) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const parsed = messageSchema.parse(messages)
       this.db
         .prepare('UPDATE chat_runs SET messages=? WHERE id=?')
@@ -1638,7 +1668,7 @@ export class AppStore {
   }
   modelIntent(run: ChatRun, callId: string, calls: { id: string; tool: string; hash: string }[]) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       this.event(run.id, 'model.response', { callId, attempt: run.attempts, calls })
     })
   }
@@ -2013,7 +2043,7 @@ export class AppStore {
   /** 供应商明确拒绝 HTTP 429：保留实际请求，不能虚报 Token。 */
   rejectRateLimitedModelCall(run: ChatRun) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const call = this.db
         .prepare("SELECT call_id FROM model_calls WHERE run=? AND attempt=? AND status='started'")
         .get(run.id, run.attempts)
@@ -2044,7 +2074,7 @@ export class AppStore {
     }
   ) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const manifest = Object.fromEntries(
         (call.tools ?? []).map((tool, i) => [
           typeof tool.name === 'string' ? tool.name : 'provider-tool-' + i,
@@ -2122,7 +2152,7 @@ export class AppStore {
     }
   ) {
     this.transaction(() => {
-      this.own(run.id)
+      this.ownAttempt(run)
       const updated = this.db
         .prepare(
           "UPDATE model_calls SET status='completed',usage=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
@@ -2143,6 +2173,7 @@ export class AppStore {
   /** 事件只记录本地执行边界；无输入/输出或凭据，未知结束状态不推测。 */
   startToolTiming(run: ChatRun, callId: string, tool: string) {
     this.transaction(() => {
+      this.ownAttempt(run)
       this.db
         .prepare(
           "INSERT INTO tool_timings(run,attempt,call_id,tool,started,status) VALUES (?,?,?,?,?,'started')"
@@ -2158,20 +2189,29 @@ export class AppStore {
     status: 'completed' | 'failed' | 'cancelled',
     durationMs: number
   ) {
-    this.transaction(() => {
+    return this.transaction(() => {
+      if (
+        !this.db
+          .prepare(
+            "SELECT 1 FROM chat_runs WHERE id=? AND owner=? AND attempts=? AND status='running'"
+          )
+          .get(run.id, this.owner, run.attempts)
+      )
+        return false
       const updated = this.db
         .prepare(
           "UPDATE tool_timings SET status=?,duration=? WHERE run=? AND attempt=? AND call_id=? AND status='started'"
         )
         .run(status, durationMs, run.id, run.attempts, callId)
-      if (updated.changes === 1)
-        this.event(run.id, 'tool.execution.finished', {
-          callId,
-          tool,
-          attempt: run.attempts,
-          status,
-          durationMs,
-        })
+      if (updated.changes !== 1) return false
+      this.event(run.id, 'tool.execution.finished', {
+        callId,
+        tool,
+        attempt: run.attempts,
+        status,
+        durationMs,
+      })
+      return true
     })
   }
   /** 持久化 Run 的实际请求数、已报告用量与活跃时长；崩溃间隔保守计入。 */
