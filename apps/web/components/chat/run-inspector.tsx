@@ -22,6 +22,7 @@ import {
   deliveredNotice,
   deliveryDetail,
   mergeRunEvents,
+  recoveryLabels,
   timelineItem,
 } from '../../lib/run-timeline.ts'
 function TimelineRow({ event }: { event: RunEvent }) {
@@ -260,28 +261,7 @@ export function RunInspector({
               </h3>
               {run.recovery.slice(-8).map((item) => (
                 <div key={item.id} className="mb-2 rounded-md border p-2 text-xs">
-                  <div className="font-medium">
-                    {
-                      {
-                        provider_connection: '供应商连接或服务异常',
-                        provider_rate_limit: '供应商限流',
-                        provider_error: '供应商拒绝',
-                        model_output: '模型输出格式异常',
-                        tool_input: '工具参数错误',
-                        tool_timeout: '执行超时',
-                        tool_error: '工具结果错误',
-                        child_failed: '子任务失败',
-                        process_exit: '进程异常退出',
-                        checkpoint_incomplete: '检查点不完整',
-                        unknown_effect: '外部效果不确定',
-                        approval: '等待人工审批',
-                        cancelled: '已取消',
-                        verification: '任务验收未通过',
-                        budget: '预算限制',
-                        unknown: '原因未确认',
-                      }[item.cause]
-                    }
-                  </div>
+                  <div className="font-medium">{recoveryLabels[item.cause]}</div>
                   <div className="mt-1 text-muted-foreground">
                     {
                       {

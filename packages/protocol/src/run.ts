@@ -132,7 +132,26 @@ export const runBudgetReasonSchema = z.enum([
   'budget-context',
 ])
 export type RunBudgetReason = z.infer<typeof runBudgetReasonSchema>
+export const providerPauseReasonSchema = z.enum([
+  'provider_headers_timeout',
+  'provider_first_event_timeout',
+  'provider_stream_idle_timeout',
+  'provider_stream_interrupted',
+  'provider_missing_finish',
+  'provider_rate_limit',
+  'provider_quota',
+  'provider_auth',
+  'provider_context',
+  'provider_request',
+  'provider_server',
+  'provider_connection',
+  'provider_error',
+  'model_output',
+  'tool_timeout',
+  'cancelled',
+])
 export const runPauseReasonSchema = z.enum([
+  ...providerPauseReasonSchema.options,
   ...runBudgetReasonSchema.options,
   'length',
   'length-unsafe',
@@ -206,19 +225,15 @@ export const deliveryCheckSchema = z
 export type DeliveryCheck = z.infer<typeof deliveryCheckSchema>
 
 export type RecoveryCause =
-  | 'provider_connection'
-  | 'provider_rate_limit'
-  | 'provider_error'
-  | 'model_output'
+  | z.infer<typeof providerPauseReasonSchema>
+  | 'run_deadline'
   | 'tool_input'
-  | 'tool_timeout'
   | 'tool_error'
   | 'child_failed'
   | 'process_exit'
   | 'checkpoint_incomplete'
   | 'unknown_effect'
   | 'approval'
-  | 'cancelled'
   | 'verification'
   | 'budget'
   | 'unknown'

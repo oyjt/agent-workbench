@@ -107,6 +107,19 @@ export async function startWebModel() {
       )
       return
     }
+    if (last?.role === 'user' && String(last.content).includes('恢复配额测试')) {
+      // 即使明确允许立即重试，也不能重复硬配额拒绝。
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0' }).end(
+        JSON.stringify({
+          error: {
+            message: 'fixture provider detail PRIVATE_QUOTA_MARKER',
+            type: 'insufficient_quota',
+            code: 'insufficient_quota',
+          },
+        })
+      )
+      return
+    }
     if (last?.role === 'user' && String(last.content).includes('恢复限流测试')) {
       res
         .writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' })

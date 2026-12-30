@@ -17,6 +17,8 @@ import { questionSchema } from '@agent-workbench/protocol/question'
 import {
   planSchema,
   observedProviderFinishReason,
+  providerPauseReasonSchema,
+  type RecoveryCause,
   type ProviderFinishReason,
   verificationConditionsSchema,
   type RunActivity,
@@ -24,7 +26,12 @@ import {
 } from '@agent-workbench/protocol/run'
 import { verifyConditions } from './verification.ts'
 import { checkDelivery, deliveryToolsAvailable } from './completion.ts'
-import { modelWithRecovery, recoveryCause, reportToolFailure } from './recovery.ts'
+import {
+  modelWithRecovery,
+  recoveryCause,
+  reportToolFailure,
+  outputTimeoutCause,
+} from './recovery.ts'
 import { inputHash, type AppStore, type ChatRun, type ApprovalRequest } from '../storage/index.ts'
 import type { openEnvironment } from './environment.ts'
 import { captureGitBaseline, captureGitLatest } from '../storage/git.ts'
@@ -43,6 +50,7 @@ import { configuredPreset, filterPresetTools } from '../presets/index.ts'
 import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
+import { providerTimeouts } from '../providers/timeouts.ts'
 import { nativeSearchTool, modelReasoning, dashScopeNativeSearch } from '../providers/index.ts'
 import type { Config } from '../config/index.ts'
 import { source } from '../tools/web-source.ts'
@@ -88,6 +96,33 @@ function contextArchiveTool(store: AppStore, session: string) {
     execute: ({ id, offset, query }) => store.readContextArchive(session, id, offset, query),
   })
 }
+function failureMessage(reason: z.infer<typeof providerPauseReasonSchema>) {
+  const detail = {
+    provider_headers_timeout: '供应商连接或等待响应头超时',
+    provider_first_event_timeout: '等待供应商首个有效输出超时',
+    provider_stream_idle_timeout: '供应商流式输出长时间无有效进展',
+    provider_stream_interrupted: '供应商流式响应异常中断',
+    provider_missing_finish: '供应商响应缺少合法结束事件',
+    provider_rate_limit: '供应商请求限流',
+    provider_quota: '供应商余额或配额不足',
+    provider_auth: '供应商鉴权或访问权限失败',
+    provider_context: '供应商报告上下文超限',
+    provider_request: '供应商拒绝请求参数或接口',
+    provider_server: '供应商服务端错误',
+    provider_connection: '供应商网络连接失败',
+    provider_error: '供应商响应异常',
+    model_output: '供应商输出无法解析',
+    tool_timeout: '工具执行超时',
+    cancelled: '运行已停止',
+  }[reason]
+  const advice =
+    reason === 'provider_quota'
+      ? '请检查供应商账户后恢复或放弃。'
+      : reason === 'provider_rate_limit'
+        ? '请稍后恢复或放弃。'
+        : '请检查模型、配置或执行预算，再恢复或放弃。'
+  return detail + '；' + advice
+}
 // 每次调用由官方 ToolLoopAgent 完成；SQLite 保留完整历史，投影仅用于请求。
 export async function streamChat(
   store: AppStore,
@@ -101,6 +136,7 @@ export async function streamChat(
     child?: boolean
     limits?: ReturnType<typeof runLimits>
     modelConfig?: Config
+    timeouts?: Pick<typeof providerTimeouts, 'firstChunkMs' | 'chunkMs' | 'toolMs'>
     onAutoContinuation?: (count: number) => void
     onActivity?: (activity: RunActivity) => void
   } = {}
@@ -135,6 +171,12 @@ export async function streamChat(
   const allowedTools =
     env.allowedTools ?? (env.harness ? configuredPreset(env.harness.env).tools : undefined)
   const limits = options.limits ?? runLimits(env.harness?.env)
+  const timeouts = options.timeouts ?? {
+    firstChunkMs: providerTimeouts.firstChunkMs,
+    chunkMs: providerTimeouts.chunkMs,
+    toolMs: providerTimeouts.toolMs,
+  }
+  let observedFailure: RecoveryCause | undefined
   const abort = new AbortController()
   let blocked: Error | undefined
   class BudgetError extends Error {
@@ -330,7 +372,12 @@ export async function streamChat(
           ),
           store,
           run,
-          onExecution
+          onExecution,
+          active,
+          () => {
+            observedFailure = 'tool_timeout'
+            abort.abort(new Error('工具执行超时'))
+          }
         ),
         store,
         run.id,
@@ -370,6 +417,8 @@ export async function streamChat(
       let firstTextMs: number | null = null
       let providerFinishReason: ProviderFinishReason | undefined
       let checkpointResponses: ModelMessage[] = []
+      let streamOpened = false
+      let providerFinishSeen = false
       // SDK notify 吞回调异常；真正 provider 请求必须取得一次性许可。
       const recovered = modelWithRecovery(model, store, run, !!retryEnabled, () => {
         const used = store.runBudget(run.id)
@@ -387,11 +436,14 @@ export async function streamChat(
           specificationVersion: 'v4',
           // 只观察 SDK 解析后的事件类型与时间，不记录流式正文或工具参数。
           wrapStream: async ({ doStream }) => {
+            streamOpened = false
+            providerFinishSeen = false
             firstEventMs = null
             firstTextMs = null
             providerFinishReason = undefined
             const started = performance.now()
             const result = await doStream()
+            streamOpened = true
             return {
               ...result,
               stream: result.stream.pipeThrough(
@@ -405,8 +457,10 @@ export async function streamChat(
                       firstEventMs = elapsed
                     if (firstTextMs === null && part.type === 'text-delta' && part.delta)
                       firstTextMs = elapsed
-                    if (part.type === 'finish')
+                    if (part.type === 'finish') {
+                      providerFinishSeen = true
                       providerFinishReason = observedProviderFinishReason(part.finishReason.raw)
+                    }
                     controller.enqueue(part)
                   },
                 })
@@ -477,6 +531,11 @@ export async function streamChat(
         ],
         env: env.harness?.env,
         activeTools: discovery.active,
+        timeout: timeouts,
+        onAbort: ({ reason }) => {
+          const cause = outputTimeoutCause(reason, timeouts)
+          if (cause) observedFailure = cause
+        },
         maxSteps: steps - remaining().calls,
         maxOutputTokens: limits.output,
         ...reasoning,
@@ -749,7 +808,11 @@ export async function streamChat(
             tool: part.toolCall.toolName,
             input: part.toolCall.input,
           })
-        if (part.type === 'error') throw part.error
+        if (part.type === 'error') {
+          const cause = recoveryCause(part.error)
+          if (streamOpened && cause === 'unknown') observedFailure = 'provider_stream_interrupted'
+          throw part.error
+        }
         if (part.type === 'tool-call' && part.invalid) {
           invalidToolCalls.add(part.toolCallId)
           store.recordRecovery(run.id, {
@@ -920,6 +983,9 @@ export async function streamChat(
       if (finishReason !== 'stop') {
         failedFinish = emittedFinish
         remaining()
+        if (finishReason === 'error' || finishReason === 'other')
+          observedFailure ??=
+            streamOpened && !providerFinishSeen ? 'provider_stream_interrupted' : 'provider_error'
         throw Error('执行预算或模型未正常结束')
       }
       active.throwIfAborted()
@@ -1094,22 +1160,26 @@ export async function streamChat(
       return { status: 'completed' }
     }
   } catch (error) {
+    // CLI/子任务已有外层累计截止信号；它不是用户主动按停止。
+    const outerDeadline =
+      signal?.aborted &&
+      signal.reason instanceof DOMException &&
+      signal.reason.name === 'TimeoutError'
+    const userCancelled = signal?.aborted && !outerDeadline
     const failure =
       blocked ??
-      (active.aborted && active.reason instanceof Error && active.reason.name === 'TimeoutError'
+      (deadline.signal.aborted || outerDeadline
         ? new BudgetError('累计运行时间已耗尽；请放弃任务或调整明确预算后恢复。', 'budget-time')
         : error)
-    const cause = signal?.aborted
+    const cause: RecoveryCause = userCancelled
       ? 'cancelled'
       : failure instanceof BudgetError && failure.reason === 'budget-time'
-        ? 'tool_timeout'
+        ? 'run_deadline'
         : failure instanceof BudgetError || truncated
           ? 'budget'
-          : active.aborted &&
-              active.reason instanceof Error &&
-              active.reason.name === 'TimeoutError'
-            ? 'tool_timeout'
-            : recoveryCause(error)
+          : (observedFailure ?? recoveryCause(error))
+    const pause = providerPauseReasonSchema.safeParse(cause)
+    const reason = pause.success ? pause.data : undefined
     // 失败时也只观察本次仍持有的 Git 状态，不因收尾失败掩盖原始错误。
     await settleGit().catch(() => {})
     store.pause(
@@ -1118,11 +1188,13 @@ export async function streamChat(
         ? 'length-unsafe'
         : truncated
           ? 'length'
-          : failure instanceof BudgetError
-            ? failure.reason
-            : failure instanceof ContextLimitError
-              ? 'budget-context'
-              : undefined,
+          : userCancelled
+            ? 'cancelled'
+            : failure instanceof BudgetError
+              ? failure.reason
+              : failure instanceof ContextLimitError
+                ? 'budget-context'
+                : reason,
       finalCheckpoint,
       {
         cause,
@@ -1145,7 +1217,7 @@ export async function streamChat(
       }
     return {
       status: 'paused',
-      message: signal?.aborted
+      message: userCancelled
         ? '运行已停止，可恢复或放弃。'
         : failure instanceof BudgetError
           ? failure.message
@@ -1153,8 +1225,8 @@ export async function streamChat(
             ? `输出已达到模型本次长度限制（请求预算：${limits.output ?? 'SDK / 供应商默认'}），可继续生成。`
             : failure instanceof ContextLimitError
               ? failure.message
-              : active.aborted
-                ? '运行已取消或超时，可恢复或放弃。'
+              : reason
+                ? failureMessage(reason)
                 : '运行已暂停，请检查模型、配置或执行预算，再恢复或放弃。',
     }
   } finally {

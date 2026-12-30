@@ -21,6 +21,8 @@ type Options = {
   reasoning?: ToolLoopAgentSettings<never, ToolSet>['reasoning']
   providerOptions?: ToolLoopAgentSettings<never, ToolSet>['providerOptions']
   prepareStep?: ToolLoopAgentSettings<never, ToolSet>['prepareStep']
+  timeout?: ToolLoopAgentSettings<never, ToolSet>['timeout']
+  onAbort?: ToolLoopAgentSettings<never, ToolSet>['onAbort']
   onStepEnd?: ToolLoopAgentSettings<never, ToolSet>['onStepEnd']
   onLanguageModelCallStart?: ToolLoopAgentSettings<never, ToolSet>['onLanguageModelCallStart']
   onLanguageModelCallEnd?: ToolLoopAgentSettings<never, ToolSet>['onLanguageModelCallEnd']
@@ -51,6 +53,8 @@ export function createAgent(model: LanguageModel, tools: ToolSet, options: Optio
         ? runLimits(options.env).output
         : options.maxOutputTokens) ?? undefined,
     maxRetries: 0,
+    timeout: options.timeout,
+    onAbort: options.onAbort,
     onError: () => {},
     ...(options.prepareStep
       ? { prepareStep: options.prepareStep }

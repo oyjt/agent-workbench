@@ -187,7 +187,7 @@ HTML/SVG 在「文件与产物」面板仅展示白名单静态结构，内嵌�
 
 [实施前审查](docs/research/v11-preflight-review.md) · [P0-A 任务验收](docs/research/v11-a-verification.md)。Agent 通过原任务计划声明客观条件，使用真实工作区、已登记命令实际结果及产物版本验证，不自行填报通过；有条件但未全部通过的运行会暂停，等待恢复或放弃。普通对话不要求验收，不自动扩大工具权限。
 
-[P0-B 安全恢复](docs/research/v11-b-recovery.md)：结构化失败诊断；仅明确限流且不存在任何既有副作用/审批的首个模型请求允许一次有界重试。未知外部效果保留人工核实，不重放。
+[P0-B 安全恢复](docs/research/v11-b-recovery.md)：结构化失败诊断；仅明确临时限流且不存在任何既有副作用/审批的首个模型请求允许一次有界重试；硬配额、认证失败、超时或已打开流均不自动重试。连接/响应头、首个有效输出、流式静默、工具与累计 Run deadline 独立提示。详见 [阶段 D](docs/research/runtime-refinement-d.md)。未知外部效果保留人工核实，不重放。
 
 v1.1 P0-C：文件面板可审查实际 Git 暂存/工作区变更、历史快照和原生工具归因；Git 只读，未知来源不冒充 Agent 实际修改。详见 [Git 集成](docs/research/v11-c-git.md)。
 

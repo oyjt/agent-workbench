@@ -5,11 +5,16 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { LanguageModel, ToolSet, ToolLoopAgentSettings } from 'ai'
 import type { ReasoningEffort } from '@agent-workbench/protocol/api'
 import { configSchema, type Config } from '../config/index.ts'
+import { providerFetch } from './timeouts.ts'
 
 // 直接传入官方 provider 实例，避免字符串模型标识隐式走 AI Gateway。
-export function createModel(value: Config): LanguageModel {
+export function createModel(value: Config, headersMs?: number): LanguageModel {
   const config = configSchema.parse(value)
-  const options = { apiKey: config.apiKey, baseURL: config.baseURL }
+  const options = {
+    apiKey: config.apiKey,
+    baseURL: config.baseURL,
+    fetch: providerFetch(headersMs),
+  }
   switch (config.provider) {
     case 'openai':
       return createOpenAI(options).chat(config.model)

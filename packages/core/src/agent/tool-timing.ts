@@ -3,13 +3,16 @@ import type { ToolSet } from 'ai'
 import type { AppStore, ChatRun } from '../storage/index.ts'
 import type { ToolTiming } from '@agent-workbench/protocol/usage'
 import { recoveryCause } from './recovery.ts'
+import { abortable } from './abortable.ts'
 
 /** 仅测量实际本地 execute，不记录输入输出、缓存重放或供应商原生调用。 */
 export function timedTools(
   tools: ToolSet,
   store: AppStore,
   run: ChatRun,
-  onExecution?: (id: string, running: boolean) => void
+  onExecution?: (id: string, running: boolean) => void,
+  runSignal?: AbortSignal,
+  onTimeout?: () => void
 ): ToolSet {
   return Object.fromEntries(
     Object.entries(tools).map(([name, definition]) => {
@@ -36,7 +39,9 @@ export function timedTools(
               return recorded
             }
             try {
-              const result = await execute(input, options)
+              const result = options.abortSignal
+                ? await abortable(options.abortSignal, async () => execute(input, options))
+                : await execute(input, options)
               finish(
                 options.abortSignal?.aborted
                   ? 'cancelled'
@@ -50,13 +55,21 @@ export function timedTools(
               return result
             } catch (error) {
               const recorded = finish(options.abortSignal?.aborted ? 'cancelled' : 'failed')
-              if (recorded && recoveryCause(error) === 'tool_timeout')
+              const timedOut =
+                !runSignal?.aborted &&
+                (recoveryCause(error) === 'tool_timeout' ||
+                  (options.abortSignal?.aborted &&
+                    options.abortSignal.reason instanceof DOMException &&
+                    options.abortSignal.reason.name === 'TimeoutError'))
+              if (recorded && timedOut) {
                 store.recordRecovery(run.id, {
                   cause: 'tool_timeout',
                   strategy: 'escalate',
                   outcome: 'blocked',
                   tool: name.slice(0, 64),
                 })
+                onTimeout?.()
+              }
               throw error
             }
           },
