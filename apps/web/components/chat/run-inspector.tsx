@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   AlertCircle,
   CircleX,
+  ChevronRight,
 } from 'lucide-react'
 import type { RunEvent, RunSummary } from '@agent-workbench/protocol/run'
 import type { Session } from '../../lib/api.ts'
@@ -38,16 +39,29 @@ function TimelineRow({ event }: { event: RunEvent }) {
   return (
     <li className="relative border-l ml-2 pl-4 pb-3">
       <Icon size={15} className={'absolute -left-2 top-1 bg-background ' + color} />
-      <details open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
-        <summary className="cursor-pointer list-none space-y-1 rounded-md px-2 py-1 hover:bg-muted">
+      <details
+        className="aw-run-event group"
+        open={expanded}
+        onToggle={(e) => setExpanded(e.currentTarget.open)}
+      >
+        <summary className="min-h-7 cursor-pointer list-none space-y-1 rounded-md px-2 py-1 hover:bg-muted">
           <div className="flex items-center gap-2 text-sm">
             <span className="font-medium">{item.title}</span>
             <time className="ml-auto shrink-0 text-xs text-muted-foreground">
               {new Date(event.createdAt).toLocaleTimeString('zh-CN')}
             </time>
+            <ChevronRight
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground group-open:rotate-90"
+            />
           </div>
           {(item.detail || item.duration !== undefined) && (
-            <div className="text-xs text-muted-foreground break-words">
+            <div
+              className={
+                'break-words text-ui-caption text-muted-foreground ' +
+                (event.type === 'model.started' && !expanded ? 'line-clamp-2' : '')
+              }
+            >
               {item.detail && (
                 <span>
                   {item.detail}
@@ -144,8 +158,18 @@ export function RunInspector({
               </SelectOption>
             ))}
           </SelectField>
-          <div className="mb-4 flex justify-between rounded-lg border bg-muted p-3 text-xs">
-            <span>运行状态：{statusName(run.status)}</span>
+          <div className="mb-4 flex flex-wrap justify-between gap-1 rounded-lg border bg-muted p-3 text-ui-caption">
+            <span
+              className={
+                run.status === 'failed'
+                  ? 'font-medium text-error'
+                  : ['paused', 'reconcile', 'awaiting', 'cancelled'].includes(run.status)
+                    ? 'font-medium text-warning'
+                    : ''
+              }
+            >
+              运行状态：{statusName(run.status)}
+            </span>
             <span>尝试 {run.attempts} 次</span>
           </div>
           {run.delivery && (
@@ -190,7 +214,18 @@ export function RunInspector({
               {run.verification.items.map((item) => (
                 <div key={item.condition.id} className="mb-2 rounded-md border p-2 text-xs">
                   <div className="flex items-start gap-2">
-                    <span className="shrink-0 text-muted-foreground">
+                    <span
+                      className={
+                        'shrink-0 ' +
+                        (item.status === 'failed'
+                          ? 'text-error'
+                          : item.status === 'blocked'
+                            ? 'text-warning'
+                            : item.status === 'passed'
+                              ? 'text-success'
+                              : 'text-muted-foreground')
+                      }
+                    >
                       {
                         {
                           pending: '待验证',
