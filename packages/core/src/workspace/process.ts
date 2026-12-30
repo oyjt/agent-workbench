@@ -3,6 +3,18 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isolatedCommand, type CommandIsolation } from './isolation.ts'
+/** 由本地命令自己的 deadline 触发，区别于上层取消。 */
+export class ProjectCommandTimeout extends Error {
+  constructor() {
+    super('命令已终止；实际外部副作用需核实')
+  }
+}
+/** 上层取消仍需核实实际副作用；不把原始 signal reason 传给模型或界面。 */
+export class ProjectCommandCancelled extends Error {
+  constructor() {
+    super('命令已终止；实际外部副作用需核实')
+  }
+}
 /** 受信任工作区进程：无 shell、有限输出、超时/取消。不是 OS 沙箱。 */
 export async function runProjectProcess(
   root: string,
@@ -61,6 +73,8 @@ export async function runProjectProcess(
         if (chunk.length > available) truncated = true
         return available > 0 ? Buffer.concat([before, chunk.subarray(0, available)]) : before
       }
+      const stoppedError = () =>
+        signal?.aborted ? new ProjectCommandCancelled() : new ProjectCommandTimeout()
       const kill = () => {
         if (stopped) return
         stopped = true
@@ -82,7 +96,7 @@ export async function runProjectProcess(
           child.stderr.destroy()
           child.unref()
           clean()
-          reject(Error('命令已终止；实际外部副作用需核实'))
+          reject(stoppedError())
         }, 500)
       }
       const timer = setTimeout(kill, timeout)
@@ -110,7 +124,7 @@ export async function runProjectProcess(
         settled = true
         clean()
         if (stopped || signal?.aborted) {
-          reject(Error('命令已终止；实际外部副作用需核实'))
+          reject(stoppedError())
           return
         }
         resolve({

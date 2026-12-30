@@ -1597,13 +1597,13 @@ export class AppStore {
       this.db
         .prepare('UPDATE chat_runs SET status=?,owner=NULL,pid=NULL WHERE id=?')
         .run(state, run.id)
+      if (recovery) this.event(run.id, 'recovery.observed', recovery)
       if (state === 'reconcile')
         this.event(run.id, 'recovery.observed', {
           cause: this.hasUnknown(run.id) ? 'unknown_effect' : 'checkpoint_incomplete',
           strategy: 'reconcile',
           outcome: 'blocked',
         } satisfies RecoveryObservation)
-      else if (recovery) this.event(run.id, 'recovery.observed', recovery)
       this.db.prepare('UPDATE run_git_reviews SET status=? WHERE run=?').run(state, run.id)
       this.event(run.id, 'run.' + state, {
         ...(reason ? { reason } : {}),
@@ -2050,7 +2050,10 @@ export class AppStore {
   }
 
   /** 供应商明确拒绝 HTTP 429：保留实际请求，不能虚报 Token。 */
-  rejectRateLimitedModelCall(run: ChatRun) {
+  rejectRateLimitedModelCall(
+    run: ChatRun,
+    reason: 'provider_rate_limit' | 'provider_quota' = 'provider_rate_limit'
+  ) {
     this.transaction(() => {
       this.ownAttempt(run)
       const call = this.db
@@ -2065,7 +2068,7 @@ export class AppStore {
       this.event(run.id, 'model.rejected', {
         callId: String(call.call_id),
         attempt: run.attempts,
-        reason: 'provider_rate_limit',
+        reason,
       })
     })
   }

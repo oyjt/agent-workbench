@@ -33,6 +33,7 @@
 - [Runtime Refinement 阶段 A：可靠收尾与事件一致性](research/runtime-refinement-a.md)
 - [Runtime Refinement 阶段 B：结束原因与自动续接复核](research/runtime-refinement-b.md)
 - [Runtime Refinement 阶段 C：工具结果归档](research/runtime-refinement-c.md)
+- [Runtime Refinement 阶段 D：供应商超时与安全恢复](research/runtime-refinement-d.md)
 - [参考项目与设计选择](research/reference-designs.md)
 - [Web Agent 产品对标与界面收敛](research/web-product-comparison.md)
 - [对话 UI 与联网权限对齐审计](research/ui-refinement-audit.md)

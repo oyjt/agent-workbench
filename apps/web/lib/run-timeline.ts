@@ -2,6 +2,8 @@ import {
   deliveryCheckSchema,
   runActivitySchema,
   providerFinishReasonSchema,
+  providerPauseReasonSchema,
+  type RecoveryCause,
   type RunSummary,
   type RunEvent,
   type DeliveryCheck,
@@ -80,6 +82,35 @@ export const activityLabels: Record<RunActivityPhase, string> = {
   'verification-finished': '验收已结束，等待运行结果',
   repair: '发现交付缺口，正在补救',
   settling: '正在核实并保存运行结果',
+}
+export const recoveryLabels: Record<RecoveryCause, string> = {
+  provider_headers_timeout: '连接或等待响应头超时',
+  provider_first_event_timeout: '等待首个有效模型输出超时',
+  provider_stream_idle_timeout: '模型流长时间无有效进展',
+  provider_stream_interrupted: '模型响应流中断',
+  provider_missing_finish: '模型响应流缺少结束标记',
+  provider_connection: '供应商连接异常',
+  provider_rate_limit: '供应商限流',
+  provider_quota: '供应商配额或账单限制',
+  provider_auth: '供应商身份认证或授权失败',
+  provider_context: '供应商上下文空间不足',
+  provider_request: '供应商拒绝请求参数',
+  provider_server: '供应商服务异常',
+  provider_error: '供应商拒绝',
+  model_output: '模型输出格式异常',
+  tool_input: '工具参数错误',
+  tool_timeout: '本地工具执行超时',
+  run_deadline: '累计运行时间耗尽',
+  tool_error: '工具结果错误',
+  child_failed: '子任务失败',
+  process_exit: '进程异常退出',
+  checkpoint_incomplete: '检查点不完整',
+  unknown_effect: '外部效果不确定',
+  approval: '等待人工审批',
+  cancelled: '已取消',
+  verification: '任务验收未通过',
+  budget: '预算限制',
+  unknown: '原因未确认',
 }
 const categories: Record<DeliveryCheck['category'], string> = {
   webpage: '网页',
@@ -255,7 +286,10 @@ export function timelineItem(event: RunEvent): TimelineItem {
       tone = checked.data.outcome === 'verified' ? 'success' : 'warning'
     }
   }
-  if (event.type === 'model.rejected' && d.reason === 'provider_rate_limit') detail = '供应商限流'
+  if (event.type === 'model.rejected' || event.type === 'run.paused') {
+    const reason = providerPauseReasonSchema.safeParse(d.reason)
+    if (reason.success) detail = recoveryLabels[reason.data]
+  }
 
   return { event, title, tone, detail, duration }
 }

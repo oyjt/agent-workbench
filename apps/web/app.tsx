@@ -133,6 +133,38 @@ function runNotice(state: Session['state']) {
       return '累计运行时间已耗尽；请放弃或调整明确预算后恢复。'
     case 'budget-unknown':
       return '供应商用量未完整报告，无法安全续接；请放弃并开启新 Run。'
+    case 'provider_headers_timeout':
+      return '连接或等待响应头超时；请核实供应商状态，再恢复或放弃。'
+    case 'provider_first_event_timeout':
+      return '等待首个有效模型输出超时；请核实后恢复或放弃。'
+    case 'provider_stream_idle_timeout':
+      return '模型流长时间无有效进展；请核实已保存结果，再恢复或放弃。'
+    case 'provider_stream_interrupted':
+      return '模型响应流中断；请核实已保存结果，再恢复或放弃。'
+    case 'provider_missing_finish':
+      return '模型响应流缺少结束标记，未确认完成；请核实后恢复或放弃。'
+    case 'provider_quota':
+      return '供应商配额或账单限制；请检查配额后明确恢复或放弃。'
+    case 'provider_rate_limit':
+      return '供应商限流；请等待或检查限额后恢复或放弃。'
+    case 'provider_auth':
+      return '供应商身份认证或授权失败；请检查服务端模型配置。'
+    case 'provider_context':
+      return '供应商上下文空间不足；请核实模型窗口及已有上下文。'
+    case 'provider_request':
+      return '供应商拒绝请求参数；请检查服务端模型配置。'
+    case 'provider_server':
+      return '供应商服务异常；请核实后恢复或放弃。'
+    case 'provider_connection':
+      return '供应商连接异常；请检查连接后恢复或放弃。'
+    case 'provider_error':
+      return '供应商拒绝请求，原因待核实；请检查模型配置。'
+    case 'tool_timeout':
+      return '本地工具执行超时；请核实副作用记录，再恢复或放弃。'
+    case 'cancelled':
+      return '运行已停止，可核实后恢复或放弃。'
+    case 'model_output':
+      return '模型输出格式异常，未确认完成；请核实后恢复或放弃。'
     case 'budget-context':
       return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
     case 'continuation-review':
