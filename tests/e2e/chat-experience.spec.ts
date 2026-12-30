@@ -262,9 +262,9 @@ test('连续三次实际 length 后暂停，刷新保留两次自动续接上限
   expect(
     timeline.filter((event) => event.type === 'model.finished').map((event) => event.data)
   ).toEqual([
-    expect.objectContaining({ finishReason: 'length' }),
-    expect.objectContaining({ finishReason: 'length' }),
-    expect.objectContaining({ finishReason: 'length' }),
+    expect.objectContaining({ finishReason: 'length', providerFinishReason: 'length' }),
+    expect.objectContaining({ finishReason: 'length', providerFinishReason: 'length' }),
+    expect.objectContaining({ finishReason: 'length', providerFinishReason: 'length' }),
   ])
   expect(
     timeline.filter((event) => event.type === 'run.auto_continued').map((event) => event.data)
@@ -277,6 +277,7 @@ test('连续三次实际 length 后暂停，刷新保留两次自动续接上限
   await evidence(page, 'auto-desktop-third-pause')
   await page.getByRole('button', { name: '运行详情', exact: true }).click()
   await expect(page.getByText('达到单次输出上限，自动续接', { exact: true })).toHaveCount(2)
+  await expect(page.getByText(/供应商结束码：length/)).toHaveCount(3)
   await evidence(page, 'auto-desktop-timeline')
   await page.getByRole('button', { name: '关闭运行详情' }).click()
   await page.getByRole('button', { name: '继续生成', exact: true }).click()

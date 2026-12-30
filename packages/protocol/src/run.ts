@@ -85,6 +85,44 @@ export type VerificationSummary = {
   status: 'unconfigured' | 'pending' | 'passed' | 'partial' | 'failed' | 'blocked'
   items: VerificationItem[]
 }
+/** 官方已锁 Provider 的固定结束码。任意扩展字符串不得进入持久事件或界面。 */
+export const providerFinishReasonSchema = z.enum([
+  'stop',
+  'length',
+  'content_filter',
+  'function_call',
+  'tool_calls',
+  'max_output_tokens',
+  'pause_turn',
+  'end_turn',
+  'stop_sequence',
+  'refusal',
+  'schema_enforcement_failed',
+  'tool_use',
+  'max_tokens',
+  'model_context_window_exceeded',
+  'compaction',
+  'STOP',
+  'MAX_TOKENS',
+  'CONTINUATION',
+  'IMAGE_SAFETY',
+  'RECITATION',
+  'SAFETY',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'MALFORMED_FUNCTION_CALL',
+  'FINISH_REASON_UNSPECIFIED',
+  'OTHER',
+  'unrecognized',
+])
+export type ProviderFinishReason = z.infer<typeof providerFinishReasonSchema>
+export function observedProviderFinishReason(value: unknown): ProviderFinishReason | undefined {
+  if (value === undefined || value === null) return undefined
+  const parsed = providerFinishReasonSchema.safeParse(value)
+  return parsed.success ? parsed.data : 'unrecognized'
+}
+
 /** 只投影已持久的固定暂停分类，不透传供应商异常。 */
 export const runBudgetReasonSchema = z.enum([
   'budget-tokens',
