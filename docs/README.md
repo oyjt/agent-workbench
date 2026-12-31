@@ -11,6 +11,8 @@
 
 ## 研究与验收
 
+- [已完成 Run 快照共享提案与独立 PoC](performance/run-snapshot-proposal.md)（仅设计，未变更生产存储）
+
 ### Runtime Refinement
 
 - [阶段 A：可靠收尾](research/runtime-refinement-a.md)
