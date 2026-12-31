@@ -79,7 +79,8 @@ import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
 import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
 import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
-import type { Artifact } from '@agent-workbench/protocol/artifacts'
+import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
+import { savedWebArtifact, verifiedWebArtifact } from './lib/artifact-preview.ts'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { ContextRing } from './components/context-usage.tsx'
@@ -239,7 +240,9 @@ function App() {
       seq: number
     }>(),
     [panelWidth, setPanelWidth] = useState(380),
-    [hasArtifacts, setHasArtifacts] = useState(false),
+    [artifactCatalog, setArtifactCatalog] = useState<{ session: string; items: ArtifactMeta[] }>(),
+    [artifactRefresh, setArtifactRefresh] = useState(0),
+    [artifactTarget, setArtifactTarget] = useState<{ session: string; id: string; seq: number }>(),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
     [approvalTarget, setApprovalTarget] = useState<{ session: string; run: string }>(),
@@ -307,6 +310,17 @@ function App() {
     }
   )
   const artifactDirty = useRef(false)
+  const artifactItems =
+    artifactCatalog?.session === current?.id ? (artifactCatalog?.items ?? []) : []
+  const hasArtifacts = artifactItems.length > 0
+  function openWebArtifact(session: string, item: ArtifactMeta) {
+    if (currentRef.current?.id !== session || !confirmArtifact()) return
+    artifactDirty.current = false
+    setFilesTab('artifacts')
+    setPanelState('files')
+    setArtifactTarget((previous) => ({ session, id: item.id, seq: (previous?.seq ?? 0) + 1 }))
+    setArtifactRefresh((value) => value + 1)
+  }
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
   useEffect(() => {
@@ -320,6 +334,7 @@ function App() {
     if (target === panel) return
     if (panel === 'files' && !confirmArtifact()) return
     artifactDirty.current = false
+    if (target !== 'files') setArtifactTarget(undefined)
     setPanelState(target)
     if (!target)
       requestAnimationFrame(() =>
@@ -1442,19 +1457,37 @@ function App() {
   useEffect(() => {
     artifactDirty.current = false
     setPanelState(null)
-    setHasArtifacts(false)
+    setArtifactTarget(undefined)
     setFilesTab('artifacts')
   }, [current?.id])
+  const streamingEntries = live ? liveEntries(live) : []
+  const liveArtifactSignal = streamingEntries
+    .flatMap((entry) => {
+      const artifact = savedWebArtifact(entry)
+      return artifact ? [artifact.id + ':' + artifact.version] : []
+    })
+    .join(',')
+  const artifactPulse =
+    panel === 'files' && filesTab === 'artifacts' ? sessionActivity.pulse?.observedAt : undefined
   useEffect(() => {
     if (!current?.id) return
+    const session = current.id
     const abort = new AbortController()
-    void api<unknown[]>(path(current.id) + '/artifacts', undefined, abort.signal)
+    void api<ArtifactMeta[]>(path(session) + '/artifacts', undefined, abort.signal)
       .then((items) => {
-        if (!abort.signal.aborted) setHasArtifacts(items.length > 0)
+        if (!abort.signal.aborted) setArtifactCatalog({ session, items })
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [current?.id, current?.history.length, busy])
+  }, [
+    current?.id,
+    current?.history.length,
+    current?.historyPage?.total,
+    busy,
+    liveArtifactSignal,
+    artifactRefresh,
+    artifactPulse,
+  ])
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) setPanel(null)
@@ -1624,7 +1657,6 @@ function App() {
     : current?.state.activity?.run === current?.state.id
       ? current?.state.activity
       : undefined
-  const streamingEntries = live ? liveEntries(live) : []
   const currentTurnStart =
     (current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1) +
     (current?.historyPage?.start ?? 0)
@@ -1833,6 +1865,7 @@ function App() {
                     onClick={() => {
                       if (confirmArtifact()) {
                         artifactDirty.current = false
+                        setArtifactTarget(undefined)
                         setFilesTab('workspace')
                       }
                     }}
@@ -1906,7 +1939,9 @@ function App() {
                         !current.archived &&
                         current.state.status === 'idle'
                       }
-                      inline
+                      items={artifactItems}
+                      request={artifactTarget?.session === current.id ? artifactTarget : undefined}
+                      onRefresh={() => setArtifactRefresh((value) => value + 1)}
                       onDirtyChange={(v) => {
                         artifactDirty.current = v
                       }}
@@ -2375,6 +2410,8 @@ function App() {
                           historyId={'history-' + (historyStart + index)}
                           searchTarget={visibleWindow?.matchIndex === historyStart + index}
                           sessionId={current.id}
+                          webArtifact={verifiedWebArtifact(entry, artifactItems)}
+                          onPreviewArtifact={(item) => openWebArtifact(current.id, item)}
                           key={current.id + ':' + (historyStart + index)}
                           onBranch={
                             !busy &&
@@ -2457,7 +2494,16 @@ function App() {
                     />
                   )}
                   {streamingEntries.map((e, i) => (
-                    <Message entry={e} key={'live-' + i} streaming />
+                    <Message
+                      entry={e}
+                      key={'live-' + i}
+                      streaming
+                      sessionId={current?.id}
+                      webArtifact={verifiedWebArtifact(e, artifactItems)}
+                      onPreviewArtifact={
+                        current ? (item) => openWebArtifact(current.id, item) : undefined
+                      }
+                    />
                   ))}
                   {displayedApprovals.length > 0 && (
                     <div

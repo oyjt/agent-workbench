@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { codeMarkdown, parseCsv, prettyJson } from '../apps/web/lib/artifact-preview.ts'
+import {
+  codeMarkdown,
+  parseCsv,
+  prettyJson,
+  verifiedWebArtifact,
+} from '../apps/web/lib/artifact-preview.ts'
 
 describe('产物预览纯函数', () => {
   it('格式化 JSON 对象和标量，错误回退而不改变内容', () => {
@@ -41,4 +46,39 @@ describe('产物预览纯函数', () => {
     expect(codeMarkdown(text, 'typescript')).toBe('````typescript\n' + text + '\n````')
     expect(codeMarkdown('`'.repeat(64) + '~'.repeat(64), 'python')).toBeUndefined()
   })
+})
+
+it('网页产物卡仅绑定当前会话中真实保存成功的 HTML/SVG，不信任回答和失败工具', () => {
+  const artifact = {
+    id: 'b9f59ffa-8899-4b2b-acac-6e646a2f923b',
+    name: '交付.html',
+    version: 2,
+    created: 1,
+    updated: 2,
+    size: 32,
+  }
+  const entry = {
+    role: 'tool' as const,
+    text: '',
+    toolName: 'artifact_create',
+    callId: 'call-1',
+    toolState: 'output-available' as const,
+    output: { ok: true, artifact: { ...artifact, version: 1 } },
+  }
+  expect(verifiedWebArtifact(entry, [artifact])).toEqual(artifact)
+  expect(
+    verifiedWebArtifact({ ...entry, output: { type: 'json', value: entry.output } }, [artifact])
+  ).toEqual(artifact)
+  expect(verifiedWebArtifact(entry, [])).toBeUndefined()
+  expect(verifiedWebArtifact({ ...entry, role: 'assistant' }, [artifact])).toBeUndefined()
+  expect(verifiedWebArtifact({ ...entry, toolState: 'output-error' }, [artifact])).toBeUndefined()
+  expect(
+    verifiedWebArtifact({ ...entry, output: { ok: false, artifact } }, [artifact])
+  ).toBeUndefined()
+  expect(
+    verifiedWebArtifact({ ...entry, output: { ok: true, artifact: { ...artifact, version: 3 } } }, [
+      artifact,
+    ])
+  ).toBeUndefined()
+  expect(verifiedWebArtifact(entry, [{ ...artifact, name: 'other.html' }])).toBeUndefined()
 })

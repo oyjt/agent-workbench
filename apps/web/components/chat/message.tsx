@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { type UIMessage, isToolUIPart, getToolName } from 'ai/ui'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
+import type { ArtifactMeta } from '@agent-workbench/protocol/artifacts'
 import { api, path, type Entry } from '../../lib/api.ts'
 import { Button } from '../ui/button.tsx'
 import {
@@ -181,6 +182,8 @@ export const Message = memo(function Message({
   onBranch,
   onRetry,
   versions,
+  webArtifact,
+  onPreviewArtifact,
 }: {
   entry: Entry
   streaming?: boolean
@@ -189,6 +192,8 @@ export const Message = memo(function Message({
   sessionId?: string
   onBranch?: () => void
   onRetry?: () => void
+  webArtifact?: ArtifactMeta
+  onPreviewArtifact?: (artifact: ArtifactMeta) => void
   versions?: { index: number; count: number; onSelect: (index: number) => void }
 }) {
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
@@ -256,86 +261,105 @@ export const Message = memo(function Message({
     const target = name ? toolInput(name, entry.input) : undefined
     const reason = entry.toolState === 'output-error' ? toolOutput(output) : undefined
     return (
-      <details
-        className="aw-trace group rounded-lg bg-tool px-3 py-1.5 text-ui-caption text-muted-foreground"
-        id={historyId}
-        onToggle={(event) => setExpanded(event.currentTarget.open)}
-        data-tool-call={entry.callId}
-        data-tool-state={entry.toolState}
-      >
-        <summary className="flex min-h-7 cursor-pointer list-none items-start gap-2 text-foreground">
-          <ToolState state={entry.toolState} />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 leading-5">
-              <span className="font-medium">
-                {entry.role === 'context'
-                  ? entry.text.startsWith('[Workbench 续写]')
-                    ? '系统续接上下文'
-                    : '运行上下文增量'
-                  : name
-                    ? toolLabel(name)
-                    : entry.text}
-              </span>
-              {entry.toolState && (
-                <span
-                  className={
-                    entry.toolState === 'output-error' || entry.toolState === 'output-denied'
-                      ? 'text-error'
-                      : ['interrupted', 'approval-requested'].includes(entry.toolState)
-                        ? 'text-warning'
-                        : 'text-muted-foreground'
-                  }
-                >
-                  {toolStatus(entry.toolState)}
+      <>
+        <details
+          className="aw-trace group rounded-lg bg-tool px-3 py-1.5 text-ui-caption text-muted-foreground"
+          id={historyId}
+          onToggle={(event) => setExpanded(event.currentTarget.open)}
+          data-tool-call={entry.callId}
+          data-tool-state={entry.toolState}
+        >
+          <summary className="flex min-h-7 cursor-pointer list-none items-start gap-2 text-foreground">
+            <ToolState state={entry.toolState} />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 leading-5">
+                <span className="font-medium">
+                  {entry.role === 'context'
+                    ? entry.text.startsWith('[Workbench 续写]')
+                      ? '系统续接上下文'
+                      : '运行上下文增量'
+                    : name
+                      ? toolLabel(name)
+                      : entry.text}
                 </span>
+                {entry.toolState && (
+                  <span
+                    className={
+                      entry.toolState === 'output-error' || entry.toolState === 'output-denied'
+                        ? 'text-error'
+                        : ['interrupted', 'approval-requested'].includes(entry.toolState)
+                          ? 'text-warning'
+                          : 'text-muted-foreground'
+                    }
+                  >
+                    {toolStatus(entry.toolState)}
+                  </span>
+                )}
+              </div>
+              {target && (
+                <p className="truncate text-muted-foreground" title={target}>
+                  {target}
+                </p>
+              )}
+              {typeof reason === 'string' && (
+                <p className="mt-0.5 line-clamp-2 break-words text-error">{reason}</p>
               )}
             </div>
-            {target && (
-              <p className="truncate text-muted-foreground" title={target}>
-                {target}
-              </p>
-            )}
-            {typeof reason === 'string' && (
-              <p className="mt-0.5 line-clamp-2 break-words text-error">{reason}</p>
-            )}
-          </div>
-          <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
-        </summary>
-        {expanded && (
-          <div className="mt-2 space-y-2">
-            {entry.role === 'context' ? (
-              <CodeOutput value={entry.text} />
-            ) : (
-              <>
-                {name && <p className="text-xs text-muted-foreground">{name}</p>}
-                {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
-                {output !== undefined ? (
-                  <CodeOutput title="输出" value={toolOutput(output)} />
-                ) : (
-                  outputRef &&
-                  (outputError ? (
-                    <div role="alert">
-                      {outputError}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setRetryOutput((n) => n + 1)}
-                      >
-                        重试
-                      </Button>
-                    </div>
+            <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
+          </summary>
+          {expanded && (
+            <div className="mt-2 space-y-2">
+              {entry.role === 'context' ? (
+                <CodeOutput value={entry.text} />
+              ) : (
+                <>
+                  {name && <p className="text-xs text-muted-foreground">{name}</p>}
+                  {entry.input !== undefined && <CodeOutput title="输入" value={entry.input} />}
+                  {output !== undefined ? (
+                    <CodeOutput title="输出" value={toolOutput(output)} />
                   ) : (
-                    <p role="status">
-                      正在读取工具结果（{Math.ceil((entry.outputBytes ?? 0) / 1024)} KiB）…
-                    </p>
-                  ))
-                )}
-                {links}
-              </>
-            )}
-          </div>
+                    outputRef &&
+                    (outputError ? (
+                      <div role="alert">
+                        {outputError}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setRetryOutput((n) => n + 1)}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    ) : (
+                      <p role="status">
+                        正在读取工具结果（{Math.ceil((entry.outputBytes ?? 0) / 1024)} KiB）…
+                      </p>
+                    ))
+                  )}
+                  {links}
+                </>
+              )}
+            </div>
+          )}
+        </details>
+        {webArtifact && onPreviewArtifact && (
+          <Button
+            variant="outline"
+            className="aw-trace h-auto max-w-full justify-start gap-3 py-3 text-left"
+            aria-label={'预览网页产物：' + webArtifact.name}
+            onClick={() => onPreviewArtifact(webArtifact)}
+          >
+            <FileCode2 className="size-5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm">{webArtifact.name}</span>
+              <span className="block text-xs font-normal text-muted-foreground">
+                打开安全预览 · v{webArtifact.version}
+              </span>
+            </span>
+            <ChevronRight className="size-4 shrink-0" />
+          </Button>
         )}
-      </details>
+      </>
     )
   }
   const user = entry.role === 'user'

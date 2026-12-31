@@ -240,13 +240,17 @@ export async function startWebModel() {
         : Array.isArray(latestUser?.content)
           ? latestUser.content.map((part: { text?: string }) => part.text ?? '').join('\n')
           : ''
-    const referencedId = userText.match(/产物引用更新验收 ([a-f0-9-]{36})/)?.[1]
+    const webUpdate = userText.includes('网页产物更新验收')
+    const referencedId = userText.match(
+      /(?:产物引用更新验收|网页产物更新验收) ([a-f0-9-]{36})/
+    )?.[1]
     const wantsArtifactReadForUpdate =
       last?.role === 'user' &&
       !!referencedId &&
-      userText.includes('artifactReference') &&
-      userText.includes('# 交付报告') &&
-      userText.includes('"version":1')
+      (webUpdate ||
+        (userText.includes('artifactReference') &&
+          userText.includes('# 交付报告') &&
+          userText.includes('"version":1')))
     const called =
       last?.role === 'tool'
         ? body.messages.findLast(
@@ -393,7 +397,9 @@ export async function startWebModel() {
                               ? {
                                   id: currentArtifact!.id,
                                   expectedVersion: currentArtifact!.version,
-                                  content: '# 经人工审批的更新',
+                                  content: webUpdate
+                                    ? '<h1>网页更新第二版</h1><script>fetch("https://artifact-probe.example/update")</script>'
+                                    : '# 经人工审批的更新',
                                 }
                               : wantsArtifact
                                 ? artifactFixture

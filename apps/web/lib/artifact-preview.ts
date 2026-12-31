@@ -1,3 +1,63 @@
+import {
+  artifactIdSchema,
+  artifactNameSchema,
+  artifactVersionSchema,
+  type ArtifactMeta,
+} from '@agent-workbench/protocol/artifacts'
+import type { Entry } from '@agent-workbench/protocol/api'
+import { toolOutput } from './tool-presentation.ts'
+
+/** 只有真实工具保存成功的结果才可触发产物入口；仍须与当前会话目录核对。 */
+export function savedWebArtifact(entry: Entry) {
+  const output = toolOutput(entry.output)
+  if (
+    entry.role !== 'tool' ||
+    !entry.callId ||
+    entry.toolState !== 'output-available' ||
+    !['artifact_create', 'artifact_update'].includes(entry.toolName ?? '') ||
+    !output ||
+    typeof output !== 'object' ||
+    !('ok' in output) ||
+    output.ok !== true ||
+    !('artifact' in output)
+  )
+    return undefined
+  const value = output.artifact
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('id' in value) ||
+    !('name' in value) ||
+    !('version' in value)
+  )
+    return undefined
+  const id = artifactIdSchema.safeParse(value.id)
+  const name = artifactNameSchema.safeParse(value.name)
+  const version = artifactVersionSchema.safeParse(value.version)
+  if (
+    !id.success ||
+    !name.success ||
+    !version.success ||
+    !['html', 'svg'].includes(artifactFormat(name.data))
+  )
+    return undefined
+  return { id: id.data, name: name.data, version: version.data }
+}
+
+export function verifiedWebArtifact(entry: Entry, catalog: ArtifactMeta[]) {
+  const saved = savedWebArtifact(entry)
+  return (
+    saved &&
+    catalog.find(
+      (item) =>
+        item.id === saved.id &&
+        item.name === saved.name &&
+        item.version >= saved.version &&
+        !item.mediaType
+    )
+  )
+}
+
 /** 仅负责展示；原文、版本和下载内容从不经此转换后保存。 */
 export function artifactFormat(name: string) {
   const extension = name.split('.').at(-1)?.toLowerCase()
