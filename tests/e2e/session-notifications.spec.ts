@@ -195,6 +195,20 @@ test('浏览器拒绝权限仍有页面内提醒；移动端深色无横向溢�
   await expect(notice).toContainText('有会话等待审批', { timeout: 15000 })
   expect(await page.evaluate(() => Notification.permission)).toBe('denied')
   await capture(page, 'v10-p1-f-mobile-denied-reminder')
+  // 测试使用共享服务；留下待审批会按设计锁住后续模型设置。
+  // 通过真实移动端审批结束本测试创建的 Run，不绕过存储/FSM。
+  await notice.getByRole('button', { name: '处理审批' }).click()
+  await expect(page.getByRole('radio', { name: '方案 B' })).toBeVisible()
+  await page.getByRole('radio', { name: '方案 B' }).check()
+  await page.getByRole('button', { name: '提交回答' }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  await expect
+    .poll(
+      async () =>
+        ((await (await page.request.get('/api/sessions/' + session.id)).json()) as Session).state
+          .status
+    )
+    .toBe('idle')
 })
 
 test('会话状态首次读取失败显示待更新，恢复后无独立入口', async ({ page }) => {
