@@ -1,3 +1,4 @@
+import { loadContextSettings, saveContextSettings } from '@agent-workbench/core/config/context'
 import { metricConfig } from '@agent-workbench/core/agent/metrics'
 import {
   contextNoReduction,
@@ -8,6 +9,7 @@ import {
   compactSession,
   canReadContext,
   inspectContextProjection,
+  resetContextProjection,
 } from '@agent-workbench/core/agent/context-snapshot'
 import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
@@ -39,7 +41,7 @@ import { actualUser } from '@agent-workbench/core/storage/history-projection'
 import { sessionScope, modelBinding } from '@agent-workbench/core/storage/scope'
 
 const help =
-  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /resume 恢复 · /abandon 放弃'
+  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /restore-context 使用完整历史 · /auto-compact on|off 自动压缩设置 · /resume 恢复 · /abandon 放弃'
 type Decision = (request: Approval, signal: AbortSignal) => Promise<boolean | { answer: string }>
 function emit(part: TextStreamPart<ToolSet>) {
   if (part.type === 'text-delta') stdout.write(part.text.replaceAll('\x1b', ''))
@@ -171,7 +173,15 @@ async function main() {
               session,
               input,
               await contextForTurn(store, session, environment),
-              environment.harness.search.mode
+              environment.harness.search.mode,
+              { chatMode: 'agent' },
+              undefined,
+              loadContextSettings().autoCompact
+                ? {
+                    budget,
+                    archiveAvailable: canReadContext(environment.policy, environment.harness?.env),
+                  }
+                : undefined
             )
       while (true) {
         const result = await streamChat(store, run, model, environment, budget, emit, signal, {
@@ -330,11 +340,22 @@ async function main() {
             session,
             budget,
             metricConfig(runtimeEnv).window,
-            canReadContext(environment.policy, environment.harness?.env)
+            canReadContext(environment.policy, environment.harness?.env),
+            undefined,
+            true
           )
-          console.log(JSON.stringify({ ...store.usage(session), projection }, null, 2))
           console.log(
-            'projection 为已提交历史本地估算，不是供应商实际 Token；不包含下一轮消息、指令和工具定义。仅允许读取归档的 Agent 路径使用归档投影。'
+            JSON.stringify(
+              {
+                ...store.usage(session),
+                projection: { ...projection, autoCompact: loadContextSettings().autoCompact },
+              },
+              null,
+              2
+            )
+          )
+          console.log(
+            'projection 为已提交历史本地估算，不是供应商实际 Token；不包含下一轮消息、指令和工具定义。仅允许读取归档的 Agent 路径使用工具归档投影；其他适用路径的早期长回答仅显示明确省略预览，保留原始历史。'
           )
           console.log(contextProjectionDescription(projection))
           if (
@@ -342,6 +363,24 @@ async function main() {
             projection.projectedChars > projection.charBudget
           )
             console.log(contextNextStep)
+        } else if (input === '/auto-compact on' || input === '/auto-compact off') {
+          const setting = saveContextSettings(process.env, { autoCompact: input.endsWith('on') })
+          console.log(
+            '未来新轮自动压缩' +
+              (setting.autoCompact ? '已开启' : '已关闭') +
+              '；不会改变当前未完成任务，也不会发模型摘要请求。'
+          )
+        } else if (input === '/restore-context') {
+          try {
+            const change = resetContextProjection(store, session)
+            console.log(
+              change
+                ? '派生投影已撤销，原始历史与归档保留；未来请求可能超预算，自动开关未改变。'
+                : '没有已保存的投影'
+            )
+          } catch (error) {
+            console.log(error instanceof Error ? error.message : '撤销失败')
+          }
         } else if (input === '/compact') {
           try {
             console.log(
@@ -351,7 +390,8 @@ async function main() {
                   session,
                   budget,
                   'manual',
-                  canReadContext(environment.policy, environment.harness?.env)
+                  canReadContext(environment.policy, environment.harness?.env),
+                  true
                 ) ?? {
                   message: contextNoReduction + contextNextStep,
                 },

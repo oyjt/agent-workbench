@@ -95,6 +95,8 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_TRUST_LOCAL_EXTENSIONS / AGENT_EXTENSIONS | 受信任本地扩展 |
 | AGENT_PORT | Web 端口 |
 
+新轮自动压缩由设置 → 上下文（或 CLI `/auto-compact on|off`）显式保存到数据目录 `context.json`，默认关闭；它不改变冻结的模型及工具权限，不做模型摘要、不产生额外模型请求，也不改原始会话历史。
+
 环境变量示例见根目录 `.env.example`；手动 JSON 格式统一见本指南。未显式指定外部文件时，不需要创建这些 JSON；工作区命令和 MCP 必须由用户审计后启用。
 
 ## MCP 与 Skills

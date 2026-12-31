@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import type { CallMetric, ToolTiming, summarizeUsage } from './usage.ts'
-import type { ContextChange, RequestContextEstimate, ContextProjection } from './context.ts'
+import type {
+  ContextChange,
+  RequestContextEstimate,
+  ContextProjection,
+  ContextSettings,
+} from './context.ts'
 import type { AttachmentView } from './attachments.ts'
 import type { SearchSettings, WebSource } from './search.ts'
 import type { Theme } from './theme.ts'
@@ -290,6 +295,7 @@ export type Settings = {
   presets?: PresetSettings
   presetOptions?: PresetOption[]
   search: SearchSettings
+  context: ContextSettings
   models: { default: string; profiles: ModelSetting[] }
   workspaces: { default: string; workspaces: WorkspaceSetting[] }
 }

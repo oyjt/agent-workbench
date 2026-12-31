@@ -16,6 +16,7 @@ import {
   tryReplaceHistorySuffix,
   writeRunBounds,
 } from './history-index.ts'
+import { actualUser } from './history-projection.ts'
 import { searchEntryMatch, type SearchableEntry } from './session-search.ts'
 export { searchRanges } from './session-search.ts'
 import { stableHash } from '../agent/prompt.ts'
@@ -41,6 +42,7 @@ import {
   archiveSessionBytes,
   archiveReadBytes,
   eligibleArchiveOutput,
+  planContextCompaction,
   utf8Prefix,
   type ContextChange,
 } from '../agent/context-snapshot.ts'
@@ -818,7 +820,8 @@ export class AppStore {
     delta?: { hash: string; message?: ModelMessage },
     searchMode: SearchMode = 'auto',
     options: TurnOptions = { chatMode: 'agent' },
-    expectedCompletedRun?: string
+    expectedCompletedRun?: string,
+    autoCompact?: { budget: number; archiveAvailable: boolean }
   ): ChatRun {
     return this.transaction(() => {
       if (this.activeRow(session)) {
@@ -865,6 +868,36 @@ export class AppStore {
           ...(delta?.message ? [delta.message] : []),
           { role: 'user' as const, content: input },
         ]
+      if (autoCompact) {
+        // 与新轮写入同一事务；先通过所有权/队列检查，再仅处理已提交旧轮。
+        // 自动尝试失败不提交任何归档/统计；正常模型预算守卫仍独立生效。
+        this.db.exec('SAVEPOINT auto_context')
+        try {
+          this.assertContextCompactable(session)
+          const plan = planContextCompaction(
+            this,
+            session,
+            history,
+            autoCompact.budget,
+            'auto',
+            autoCompact.archiveAvailable,
+            true,
+            messages.slice(history.length)
+          )
+          if (plan)
+            this.saveContextSnapshotInTransaction(
+              session,
+              history,
+              plan.messages,
+              plan.change,
+              plan.archives,
+              plan.version
+            )
+          this.db.exec('RELEASE auto_context')
+        } catch {
+          this.db.exec('ROLLBACK TO auto_context; RELEASE auto_context')
+        }
+      }
       const serialized = JSON.stringify(messages)
       const canonicalHistory = JSON.stringify(history)
       this.db
@@ -2562,31 +2595,139 @@ export class AppStore {
     )
       throw Error('请先核实并完成/放弃当前任务及不确定操作')
   }
+  /** 同会话已完成旧轮的权威边界和内容配对；分支/导入的未带 Run 证明历史不入选。 */
+  coldTextCandidates(session: string, raw: ModelMessage[], limit: number, excluded: number[] = []) {
+    const recent = raw.findLastIndex(actualUser)
+    if (recent < 2 || limit < 1 || limit > 32) return []
+    const rows = this.db
+      .prepare(`
+      SELECT r.id, b.after_user AS user_index, b.after_message AS answer_index,
+        json_extract(e.data,'$.userMessageIndex') AS event_user,
+        json_extract(e.data,'$.userMessageHash') AS user_hash,
+        json_extract(r.messages,'$[' || b.after_user || ']') AS original_user,
+        json_extract(r.messages,'$[' || b.after_message || ']') AS original_answer
+      FROM chat_runs r
+      JOIN history_run_bounds b ON b.run=r.id
+      JOIN run_events e ON e.run=r.id AND e.type='run.started'
+      WHERE r.session=? AND r.status='completed' AND r.attempts=1
+        AND b.after_message=b.after_user+1 AND b.after_message<?
+        AND json_array_length(r.messages)=b.after_message+1
+        AND json_extract(e.data,'$.userMessageIndex')=b.after_user
+        AND b.after_message NOT IN (SELECT value FROM json_each(?))
+        AND EXISTS(SELECT 1 FROM model_calls m WHERE m.run=r.id AND m.status='completed')
+        AND NOT EXISTS(SELECT 1 FROM run_events x WHERE x.run=r.id
+          AND (x.type LIKE 'web.%' OR x.type LIKE 'verification.%' OR x.type IN ('run.completion_repair','run.auto_continued')))
+        AND NOT EXISTS(SELECT 1 FROM tool_timings t WHERE t.run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM chat_approvals a WHERE a.run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM effects f WHERE f.run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM run_verification v WHERE v.run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM artifacts a WHERE a.origin_run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM background_jobs j WHERE j.run=r.id)
+        AND NOT EXISTS(SELECT 1 FROM run_children c WHERE c.parent=r.id)
+        AND length(json_extract(r.messages,'$[' || b.after_message || '].content')) >= 1600
+      ORDER BY b.after_message LIMIT ?
+    `)
+      .all(session, recent, JSON.stringify(excluded), limit * 2)
+    const indexes: number[] = [],
+      seen = new Set<number>(),
+      duplicate = new Set<number>()
+    for (const row of rows) {
+      const userIndex = Number(row.user_index),
+        index = Number(row.answer_index)
+      const user = raw[userIndex],
+        answer = raw[index]
+      if (
+        !user ||
+        !answer ||
+        user.role !== 'user' ||
+        answer.role !== 'assistant' ||
+        Object.keys(user).some((key) => !['role', 'content'].includes(key))
+      )
+        continue
+      const userText =
+        typeof user.content === 'string'
+          ? user.content
+          : user.content.length === 1 &&
+              user.content[0].type === 'text' &&
+              Object.keys(user.content[0]).every((key) => ['type', 'text'].includes(key))
+            ? user.content[0].text
+            : undefined
+      if (
+        userText === undefined ||
+        row.user_hash !== stableHash([session, String(row.id), userIndex, userText]) ||
+        typeof row.original_user !== 'string' ||
+        typeof row.original_answer !== 'string' ||
+        stableHash(JSON.parse(row.original_user)) !== stableHash(user) ||
+        stableHash(JSON.parse(row.original_answer)) !== stableHash(answer)
+      )
+        continue
+      if (seen.has(index)) duplicate.add(index)
+      else {
+        seen.add(index)
+        indexes.push(index)
+      }
+    }
+    return indexes.filter((index) => !duplicate.has(index)).slice(0, limit)
+  }
+  hasContextArchive(session: string, value: unknown) {
+    return !!this.db
+      .prepare('SELECT 1 FROM context_archives WHERE session=? AND id=? AND content=?')
+      .get(session, stableHash(value), JSON.stringify(value))
+  }
   saveContextSnapshot(
     session: string,
     raw: ModelMessage[],
     messages: ModelMessage[],
     change: ContextChange,
-    archives: unknown[] = []
+    archives: unknown[] = [],
+    version: 'safe-v1' | 'safe-v2' = 'safe-v1'
   ) {
+    this.transaction(() =>
+      this.saveContextSnapshotInTransaction(session, raw, messages, change, archives, version)
+    )
+  }
+  clearContextSnapshot(session: string, raw: ModelMessage[], change: ContextChange) {
     this.transaction(() => {
       this.assertContextCompactable(session)
       if (stableHash(this.history(session)) !== stableHash(raw))
-        throw Error('会话历史已经更新，压缩未提交')
-      for (const archive of archives)
-        if (!this.archiveContextInTransaction(session, archive)) throw Error('归档数据超出安全上限')
-      this.db
-        .prepare(
-          'INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages'
+        throw Error('会话历史已经更新，撤销未提交')
+      const snapshot = this.contextSnapshot(session)
+      if (
+        !snapshot ||
+        snapshot.sourceCount > raw.length ||
+        !['safe-v1:', 'safe-v2:'].some(
+          (v) => snapshot.sourceHash === v + stableHash(raw.slice(0, snapshot.sourceCount))
         )
-        .run(
-          session,
-          raw.length,
-          'safe-v1:' + stableHash(raw),
-          JSON.stringify(messageSchema.parse(messages))
-        )
+      )
+        throw Error('投影来源校验失败，撤销未提交')
+      this.db.prepare('DELETE FROM context_snapshots WHERE session=?').run(session)
       this.recordContextChange(session, change)
     })
+  }
+  private saveContextSnapshotInTransaction(
+    session: string,
+    raw: ModelMessage[],
+    messages: ModelMessage[],
+    change: ContextChange,
+    archives: unknown[],
+    version: 'safe-v1' | 'safe-v2'
+  ) {
+    this.assertContextCompactable(session)
+    if (stableHash(this.history(session)) !== stableHash(raw))
+      throw Error('会话历史已经更新，压缩未提交')
+    for (const archive of archives)
+      if (!this.archiveContextInTransaction(session, archive)) throw Error('归档数据超出安全上限')
+    this.db
+      .prepare(
+        'INSERT INTO context_snapshots(session,source_count,source_hash,messages) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET source_count=excluded.source_count,source_hash=excluded.source_hash,messages=excluded.messages'
+      )
+      .run(
+        session,
+        raw.length,
+        version + ':' + stableHash(raw),
+        JSON.stringify(messageSchema.parse(messages))
+      )
+    this.recordContextChange(session, change)
   }
 
   private fileChangeView(row: Record<string, unknown>): FileChange {

@@ -172,12 +172,12 @@ export function ContextProjectionOverview({
           )}
           <p className="text-muted-foreground">
             不包含下一轮消息、动态指令及工具定义；不是完整 SDK 请求或供应商实际用量。普通
-            Chat、续接与子任务不使用归档投影。
+            Chat、续接与子任务不使用工具归档投影；没有归档读取权限时，已完成早期助手长回答只提供明确省略预览。
           </p>
           <p role="status">{contextProjectionDescription(projection)}</p>
           {projection.compaction !== 'no-reduction' && (
             <p className="text-muted-foreground">
-              现有压缩仅归档符合条件的长工具输出，纯文本对话不压缩。
+              仅归档符合条件的长工具输出及早期已完成长助手回答；不是语义摘要，用户原文不压缩。
             </p>
           )}
           {(projection.compaction !== 'candidate' ||

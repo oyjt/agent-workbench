@@ -69,6 +69,7 @@ const categories = [
   ['workspaces', '工作区与权限'],
   ['search', '工具与扩展'],
   ['presets', 'Agent 预设'],
+  ['context', '上下文'],
   ['appearance', '外观'],
   ['data', '会话数据'],
 ] as const
@@ -83,6 +84,7 @@ export function SettingsDialog({
   onAppearanceStart,
   onArchive,
   request,
+  requestTab,
   onRequestHandled,
 }: {
   onSaved: () => Promise<void>
@@ -94,6 +96,7 @@ export function SettingsDialog({
   onAppearanceStart: () => void
   onArchive: () => void
   request?: number
+  requestTab?: 'context' | 'models'
   onRequestHandled?: () => void
 }) {
   const [open, setOpen] = useState(false),
@@ -157,7 +160,7 @@ export function SettingsDialog({
     handledRequest.current = request
     onRequestHandled?.()
     if (!disabled) {
-      setTab('models')
+      setTab(requestTab ?? 'models')
       void show()
     }
   }, [request])
@@ -296,6 +299,29 @@ export function SettingsDialog({
                 <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">
                   {error}
                 </p>
+              )}
+              {settings && tab === 'context' && (
+                <section className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-medium">新轮自动压缩</h3>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={settings.context.autoCompact}
+                      onCheckedChange={(value) =>
+                        setSettings({ ...settings, context: { autoCompact: value === true } })
+                      }
+                    />
+                    启用自动压缩（默认关闭）
+                  </label>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    新建运行时，当已提交历史及新输入接近本地字符预算（80%），仅在可安全减至预算以内时，
+                    自动投影已完成早期长助手回答。不是 LLM 摘要，不发模型请求、不删除原始聊天记录。
+                    用户原文、最新完整轮、工具、签名、证据、审批及执行账本保持不变。
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    普通对话没有归档读取工具，省略部分需查看原聊天或由用户重新提供。关闭仅停止新自动尝试；
+                    若要恢复已保存的派生投影，请在运行详情 → 上下文选择“使用完整历史”。
+                  </p>
+                </section>
               )}
               {settings && tab === 'presets' && (
                 <section className="space-y-3">

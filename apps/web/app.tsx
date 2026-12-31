@@ -275,7 +275,7 @@ function App() {
     | undefined
   >(undefined)
   const [composing, setComposing] = useState(false)
-  const [settingsRequest, setSettingsRequest] = useState<number>()
+  const [settingsRequest, setSettingsRequest] = useState<{ seq: number; tab?: 'context' }>()
   const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
   const [filesTab, setFilesTab] = useState<'artifacts' | 'workspace'>('artifacts')
   const [queued, setQueued] = useState<QueuedMessage[]>([])
@@ -1305,7 +1305,7 @@ function App() {
         openWorkspace()
         break
       case 'settings':
-        setSettingsRequest(Date.now())
+        setSettingsRequest({ seq: Date.now() })
         break
       case 'compact': {
         if (!current || (panel === 'files' && !confirmArtifact())) return
@@ -1911,13 +1911,38 @@ function App() {
                 compactRequest?.session === current.id ? compactRequest.seq : undefined
               }
               onCompactRequestHandled={() => setCompactRequest(undefined)}
+              chatMode={chatMode}
+              onContextSettings={() => {
+                setPanel(null)
+                setSettingsRequest({ seq: Date.now(), tab: 'context' })
+              }}
+              onReset={async () => {
+                const id = currentRef.current?.id
+                if (!id || busyRef.current) return false
+                try {
+                  const result = await api<Session & { change: unknown }>(
+                    paged(path(id) + '/context/reset'),
+                    { confirmed: true }
+                  )
+                  if (currentRef.current?.id === id) {
+                    update(result)
+                    setNotice(
+                      result.change ? '已撤销派生投影，原始历史和归档保留' : '没有已保存的投影'
+                    )
+                  }
+                  return !!result.change
+                } catch (error) {
+                  if (currentRef.current?.id === id) fail(error)
+                  return false
+                }
+              }}
               onCompact={async () => {
                 const id = currentRef.current?.id
                 if (!id || busyRef.current) return false
                 try {
                   const result = await api<Session & { change: unknown }>(
                     paged(path(id) + '/compact'),
-                    {}
+                    { chatMode }
                   )
                   if (currentRef.current?.id === id) {
                     update(result)
@@ -1973,7 +1998,8 @@ function App() {
               <SettingsDialog
                 {...theme}
                 disabled={busy || approvalBusy}
-                request={settingsRequest}
+                request={settingsRequest?.seq}
+                requestTab={settingsRequest?.tab}
                 onRequestHandled={() => setSettingsRequest(undefined)}
                 onImport={importSession}
                 onArchive={() => {
