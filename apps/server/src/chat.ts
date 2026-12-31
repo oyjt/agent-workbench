@@ -196,8 +196,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   const environments = new Map<string, Promise<Environment>>()
   const invalidRuntimeSessions = new Set<string>()
   let closing = false
-  const stopRequested = new Set<string>()
-  const starting = new Map<string, Promise<void>>(),
+  const starting = new Map<string, { done: Promise<void>; abort: AbortController }>(),
     running = new Map<string, AbortController>(),
     settling = new Map<string, Promise<void>>()
   function profileFor(id: string) {
@@ -1240,7 +1239,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   app.post('/api/sessions/:id/stop', (c) => {
     const id = check(c.req.param('id'))
-    if (starting.has(id)) stopRequested.add(id)
+    starting.get(id)?.abort.abort()
     running.get(id)?.abort()
     return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
@@ -1252,12 +1251,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     if (running.has(id) || starting.has(id)) return c.json({ error: '当前会话正在执行' }, 409)
     if (starting.size + running.size >= 4) return c.json({ error: '服务并发运行数已达上限' }, 429)
     let ready!: () => void
-    starting.set(
-      id,
-      new Promise<void>((resolve) => {
+    const abort = new AbortController()
+    starting.set(id, {
+      done: new Promise<void>((resolve) => {
         ready = resolve
-      })
-    )
+      }),
+      abort,
+    })
     try {
       const profile = profileFor(id)!
       if (body.action === 'send') modelReasoning(profile.profile.config, body.reasoning)
@@ -1361,7 +1361,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             if (seen.has(key) || !env.harness) throw Error('重复或不可用')
             seen.add(key)
             // 只执行用户本轮明确选择的引用，不由模型或任意 URL 触发；失败不重试。
-            mcpSnapshots.push(await env.harness.management.mcpSnapshot(reference, c.req.raw.signal))
+            mcpSnapshots.push(
+              await env.harness.management.mcpSnapshot(
+                reference,
+                AbortSignal.any([c.req.raw.signal, abort.signal])
+              )
+            )
           }
         } catch {
           return c.json(
@@ -1393,7 +1398,12 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             content,
             context:
               body.chatMode === 'agent'
-                ? await contextForTurn(store, id, env, c.req.raw.signal)
+                ? await contextForTurn(
+                    store,
+                    id,
+                    env,
+                    AbortSignal.any([c.req.raw.signal, abort.signal])
+                  )
                 : undefined,
           }
         } catch {
@@ -1432,9 +1442,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
-      const abort = new AbortController()
       running.set(id, abort)
-      if (stopRequested.delete(id)) abort.abort()
       let detached = false
       const metadata = new WeakMap<
         TextStreamPart<ToolSet>,
@@ -1523,7 +1531,6 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       throw error
     } finally {
       starting.delete(id)
-      stopRequested.delete(id)
       ready()
     }
   })
@@ -1536,7 +1543,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         diagnostic.controller.abort()
         await diagnostic.done.catch(() => {})
       }
-      await Promise.allSettled(starting.values())
+      for (const pending of starting.values()) pending.abort.abort()
+      await Promise.allSettled([...starting.values()].map((pending) => pending.done))
       for (const controller of running.values()) controller.abort()
       await Promise.allSettled(settling.values())
       await Promise.allSettled([...environments.values()].map(async (e) => (await e).close()))

@@ -1,7 +1,7 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -11,6 +11,11 @@ import { openMcp, McpStartup } from '@agent-workbench/core/mcp/index'
 import { McpRegistry } from '@agent-workbench/core/mcp/registry'
 import { ManagedInstallations } from '../packages/core/src/config/managed-tools.ts'
 import { McpOAuth, readMcpOAuthToken } from '../packages/core/src/mcp/oauth.ts'
+import { Hono } from 'hono'
+import { mountChat } from '../apps/server/src/chat.ts'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import type { McpReferenceItem } from '@agent-workbench/protocol/search'
+import { startWebModel } from './fixtures/web-model.ts'
 import { publicMcpUrl } from '../packages/core/src/mcp/network.ts'
 
 it('真实 stdio MCP 协商、文本引用、参数与工作区约束，元数据连接不能读取', async () => {
@@ -30,7 +35,12 @@ it('真实 stdio MCP 协商、文本引用、参数与工作区约束，元数�
     expect(connection.servers[0].capabilities).toMatchObject({ resources: true, prompts: true })
     const refs = connection.servers[0].references!
     const resource = refs.find((r) => r.kind === 'resource')!
-    const prompt = refs.find((r) => r.kind === 'prompt')!
+    const prompt = refs.find((r) => r.name === 'review')!
+    const prototypePrompt = refs.find((r) => r.name === 'prototype-argument')!
+    expect(prototypePrompt.arguments).toEqual([{ name: 'toString', required: true }])
+    await expect(
+      connection.snapshot({ server: config.name, kind: 'prompt', id: prototypePrompt.id })
+    ).rejects.toThrow('MCP Prompt 参数无效')
     expect(
       (await connection.snapshot({ server: config.name, kind: resource.kind, id: resource.id }))
         .text
@@ -68,6 +78,88 @@ it('真实 stdio MCP 协商、文本引用、参数与工作区约束，元数�
     }
   } finally {
     await connection.close()
+  }
+})
+
+it('发送前停止真实 MCP 引用：不继续获取下一条，不创建 Run', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'awb-mcp-stop-'))
+  const marker = join(dir, 'requests.txt'),
+    config = join(dir, 'mcp.json')
+  const provider = await startWebModel()
+  await writeFile(
+    config,
+    JSON.stringify({
+      servers: [
+        {
+          name: 'stop-fixture',
+          transport: 'stdio',
+          command: process.execPath,
+          args: [fileURLToPath(new URL('./fixtures/reference-mcp.ts', import.meta.url)), marker],
+          env: {},
+        },
+      ],
+    })
+  )
+  const env = {
+    AGENT_DATA_DIR: dir,
+    AGENT_PROVIDER: 'compatible',
+    AGENT_MODEL: 'browser-mock',
+    AGENT_BASE_URL: provider.url,
+    AGENT_API_KEY: 'MOCK_KEY_ONLY',
+    AGENT_PROFILES_FILE: '',
+    AGENT_MCP_CONFIG: config,
+    AGENT_MCP_INSTALL_FILE: '',
+    AGENT_PRESET: 'general',
+    AGENT_PERMISSIONS: '',
+    AGENT_SEARCH_PROVIDER: 'none',
+    AGENT_WORKSPACE: '',
+    AGENT_SKILLS_DIR: '',
+    AGENT_EXTENSIONS: '',
+  }
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
+  const app = new Hono(),
+    store = new AppStore()
+  let web: Awaited<ReturnType<typeof mountChat>> | undefined
+  const post = (path: string, body: unknown = {}) =>
+    app.request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    web = await mountChat(app, store)
+    const session = (await (await post('/api/sessions')).json()) as { id: string }
+    expect(session.id).toBeTruthy()
+    const management = (await (
+      await app.request('/api/tools/management?session=' + session.id)
+    ).json()) as {
+      mcp: { name: string; references: McpReferenceItem[] }[]
+    }
+    const discovered = management.mcp.find((s) => s.name === 'stop-fixture')!.references
+    const references = ['slow', 'next'].map((name) => {
+      const reference = discovered.find((r) => r.name === name)!
+      return { server: 'stop-fixture', kind: reference.kind, id: reference.id, confirmed: true }
+    })
+    const path = '/api/sessions/' + session.id
+    const send = post(path + '/chat', {
+      action: 'send',
+      text: '读取资料',
+      mcpReferences: references,
+    })
+    await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toBe('slow\n'), {
+      timeout: 5000,
+    })
+    expect((await post(path + '/stop')).ok).toBe(true)
+    const result = await send
+    expect(await readFile(marker, 'utf8')).toBe('slow\n')
+    expect(result.status).toBe(409)
+    expect(store.listRuns(session.id)).toEqual([])
+  } finally {
+    await web?.close()
+    if (!web) store.close()
+    await provider.close()
+    vi.unstubAllEnvs()
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

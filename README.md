@@ -69,6 +69,6 @@ pnpm benchmark  # 可选，缓存策略实验
 - [配置](docs/guides/configuration.md) · [使用](docs/guides/usage.md) · [Web 对话](docs/guides/chat-experience.md)
 - [架构](docs/architecture.md) · [设计规范](DESIGN.md) · [开发约定](AGENTS.md)
 - [版本兼容性](docs/runtime/node-compatibility.md) · [安全边界](docs/security.md)
-- [Runtime 专项最终验收](docs/runtime-refinement-final-review.md) · [其他真实验收证据](docs/README.md#研究与验收)
+- [扩展安装指南](docs/guides/managed-tools.md) · [扩展最终验收](docs/extension-system-final-review.md) · [Runtime 专项最终验收](docs/runtime-refinement-final-review.md) · [其他真实验收证据](docs/README.md#研究与验收)
 
 MIT License。
