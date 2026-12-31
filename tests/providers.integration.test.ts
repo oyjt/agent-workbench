@@ -127,9 +127,16 @@ it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与�
 
 // 原始协议帧由本地 HTTP 提供，SDK 解析、实际 Agent 与 SQLite 处理；不是模拟 SDK 回调。
 it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数/失败终态不执行', async () => {
-  for (const kind of ['google', 'responses', 'responses-failed'] as const) {
+  for (const kind of [
+    'google',
+    'google-partial',
+    'google-total-proven',
+    'responses',
+    'responses-failed',
+  ] as const) {
     const requests: Record<string, unknown>[] = []
-    const callId = kind === 'google' ? 'call_google_fixture' : 'call_opaque_fixture'
+    const google = kind.startsWith('google')
+    const callId = google ? 'call_google_fixture' : 'call_opaque_fixture'
     const server = createServer(async (req, res) => {
       const buffers: Buffer[] = []
       for await (const part of req) buffers.push(Buffer.from(part))
@@ -137,16 +144,18 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
       const first = requests.length === 1
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const event = (value: unknown) => res.write('data: ' + JSON.stringify(value) + '\n\n')
-      if (kind === 'google') {
+      if (google) {
         const candidate = (parts: unknown[], finishReason?: string) => ({
           candidates: [{ index: 0, content: { role: 'model', parts }, finishReason }],
           ...(finishReason
             ? {
                 usageMetadata: {
                   promptTokenCount: 8,
-                  candidatesTokenCount: 3,
-                  thoughtsTokenCount: 1,
-                  totalTokenCount: 12,
+                  ...(kind === 'google-partial'
+                    ? {}
+                    : kind === 'google-total-proven'
+                      ? { thoughtsTokenCount: 1, totalTokenCount: 9 }
+                      : { candidatesTokenCount: 3, thoughtsTokenCount: 1, totalTokenCount: 12 }),
                 },
               }
             : {}),
@@ -241,10 +250,10 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
     let executions = 0
     try {
       const config = {
-        provider: kind === 'google' ? ('google' as const) : ('openai-responses' as const),
+        provider: google ? ('google' as const) : ('openai-responses' as const),
         baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
         apiKey: 'fixture',
-        model: kind === 'google' ? 'gemini-2.5-flash' : 'gpt-5',
+        model: google ? 'gemini-2.5-flash' : 'gpt-5',
       }
       store.ensureSession('wire', 'scope')
       const run = store.start('wire', '检查实际工具', undefined, 'off')
@@ -271,21 +280,31 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
         undefined,
         { modelConfig: config }
       )
-      if (kind === 'responses-failed') {
+      if (kind === 'responses-failed' || kind === 'google-partial') {
         expect(result.status).toBe('paused')
         expect(requests).toHaveLength(1)
         expect(executions).toBe(0)
         expect(store.events('wire', run.id).some((e) => e.type === 'run.completed')).toBe(false)
         expect(JSON.stringify(store.events('wire', run.id))).not.toContain('FIXTURE_PRIVATE_ERROR')
+        if (kind === 'google-partial') {
+          expect(store.modelCalls('wire')[0].usage).toMatchObject({
+            inputTokens: 8,
+            outputTokens: null,
+            totalTokens: null,
+          })
+          expect(store.state('wire').budgetReason).toBe('budget-unknown')
+        }
       } else {
         expect(result.status, JSON.stringify(store.events('wire', run.id))).toBe('completed')
         expect(requests).toHaveLength(2)
         expect(executions).toBe(1)
         expect(store.modelCalls('wire')).toHaveLength(2)
-        expect(store.usage('wire').turn.totals.totalTokens).toBe(24)
+        expect(store.usage('wire').turn.totals.totalTokens).toBe(
+          kind === 'google-total-proven' ? 18 : 24
+        )
         expect(JSON.stringify(requests[1])).toContain('fixture-result')
         expect(JSON.stringify(requests[1])).toContain(callId)
-        if (kind === 'google') {
+        if (google) {
           expect(JSON.stringify(store.history('wire'))).toContain('核对工具输入')
           expect(JSON.stringify(requests[1])).toContain('Zml4dHVyZQ==')
         }
