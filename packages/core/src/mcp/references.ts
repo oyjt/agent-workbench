@@ -107,7 +107,7 @@ export async function discoverReferences(
     const args = reference.arguments ?? {}
     if (
       Object.keys(args).some((name) => !selected.arguments?.some((a) => a.name === name)) ||
-      selected.arguments?.some((a) => a.required && !args[a.name])
+      selected.arguments?.some((a) => a.required && (!Object.hasOwn(args, a.name) || !args[a.name]))
     )
       throw Error('MCP Prompt 参数无效')
     const parts: string[] = []
