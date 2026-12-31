@@ -4,6 +4,9 @@ import type {
   InstallationEntry,
   InstallationState,
   SkillInstallPreview,
+  SkillDiscovery,
+  SkillRemote,
+  SkillFile,
 } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
@@ -12,12 +15,16 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dial
 const endpoint = '/api/tools/installations'
 type Confirmation = {
   entry: InstallationEntry
-  action: 'install' | 'uninstall'
+  action: 'install' | 'uninstall' | 'update' | 'enable' | 'disable'
   revision: string
   content?: string
+  token?: string
+  previousDigest?: string
 }
 
 function status(entry: InstallationEntry) {
+  if (entry.installed && entry.enabled === false)
+    return entry.active ? '已暂存禁用 · 待重启' : '已禁用'
   if (entry.installed && entry.active) return '已纳入启动快照'
   if (entry.installed) return '已暂存 · 待重启'
   if (entry.active) return '已暂存卸载 · 当前快照仍保留'
@@ -34,6 +41,31 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
         {entry.transport && ' · ' + entry.transport}
         {entry.endpoint && ' · ' + entry.endpoint}
       </p>
+      {entry.skillSource?.kind === 'github' && (
+        <p className="break-all text-xs">
+          GitHub：{entry.skillSource.repository} · {entry.skillSource.commit} /{' '}
+          {entry.skillSource.path || '仓库根目录'}
+        </p>
+      )}
+      {entry.skillSource?.kind === 'skillhub' && (
+        <p className="break-all text-xs">
+          SkillHub：{entry.skillSource.namespace}/{entry.skillSource.slug} ·{' '}
+          {entry.skillSource.version} · Ed25519 内容验签通过（不授予权限）
+        </p>
+      )}
+      {entry.files?.length ? (
+        <details className="text-xs">
+          <summary>{entry.files.length} 个文件（脚本不执行）</summary>
+          <ul className="mt-1 space-y-1">
+            {entry.files.map((file) => (
+              <li className="break-all" key={file.path}>
+                {file.path} · {file.size} B · SHA-256 {file.sha256.slice(0, 12)} ·{' '}
+                {file.readable ? '按需读取' : '不可执行/仅快照'}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <p className="break-all font-mono text-[11px] text-muted-foreground">
         SHA-256：{entry.digest}
       </p>
@@ -50,6 +82,21 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const operation = useRef<AbortController>(undefined)
   const input = useRef<HTMLInputElement>(null)
+  const [source, setSource] = useState<'skills.sh' | 'skillhub'>('skills.sh')
+  const [query, setQuery] = useState('')
+  const [discovered, setDiscovered] = useState<SkillDiscovery[]>([])
+  const [repository, setRepository] = useState('')
+  const [commit, setCommit] = useState('')
+  const [skillPath, setSkillPath] = useState('')
+  const [showGit, setShowGit] = useState(false)
+  const directory = useRef<HTMLInputElement>(null)
+  const labels: Record<Confirmation['action'], string> = {
+    install: '安装',
+    uninstall: '卸载',
+    update: '更新',
+    enable: '启用',
+    disable: '禁用',
+  }
   function begin() {
     if (operation.current) return
     const controller = new AbortController()
@@ -125,17 +172,106 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
       finish(controller)
     }
   }
+  async function discover() {
+    if (!query.trim()) return
+    const controller = begin()
+    if (!controller) return
+    setDiscovered([])
+    try {
+      const results = await api<SkillDiscovery[]>(
+        endpoint + '/skills/discover?source=' + source + '&q=' + encodeURIComponent(query.trim()),
+        undefined,
+        controller.signal
+      )
+      if (!controller.signal.aborted) setDiscovered(results)
+    } catch {
+      if (!controller.signal.aborted)
+        setError('目录暂不可用；可继续使用本地技能或固定 GitHub 版本。')
+    } finally {
+      finish(controller)
+    }
+  }
+  async function previewPackage(
+    input:
+      | SkillRemote
+      | { kind: 'skills.sh'; repository: string; name: string }
+      | { kind: 'local'; name: string; files: SkillFile[] }
+  ) {
+    if (!state || operation.current) return
+    const revision = state.revision,
+      controller = begin()
+    if (!controller) return
+    setConfirmation(undefined)
+    try {
+      const entry = await api<SkillInstallPreview>(
+        endpoint + '/skills/package-preview',
+        input,
+        controller.signal
+      )
+      if (!controller.signal.aborted && entry.token)
+        setConfirmation({
+          entry,
+          content: entry.content,
+          token: entry.token,
+          revision,
+          previousDigest: entry.previousDigest,
+          action: entry.previousDigest ? 'update' : 'install',
+        })
+    } catch {
+      if (!controller.signal.aborted)
+        setError('技能包预览失败，请检查来源、版本、大小、路径或签名；原安装未改变。')
+    } finally {
+      finish(controller)
+    }
+  }
+  async function importDirectory(files: File[]) {
+    if (!files.length || operation.current) return
+    const root = files[0].webkitRelativePath.split('/')[0]
+    if (
+      !root ||
+      files.length > 40 ||
+      files.reduce((n, f) => n + f.size, 0) > 131072 ||
+      files.some((f) => f.size > 32000 || !f.webkitRelativePath.startsWith(root + '/'))
+    ) {
+      setError('请选择单个技能目录，最多 40 个文件，单文件 32,000 B，总量 128 KiB。')
+      return
+    }
+    try {
+      const encoded = await Promise.all(
+        files.map(async (file) => {
+          const data = await new Promise<string>((resolve, reject) => {
+            const r = new FileReader()
+            r.onload = () => resolve(String(r.result).split(',')[1] ?? '')
+            r.onerror = () => reject(Error())
+            r.readAsDataURL(file)
+          })
+          return { path: file.webkitRelativePath.slice(root.length + 1), data }
+        })
+      )
+      await previewPackage({ kind: 'local', name: root, files: encoded })
+    } catch {
+      setError('无法读取技能目录')
+    }
+  }
   async function change() {
     if (!confirmation || !state || confirmation.revision !== state.revision) return
     const controller = begin()
     if (!controller) return
-    const { entry, action, revision, content } = confirmation
+    const { entry, action, revision, content, token, previousDigest } = confirmation
     const base = { name: entry.name, digest: entry.digest, revision, confirmed: true as const }
     try {
       let request: InstallationChange
-      if (entry.kind === 'mcp') request = { ...base, kind: 'mcp', action }
-      else if (action === 'uninstall') request = { ...base, kind: 'skill', action }
-      else if (content !== undefined) request = { ...base, kind: 'skill', action, content }
+      if (entry.kind === 'mcp' && (action === 'install' || action === 'uninstall'))
+        request = { ...base, kind: 'mcp', action }
+      else if (
+        entry.kind === 'skill' &&
+        (action === 'uninstall' || action === 'enable' || action === 'disable')
+      )
+        request = { ...base, kind: 'skill', action }
+      else if (entry.kind === 'skill' && token && (action === 'install' || action === 'update'))
+        request = { ...base, kind: 'skill', action, token, previousDigest }
+      else if (entry.kind === 'skill' && action === 'install' && content !== undefined)
+        request = { ...base, kind: 'skill', action, content }
       else throw Error()
       const next = await api<InstallationState>(endpoint + '/change', request, controller.signal)
       if (!controller.signal.aborted) {
@@ -191,13 +327,149 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
               >
                 导入 SKILL.md
               </Button>
+              <input
+                ref={(node) => {
+                  directory.current = node
+                  node?.setAttribute('webkitdirectory', '')
+                }}
+                type="file"
+                multiple
+                className="sr-only"
+                tabIndex={-1}
+                aria-label="选择技能包目录"
+                disabled={!state || loading}
+                onChange={(e) => {
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  e.currentTarget.value = ''
+                  void importDirectory(files)
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!state || loading}
+                onClick={() => directory.current?.click()}
+              >
+                导入技能目录
+              </Button>
             </>
           )}
         </div>
       </div>
       <p className="text-xs text-muted-foreground">
-        仅管理显式受信任的本地来源，不下载、运行脚本或修改外部配置。安装/卸载只更新待重启清单；工具权限仍由原有策略决定。
+        {kind === 'skill'
+          ? '技能包仅在点击预览时手动下载或读取。确认后暂存，重启生效；不运行脚本、不扩大权限。'
+          : '仅管理管理员显式信任的本地来源，不下载或运行程序。安装/卸载仅更新待重启清单。'}
       </p>
+      {kind === 'skill' && (
+        <div className="space-y-2 rounded-md border p-3 text-xs">
+          <p className="font-medium">公开技能目录（仅查询，不自动安装）</p>
+          <div className="flex flex-wrap gap-2">
+            <select
+              aria-label="技能目录来源"
+              className="rounded-md border bg-background px-2"
+              value={source}
+              onChange={(e) => {
+                setSource(e.target.value === 'skillhub' ? 'skillhub' : 'skills.sh')
+                setDiscovered([])
+              }}
+              disabled={loading}
+            >
+              <option value="skills.sh">skills.sh</option>
+              <option value="skillhub">腾讯 SkillHub</option>
+            </select>
+            <input
+              aria-label="技能目录搜索词"
+              className="min-w-0 flex-1 rounded-md border bg-background p-2"
+              value={query}
+              maxLength={100}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading || !query.trim()}
+              onClick={() => void discover()}
+            >
+              查找技能
+            </Button>
+          </div>
+          <p className="text-muted-foreground">
+            skills.sh 使用可用的公开 CLI 查询接口；安装固定 GitHub commit。SkillHub
+            固定命名空间、版本并验签；目录热度与签名不代表安全授权。
+          </p>
+          {discovered.map((item, index) => (
+            <div key={index} className="rounded border p-2 space-y-1">
+              <p className="break-all font-medium">{item.name}</p>
+              <p className="break-all text-muted-foreground">
+                {item.repository ?? item.namespace + '/' + item.slug + ' · ' + item.version}
+              </p>
+              {item.description && <p className="break-words">{item.description}</p>}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!state || loading}
+                onClick={() =>
+                  void previewPackage(
+                    item.source === 'skills.sh'
+                      ? { kind: 'skills.sh', repository: item.repository!, name: item.name }
+                      : {
+                          kind: 'skillhub',
+                          slug: item.slug!,
+                          namespace: item.namespace!,
+                          version: item.version!,
+                        }
+                  )
+                }
+              >
+                预览固定版本
+              </Button>
+            </div>
+          ))}
+          <Button size="sm" variant="ghost" onClick={() => setShowGit(!showGit)}>
+            固定 GitHub commit 导入
+          </Button>
+          {showGit && (
+            <div className="space-y-2">
+              <input
+                aria-label="GitHub 仓库"
+                placeholder="owner/repository"
+                className="w-full rounded border bg-background p-2"
+                value={repository}
+                onChange={(e) => setRepository(e.target.value)}
+                maxLength={150}
+              />
+              <input
+                aria-label="GitHub commit"
+                placeholder="40 位 commit SHA"
+                className="w-full rounded border bg-background p-2"
+                value={commit}
+                onChange={(e) => setCommit(e.target.value)}
+                maxLength={40}
+              />
+              <input
+                aria-label="GitHub 技能目录"
+                placeholder="技能目录（仓库根目录可留空）"
+                className="w-full rounded border bg-background p-2"
+                value={skillPath}
+                onChange={(e) => setSkillPath(e.target.value)}
+                maxLength={240}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!state || loading || !/^[a-f0-9]{40}$/.test(commit) || !repository.trim()}
+                onClick={() =>
+                  void previewPackage({ kind: 'github', repository, commit, path: skillPath })
+                }
+              >
+                预览 GitHub 技能
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {state?.restartRequired && (
         <p className="rounded-md border px-3 py-2 text-xs font-medium">
           待重启：当前启动快照与待生效清单不同，不会热加载。
@@ -221,6 +493,16 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
               <EntrySummary entry={entry} />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">{status(entry)}</span>
+                {kind === 'skill' && entry.installed && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loading}
+                    onClick={() => confirm(entry, entry.enabled === false ? 'enable' : 'disable')}
+                  >
+                    {entry.enabled === false ? '启用' : '禁用'} {entry.name}
+                  </Button>
+                )}
                 {entry.installed && (
                   <Button
                     variant="outline"
@@ -274,9 +556,7 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
             className="max-h-[82dvh] overflow-auto sm:max-w-lg"
             showCloseButton={!loading}
           >
-            <DialogTitle>
-              确认{confirmation.action === 'install' ? '安装' : '卸载'}受管工具
-            </DialogTitle>
+            <DialogTitle>确认{labels[confirmation.action]}受管工具</DialogTitle>
             <DialogDescription>
               请核对名称、来源及完整指纹。本次仅暂存清单，重启后由服务端重新验证；不会连接
               MCP、运行技能或扩大权限。
@@ -287,6 +567,11 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
             <p className="break-all text-xs text-muted-foreground">
               当前清单版本：{confirmation.revision}
             </p>
+            {confirmation.previousDigest && (
+              <p className="text-xs break-all">
+                旧版本 SHA-256：{confirmation.previousDigest}，确认后仅暂存更新；当前运行快照不变。
+              </p>
+            )}
             {confirmation.content !== undefined && (
               <>
                 <p className="text-sm font-medium">SKILL.md 原始文本（仅预览）</p>
@@ -304,11 +589,7 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
                 取消
               </Button>
               <Button disabled={loading} onClick={() => void change()}>
-                {loading
-                  ? '正在保存…'
-                  : confirmation.action === 'install'
-                    ? '确认安装'
-                    : '确认卸载'}
+                {loading ? '正在保存…' : '确认' + labels[confirmation.action]}
               </Button>
             </div>
           </DialogContent>

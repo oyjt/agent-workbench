@@ -5,6 +5,15 @@ import { z } from 'zod'
 import { dataDirectory, writeCatalog } from './catalog-file.ts'
 import { parseMcpConfig, readMcpConfig, type McpDefinition } from '../mcp/index.ts'
 import { parseSkillText } from '../skills/index.ts'
+import {
+  preparePackage,
+  packageContent,
+  packageFilesInfo,
+  skillCredential,
+  type SkillPackage,
+} from '../skills/package.ts'
+import { randomUUID } from 'node:crypto'
+import { skillFileSchema, skillSourceSchema } from '@agent-workbench/protocol/search'
 import { readBoundedText } from '../tools/safe-files.ts'
 import { stableHash } from '../agent/prompt.ts'
 import type {
@@ -21,7 +30,27 @@ const record = z
   .object({
     version: z.literal(1),
     mcp: z.array(z.object(base).strict()).max(8),
-    skills: z.array(z.object({ ...base, content: z.string().min(1).max(32_000) }).strict()).max(8),
+    skills: z
+      .array(
+        z.union([
+          z
+            .object({
+              ...base,
+              content: z.string().min(1).max(32_000),
+              enabled: z.boolean().optional(),
+            })
+            .strict(),
+          z
+            .object({
+              ...base,
+              files: z.array(skillFileSchema).min(1).max(40),
+              source: skillSourceSchema,
+              enabled: z.boolean().optional(),
+            })
+            .strict(),
+        ])
+      )
+      .max(8),
   })
   .strict()
   .refine(
@@ -33,8 +62,6 @@ type Catalog = z.infer<typeof record>
 const empty = (): Catalog => ({ version: 1, mcp: [], skills: [] })
 const maxBytes = 512 * 1024
 const mcpDigest = (value: McpDefinition) => stableHash(value)
-const credential =
-  /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[A-Z0-9]{16})\b|(?:api[ _-]?key|password|secret|token|密码|密钥)[\s"']*[:=：]\s*["']?[^\s"']{3,}|https?:\/\/[^\s/@:]+:[^\s/@]+@)/i
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
 // 用户配置的数据目录可位于系统路径别名（macOS /tmp 等）；锁定实际目录，受管文件本身仍拒绝链接。
 async function canonicalDirectory(path: string): Promise<string> {
@@ -46,15 +73,22 @@ async function canonicalDirectory(path: string): Promise<string> {
   }
 }
 
-export type ManagedRuntime = { mcp: McpDefinition[]; skills: string[]; fingerprint?: string }
-function validateSkill(content: string) {
-  if (credential.test(content)) throw Error('技能正文疑似包含敏感凭据')
-  return parseSkillText(content)
+export type ManagedRuntime = {
+  mcp: McpDefinition[]
+  skills: (string | SkillPackage)[]
+  fingerprint?: string
+}
+function validateSkill(content: string, existing = false) {
+  if (skillCredential.test(content)) throw Error('技能正文疑似包含敏感凭据')
+  return parseSkillText(content, existing)
 }
 function validateCatalog(value: unknown) {
   const result = record.parse(value)
   for (const skill of result.skills) {
-    const parsed = validateSkill(skill.content)
+    const parsed =
+      'content' in skill
+        ? validateSkill(skill.content, true)
+        : preparePackage(skill.files, skill.source, skill.name)
     if (parsed.name !== skill.name || parsed.digest !== skill.digest)
       throw Error('受管技能内容指纹不符')
   }
@@ -103,6 +137,10 @@ export class ManagedInstallations {
   private runtime: ManagedRuntime
   private activeCatalog: Catalog
   private activationError?: string
+  private previews = new Map<
+    string,
+    { pkg: SkillPackage; expires: number; revision: string; previousDigest?: string }
+  >()
   private constructor(
     env: NodeJS.ProcessEnv,
     root: string,
@@ -149,12 +187,14 @@ export class ManagedInstallations {
         })
         if (
           definitions.length + extMcp.length > 8 ||
-          initial.skills.some((item) => extSkill.includes(item.name))
+          initial.skills.some((item) => item.enabled !== false && extSkill.includes(item.name))
         )
           throw Error('受管工具与外部配置冲突')
         active = {
           mcp: definitions,
-          skills: initial.skills.map((s) => s.content),
+          skills: initial.skills
+            .filter((s) => s.enabled !== false)
+            .map((s) => ('content' in s ? s.content : preparePackage(s.files, s.source, s.name))),
           fingerprint: stableHash(initial),
         }
         activeCatalog = initial
@@ -201,6 +241,37 @@ export class ManagedInstallations {
       content,
     }
   }
+  async previewPackage(pkg: SkillPackage): Promise<SkillInstallPreview> {
+    const checked = preparePackage(pkg.files, pkg.source, pkg.name)
+    if (checked.digest !== pkg.digest) throw Error('技能包指纹不符')
+    const pending = await ManagedInstallations.read(this.root)
+    const existing = pending.skills.find((s) => s.name === pkg.name)
+    const token = randomUUID(),
+      now = Date.now()
+    for (const [key, value] of this.previews) if (value.expires < now) this.previews.delete(key)
+    if (this.previews.size >= 8) this.previews.delete(this.previews.keys().next().value!)
+    this.previews.set(token, {
+      pkg: checked,
+      expires: now + 300_000,
+      revision: stableHash(pending),
+      previousDigest: existing?.digest,
+    })
+    const content = packageContent(checked)
+    return {
+      kind: 'skill',
+      name: checked.name,
+      digest: checked.digest,
+      description: parseSkillText(content).description,
+      source: checked.source.kind,
+      skillSource: checked.source,
+      files: packageFilesInfo(checked),
+      active: false,
+      installed: false,
+      content,
+      token,
+      previousDigest: existing?.digest,
+    }
+  }
   async state(): Promise<InstallationState> {
     const pending = await ManagedInstallations.read(this.root)
     let manifest: McpDefinition[] = [],
@@ -230,7 +301,8 @@ export class ManagedInstallations {
         kind,
         name: item.name,
         digest: item.digest,
-        source: kind === 'mcp' ? mcSource : 'SKILL.md',
+        source:
+          kind === 'mcp' ? mcSource : skill && 'source' in skill ? skill.source.kind : 'SKILL.md',
         active,
         installed,
         ...(def
@@ -239,7 +311,20 @@ export class ManagedInstallations {
               ...(def.transport === 'http' ? { endpoint: new URL(def.url).hostname } : {}),
             }
           : {}),
-        ...(skill ? { description: validateSkill(skill.content).description } : {}),
+        ...(skill
+          ? {
+              description:
+                'content' in skill
+                  ? validateSkill(skill.content, true).description
+                  : parseSkillText(packageContent(skill)).description,
+              enabled:
+                pending.skills.find((s) => s.name === skill.name && s.digest === skill.digest)
+                  ?.enabled !== false,
+              ...('source' in skill
+                ? { skillSource: skill.source, files: packageFilesInfo(skill) }
+                : {}),
+            }
+          : {}),
       }
     }
     const entries = (kind: 'mcp' | 'skill') => {
@@ -247,14 +332,30 @@ export class ManagedInstallations {
       const all = new Map(
         [...this.activeCatalog[key], ...pending[key]].map((x) => [x.name + ':' + x.digest, x])
       )
-      return [...all.values()].map((item) =>
-        entry(
-          item,
-          kind,
-          pending[key].some((v) => v.name === item.name && v.digest === item.digest),
-          this.activeCatalog[key].some((v) => v.name === item.name && v.digest === item.digest)
+      return [...all.values()]
+        .filter(
+          (item) =>
+            pending[key].some((v) => v.name === item.name && v.digest === item.digest) ||
+            this.activeCatalog[key].some(
+              (v) =>
+                v.name === item.name &&
+                v.digest === item.digest &&
+                (!('enabled' in v) || v.enabled !== false)
+            )
         )
-      )
+        .map((item) =>
+          entry(
+            item,
+            kind,
+            pending[key].some((v) => v.name === item.name && v.digest === item.digest),
+            this.activeCatalog[key].some(
+              (v) =>
+                v.name === item.name &&
+                v.digest === item.digest &&
+                (!('enabled' in v) || v.enabled !== false)
+            )
+          )
+        )
     }
     return {
       revision: stableHash(pending),
@@ -289,6 +390,40 @@ export class ManagedInstallations {
           throw Error('只可卸载已确认的受管条目')
         if (input.kind === 'mcp') pending.mcp = pending.mcp.filter((v) => v.name !== input.name)
         else pending.skills = pending.skills.filter((v) => v.name !== input.name)
+      } else if (
+        input.kind === 'skill' &&
+        (input.action === 'enable' || input.action === 'disable')
+      ) {
+        const existing = pending.skills.find(
+          (s) => s.name === input.name && s.digest === input.digest
+        )
+        if (!existing) throw Error('技能版本已变化')
+        if (input.action === 'enable' && (await externalSkillNames(this.env)).includes(input.name))
+          throw Error('技能名称冲突')
+        existing.enabled = input.action === 'enable'
+      } else if (input.kind === 'skill' && 'token' in input) {
+        const preview = this.previews.get(input.token)
+        if (
+          !preview ||
+          preview.expires < Date.now() ||
+          preview.revision !== input.revision ||
+          preview.pkg.name !== input.name ||
+          preview.pkg.digest !== input.digest ||
+          (await externalSkillNames(this.env)).includes(input.name)
+        )
+          throw Error('技能包预览已失效')
+        const existing = pending.skills.find((s) => s.name === input.name)
+        if (input.action === 'update') {
+          if (
+            !existing ||
+            input.previousDigest !== existing.digest ||
+            preview.previousDigest !== existing.digest
+          )
+            throw Error('更新版本已变化')
+          pending.skills = pending.skills.filter((s) => s.name !== input.name)
+        } else if (existing) throw Error('拒绝覆盖现有安装')
+        pending.skills.push({ ...preview.pkg, enabled: existing?.enabled })
+        this.previews.delete(input.token)
       } else {
         if (target.some((v) => v.name === input.name)) throw Error('拒绝覆盖现有安装')
         if (input.kind === 'mcp') {
@@ -304,6 +439,7 @@ export class ManagedInstallations {
             throw Error('MCP 可信来源、名称或容量校验失败')
           pending.mcp.push({ name: input.name, digest: input.digest })
         } else {
+          if (!('content' in input)) throw Error('缺少技能正文')
           const preview = this.previewSkill(input.content)
           if (
             preview.name !== input.name ||

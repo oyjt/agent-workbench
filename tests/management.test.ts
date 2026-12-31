@@ -58,7 +58,12 @@ it('Skills 真文件预览、校验、越界链接及禁止规则', async () => 
   try {
     expect(env.harness.management.skills).toEqual(
       expect.arrayContaining([
-        { name: 'valid', description: '描述', valid: true },
+        expect.objectContaining({
+          name: 'valid',
+          description: '描述',
+          valid: true,
+          digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        }),
         { name: 'broken', valid: false },
         { name: 'link', valid: false },
       ])

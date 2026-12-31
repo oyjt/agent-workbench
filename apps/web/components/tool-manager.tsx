@@ -1,8 +1,10 @@
+import type { SkillInfo } from '@agent-workbench/protocol/search'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs.tsx'
 import { useState, useEffect, useRef } from 'react'
 import type { ToolInfo, ManagementInfo, McpTestResult } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { Input } from './ui/input.tsx'
 import { ToolInstallations } from './tool-installations.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
@@ -38,7 +40,17 @@ const testLabels = {
   changed: '服务端配置已变更，请重启服务重新确认',
   unavailable: '服务不可用',
 }
-export function ToolManager({ session, request }: { session?: string; request?: number }) {
+export function ToolManager({
+  session,
+  request,
+  initialTab,
+  onSkill,
+}: {
+  session?: string
+  request?: number
+  initialTab?: 'skills'
+  onSkill?: (session: string | undefined, skill: SkillInfo) => boolean
+}) {
   const [open, setOpen] = useState(false),
     [items, setItems] = useState<ToolInfo[]>([]),
     [management, setManagement] = useState<ManagementInfo>({ mcp: [], skills: [] }),
@@ -47,12 +59,16 @@ export function ToolManager({ session, request }: { session?: string; request?: 
     [testing, setTesting] = useState(''),
     [preview, setPreview] = useState<{ name: string; content: string }>(),
     [error, setError] = useState(''),
-    [loading, setLoading] = useState(false)
+    [loading, setLoading] = useState(false),
+    [skillQuery, setSkillQuery] = useState('')
   const generation = useRef(0)
   const query = session ? '?session=' + encodeURIComponent(session) : ''
   useEffect(() => {
-    if (request) setOpen(true)
-  }, [request])
+    if (request) {
+      setOpen(true)
+      if (initialTab) setTab(initialTab)
+    }
+  }, [request, initialTab])
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
@@ -60,6 +76,7 @@ export function ToolManager({ session, request }: { session?: string; request?: 
     setError('')
     setItems([])
     setManagement({ mcp: [], skills: [] })
+    setSkillQuery('')
     setResults({})
     setPreview(undefined)
     setTesting('')
@@ -225,28 +242,80 @@ export function ToolManager({ session, request }: { session?: string; request?: 
             <p className="text-xs text-muted-foreground">
               技能来自受信任的服务端目录。这里仅校验元数据和预览文本，不执行技能。
             </p>
+            <Input
+              aria-label="筛选当前技能"
+              placeholder="按名称或描述筛选"
+              value={skillQuery}
+              onChange={(event) => setSkillQuery(event.target.value)}
+            />
             {!management.skills.length && !loading && <p>当前配置没有可管理的技能。</p>}
-            {management.skills.map((skill) => (
-              <section key={skill.name + '-' + skill.valid} className="rounded-lg border p-3">
-                <div className="flex items-center gap-2 justify-between">
-                  <strong>{skill.name}</strong>
-                  <span className="text-xs text-muted-foreground">
-                    {skill.valid ? '校验通过' : '元数据无效或文件不可读'}
-                  </span>
-                  {skill.valid && (
-                    <Button variant="outline" size="sm" onClick={() => void inspect(skill.name)}>
-                      预览
+            {management.skills
+              .filter((skill) =>
+                (skill.name + ' ' + (skill.description ?? ''))
+                  .toLowerCase()
+                  .includes(skillQuery.trim().toLowerCase())
+              )
+              .map((skill) => (
+                <section key={skill.name + '-' + skill.valid} className="rounded-lg border p-3">
+                  <div className="flex items-center gap-2 justify-between">
+                    <strong>{skill.name}</strong>
+                    <span className="text-xs text-muted-foreground">
+                      {skill.valid ? '校验通过' : '元数据无效或文件不可读'}
+                    </span>
+                    {skill.valid && (
+                      <Button variant="outline" size="sm" onClick={() => void inspect(skill.name)}>
+                        预览
+                      </Button>
+                    )}
+                  </div>
+                  {skill.valid && skill.digest && onSkill && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!skill.manualAllowed}
+                      title={
+                        !skill.manualAllowed
+                          ? '当前策略不允许直接引用；模型调用仍按审批执行'
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (onSkill(session, skill)) setOpen(false)
+                      }}
+                    >
+                      引用 {skill.name}
                     </Button>
                   )}
-                </div>
-                {skill.description && <p className="text-xs mt-2">{skill.description}</p>}
-                {preview?.name === skill.name && (
-                  <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs rounded border p-2">
-                    {preview.content}
-                  </pre>
-                )}
-              </section>
-            ))}
+                  {skill.scope && (
+                    <p className="text-xs text-muted-foreground">
+                      来源：
+                      {
+                        {
+                          directory: '管理员目录',
+                          project: '项目技能',
+                          managed: '受管安装',
+                          plugin: '可信扩展贡献',
+                        }[skill.scope]
+                      }
+                    </p>
+                  )}
+                  {skill.files?.length ? (
+                    <p className="text-xs text-muted-foreground">
+                      {skill.files.length} 个冻结文件 · 脚本不执行
+                    </p>
+                  ) : null}
+                  {skill.digest && (
+                    <p className="text-[11px] break-all text-muted-foreground">
+                      SHA-256：{skill.digest}
+                    </p>
+                  )}
+                  {skill.description && <p className="text-xs mt-2">{skill.description}</p>}
+                  {preview?.name === skill.name && (
+                    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs rounded border p-2">
+                      {preview.content}
+                    </pre>
+                  )}
+                </section>
+              ))}
           </TabsContent>
         </Tabs>
       </DialogContent>

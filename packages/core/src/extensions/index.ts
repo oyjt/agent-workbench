@@ -13,6 +13,7 @@ const reserved = new Set([
   ...Object.keys(runToolDescriptions),
   'current_time',
   'load_skill',
+  'read_skill_resource',
   'search_tools',
   'list_files',
   'read_file',

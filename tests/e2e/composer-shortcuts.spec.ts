@@ -57,11 +57,21 @@ test('斜杠打开设置、工作区/压缩确认等本地界面，不调用模�
   })
   await prompt.fill('/')
   const commands = page.getByRole('listbox', { name: '指令建议' })
-  await expect(commands.getByRole('option')).toHaveCount(6)
+  await expect(commands.getByRole('option')).toHaveCount(7)
+  await expect(commands.getByRole('option').filter({ hasText: '/skill' })).toHaveCount(1)
   await shot(page, 'composer-command')
   await prompt.press('Escape')
   await expect(commands).toHaveCount(0)
   await expect(prompt).toHaveValue('/')
+  await prompt.fill('/skill')
+  await prompt.press('Enter')
+  await expect(page.getByRole('dialog', { name: '工具管理' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Skills', exact: true })).toHaveAttribute(
+    'data-state',
+    'active'
+  )
+  expect(chats).toBe(0)
+  await page.keyboard.press('Escape')
   await prompt.fill('/settings')
   await prompt.press('Enter')
   await expect(page.getByRole('dialog', { name: '工作台设置', exact: true })).toBeVisible()
