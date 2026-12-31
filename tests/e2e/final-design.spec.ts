@@ -28,7 +28,7 @@ test('P0 最终设计：真实会话与搜索、按需详情、统一设置、�
   await shot(page, 'final-02-ordinary')
   await input.fill('未发送草稿')
   await page.keyboard.press('Control+k')
-  await page.getByRole('textbox', { name: '搜索会话' }).fill('回答版本测试')
+  await page.getByRole('combobox', { name: '搜索会话' }).fill('回答版本测试')
   await expect(
     page.getByRole('option', { name: '回答版本测试', exact: true }).first()
   ).toBeVisible()
