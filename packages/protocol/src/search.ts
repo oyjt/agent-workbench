@@ -68,7 +68,87 @@ export type McpTestResult = {
   toolCount?: number
   hasMore?: boolean
 }
-export type SkillInfo = { name: string; description?: string; valid: boolean }
+export const skillReferenceSchema = z
+  .object({
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict()
+export type SkillReference = z.infer<typeof skillReferenceSchema>
+export const skillFileSchema = z
+  .object({
+    path: z.string().min(1).max(240),
+    data: z
+      .string()
+      .max(44_000)
+      .regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  })
+  .strict()
+export type SkillFile = z.infer<typeof skillFileSchema>
+export const skillSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('local') }).strict(),
+  z
+    .object({
+      kind: z.literal('github'),
+      repository: z
+        .string()
+        .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
+        .max(150),
+      commit: z.string().regex(/^[a-f0-9]{40}$/),
+      path: z.string().max(240),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('skillhub'),
+      slug: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
+      namespace: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
+      version: z.string().regex(/^[a-zA-Z0-9_.+-]{1,80}$/),
+      keyId: z.string().max(120),
+      contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
+])
+export type SkillSource = z.infer<typeof skillSourceSchema>
+export const skillRemoteSchema = z.union([
+  skillSourceSchema.options[1],
+  z
+    .object({
+      kind: z.literal('skillhub'),
+      slug: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
+      namespace: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
+      version: z.string().regex(/^[a-zA-Z0-9_.+-]{1,80}$/),
+    })
+    .strict(),
+])
+export type SkillRemote = z.infer<typeof skillRemoteSchema>
+export type SkillFileInfo = {
+  path: string
+  size: number
+  sha256: string
+  readable: boolean
+  executable: false
+}
+export type SkillInfo = {
+  name: string
+  description?: string
+  valid: boolean
+  digest?: string
+  size?: number
+  files?: SkillFileInfo[]
+  source?: SkillSource
+  scope?: 'directory' | 'project' | 'managed' | 'plugin'
+  manualAllowed?: boolean
+}
+export type SkillDiscovery = {
+  name: string
+  source: 'skills.sh' | 'skillhub'
+  description?: string
+  repository?: string
+  slug?: string
+  namespace?: string
+  version?: string
+}
 export type ManagementInfo = { mcp: McpServerInfo[]; skills: SkillInfo[] }
 
 /** 受管安装与当前会话工具目录分离；安装仅暂存，重启才可能启用。 */
@@ -82,6 +162,9 @@ export type InstallationEntry = {
   transport?: 'stdio' | 'http'
   description?: string
   endpoint?: string
+  enabled?: boolean
+  skillSource?: SkillSource
+  files?: SkillFileInfo[]
 }
 export type InstallationState = {
   revision: string
@@ -93,7 +176,11 @@ export type InstallationState = {
   skills: InstallationEntry[]
   candidates: InstallationEntry[]
 }
-export type SkillInstallPreview = InstallationEntry & { content: string }
+export type SkillInstallPreview = InstallationEntry & {
+  content: string
+  token?: string
+  previousDigest?: string
+}
 const installName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
 const installDigest = z.string().regex(/^[a-f0-9]{64}$/)
 const installBase = {
@@ -114,6 +201,21 @@ export const installationChangeSchema = z.union([
       content: z.string().min(1).max(32_000),
     })
     .strict(),
-  z.object({ ...installBase, kind: z.literal('skill'), action: z.literal('uninstall') }).strict(),
+  z
+    .object({
+      ...installBase,
+      kind: z.literal('skill'),
+      action: z.enum(['uninstall', 'enable', 'disable']),
+    })
+    .strict(),
+  z
+    .object({
+      ...installBase,
+      kind: z.literal('skill'),
+      action: z.enum(['install', 'update']),
+      token: z.uuid(),
+      previousDigest: installDigest.optional(),
+    })
+    .strict(),
 ])
 export type InstallationChange = z.infer<typeof installationChangeSchema>

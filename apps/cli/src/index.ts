@@ -1,3 +1,5 @@
+import type { SkillReference } from '@agent-workbench/protocol/search'
+import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
 import { loadContextSettings, saveContextSettings } from '@agent-workbench/core/config/context'
 import { metricConfig } from '@agent-workbench/core/agent/metrics'
 import {
@@ -41,7 +43,7 @@ import { actualUser } from '@agent-workbench/core/storage/history-projection'
 import { sessionScope, modelBinding } from '@agent-workbench/core/storage/scope'
 
 const help =
-  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /restore-context 使用完整历史 · /auto-compact on|off 自动压缩设置 · /resume 恢复 · /abandon 放弃'
+  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /restore-context 使用完整历史 · /auto-compact on|off 自动压缩设置 · /skill [名称 任务] 技能 · /resume 恢复 · /abandon 放弃'
 type Decision = (request: Approval, signal: AbortSignal) => Promise<boolean | { answer: string }>
 function emit(part: TextStreamPart<ToolSet>) {
   if (part.type === 'text-delta') stdout.write(part.text.replaceAll('\x1b', ''))
@@ -153,7 +155,7 @@ async function main() {
     throw Error('执行环境配置已变化，请重启并重新确认')
   }
   let active: AbortController | undefined
-  async function drive(input: string | undefined, ask?: Decision) {
+  async function drive(input: string | undefined, ask?: Decision, skill?: SkillReference) {
     if (input !== undefined && (!input.trim() || input.length > 32_000)) {
       console.error('请输入 1–32000 字符的消息')
       return false
@@ -169,6 +171,17 @@ async function main() {
       await assertScope()
       const context =
         input !== undefined ? await contextForTurn(store, session, environment, signal) : undefined
+      const userContent =
+        input !== undefined && skill
+          ? await prepareUserContent(
+              input,
+              [],
+              false,
+              [],
+              [],
+              [await environment.harness.management.skillSnapshot(skill)]
+            )
+          : input
       if (input !== undefined) {
         signal.throwIfAborted()
         await assertScope()
@@ -178,7 +191,7 @@ async function main() {
           ? store.claim(session)
           : store.start(
               session,
-              input,
+              userContent!,
               context,
               environment.harness.search.mode,
               { chatMode: 'agent' },
@@ -443,6 +456,19 @@ async function main() {
             resolvePreset(runtimeEnv.AGENT_PRESET).id
           )
           console.log('新会话：' + session)
+        } else if (input === '/skill') {
+          for (const skill of environment.harness.management.skills.filter(
+            (s) => s.valid && s.digest
+          ))
+            console.log(skill.name + ' ' + skill.digest + ' ' + (skill.description ?? ''))
+        } else if (input.startsWith('/skill ')) {
+          const match = input.match(/^\/skill\s+([a-z0-9_-]+)\s+([\s\S]+)$/)
+          const selected = environment.harness.management.skills.find(
+            (s) => s.valid && s.name === match?.[1] && s.digest
+          )
+          if (!selected?.digest || !match)
+            console.error('请先 /skill 查看技能，再 /skill 名称 任务')
+          else await drive(match[2], ask, { name: selected.name, digest: selected.digest })
         } else if (input === '/resume') await drive(undefined, ask)
         else if (
           input.startsWith('/') &&

@@ -1,3 +1,4 @@
+import type { SkillInfo } from '@agent-workbench/protocol/search'
 import { contextNoReduction, contextNextStep } from '@agent-workbench/protocol/context'
 import { Textarea } from './components/ui/textarea.tsx'
 import { SelectField, SelectOption } from './components/ui/select-field.tsx'
@@ -236,7 +237,7 @@ function App() {
     ),
     [panel, setPanelState] = useState<'run' | 'usage' | 'context' | 'plan' | 'files' | null>(null),
     [extension, setExtension] = useState<{
-      kind: 'memory' | 'tools'
+      kind: 'memory' | 'tools' | 'skills'
       seq: number
     }>(),
     [panelWidth, setPanelWidth] = useState(380),
@@ -870,6 +871,7 @@ function App() {
                 text,
                 attachments: files.flatMap((f) => (f.payload ? [f.payload] : [])),
                 workspaceReferences: files.flatMap((f) => (f.reference ? [f.reference] : [])),
+                skillReferences: files.flatMap((f) => (f.skillReference ? [f.skillReference] : [])),
                 artifactReferences: files.flatMap((f) =>
                   f.artifactReference ? [f.artifactReference] : []
                 ),
@@ -948,7 +950,8 @@ function App() {
     } catch {
       transferFailed = true
       setNotice(
-        rejectedResponse && files.some((f) => f.reference || f.artifactReference)
+        rejectedResponse &&
+          files.some((f) => f.reference || f.artifactReference || f.skillReference)
           ? '文件引用或会话状态已变化，已暂停发送；请重新选择引用后再发送'
           : '传输中断或会话状态已变更，正在同步；请核实后再发送'
       )
@@ -979,7 +982,8 @@ function App() {
             auto: false,
             uncertain: !rejectedResponse,
             referenceRejected:
-              rejectedResponse && files.some((f) => !!(f.reference || f.artifactReference)),
+              rejectedResponse &&
+              files.some((f) => !!(f.reference || f.artifactReference || f.skillReference)),
           },
           ...items,
         ])
@@ -1106,7 +1110,12 @@ function App() {
       setAttachments(files)
       if (mode !== 'continue' && result.draft) promptRef.current?.focus()
       setNotice(
-        files.some((file) => file.preview.workspaceReference || file.preview.artifactReference)
+        files.some(
+          (file) =>
+            file.preview.workspaceReference ||
+            file.preview.artifactReference ||
+            file.preview.skillReference
+        )
           ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区或产物'
           : '已创建独立分支；历史工具不会被自动重放'
       )
@@ -1262,6 +1271,7 @@ function App() {
           (item) =>
             item.reference ||
             item.artifactReference ||
+            item.skillReference ||
             (!!item.payload && isTextAttachmentName(item.payload.name))
         )
         .reduce((n, item) => n + item.preview.size, 0) +
@@ -1321,6 +1331,7 @@ function App() {
           (item) =>
             item.reference ||
             item.artifactReference ||
+            item.skillReference ||
             (!!item.payload && isTextAttachmentName(item.payload.name))
         )
         .reduce((n, item) => n + item.preview.size, 0) +
@@ -1344,6 +1355,47 @@ function App() {
     requestAnimationFrame(() => {
       if (currentRef.current?.id === session) promptRef.current?.focus()
     })
+    return true
+  }
+  function addSkillReference(session: string | undefined, skill: SkillInfo) {
+    if (
+      currentRef.current?.id !== session ||
+      inputDisabled ||
+      attachmentBusy ||
+      !skill.valid ||
+      !skill.digest ||
+      !skill.size
+    )
+      return false
+    const files = draftRef.current.files
+    if (files.some((f) => f.skillReference?.name === skill.name)) {
+      setNotice('技能已引用')
+      return false
+    }
+    if (
+      files.length >= maxAttachments ||
+      skill.size > maxTextAttachmentBytes ||
+      files.reduce((n, f) => n + f.preview.size, 0) + skill.size > maxTotalAttachmentBytes ||
+      files
+        .filter((f) => !f.payload || isTextAttachmentName(f.payload.name))
+        .reduce((n, f) => n + f.preview.size, 0) +
+        skill.size >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('技能、附件及文件引用合计最多 3 项，文本总量 40 KiB')
+      return false
+    }
+    const skillReference = { name: skill.name, digest: skill.digest }
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        skillReference,
+        preview: { name: skill.name, size: skill.size, mediaType: 'text/plain', skillReference },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    requestAnimationFrame(() => promptRef.current?.focus())
     return true
   }
   function commandEnabled(id: ShortcutCommand) {
@@ -1374,7 +1426,8 @@ function App() {
       }
       case 'memory':
       case 'tools':
-        setExtension({ kind: id, seq: Date.now() })
+      case 'skill':
+        setExtension({ kind: id === 'skill' ? 'skills' : id, seq: Date.now() })
         break
     }
   }
@@ -2165,7 +2218,11 @@ function App() {
       )}
       <ToolManager
         session={current?.id}
-        request={extension?.kind === 'tools' ? extension.seq : undefined}
+        request={
+          extension?.kind === 'tools' || extension?.kind === 'skills' ? extension.seq : undefined
+        }
+        initialTab={extension?.kind === 'skills' ? 'skills' : undefined}
+        onSkill={addSkillReference}
       />
       <SessionLineageDialog
         session={lineageSession}
@@ -2583,16 +2640,24 @@ function App() {
                           {item.referenceRejected &&
                             ' · 文件引用或配置已变化，请取回草稿后重新选择'}
                           {item.files
-                            .filter((file) => file.reference || file.artifactReference)
+                            .filter(
+                              (file) =>
+                                file.reference || file.artifactReference || file.skillReference
+                            )
                             .map((file, index) => (
                               <span key={index} className="block break-all">
                                 {file.reference
                                   ? file.reference.path +
                                     ' · 版本 ' +
                                     file.reference.sha256.slice(0, 12)
-                                  : file.preview.name +
-                                    ' · 产物版本 v' +
-                                    file.artifactReference!.version}
+                                  : file.skillReference
+                                    ? '技能 ' +
+                                      file.skillReference.name +
+                                      ' ' +
+                                      file.skillReference.digest.slice(0, 12)
+                                    : file.preview.name +
+                                      ' · 产物版本 v' +
+                                      file.artifactReference!.version}
                               </span>
                             ))}
                         </p>

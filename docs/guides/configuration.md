@@ -87,6 +87,7 @@ AGENT_PERMISSIONS='{"tools":{"replace_text":"ask","mcp_internal_write":"deny"},"
 | AGENT_DATA_DIR / AGENT_SESSION | 数据目录和 CLI 会话；v1.1 格式 2 需要显式选择新目录，不迁移旧库 |
 | AGENT_PERMISSIONS / AGENT_PRESET | 权限与角色预设 |
 | AGENT_SKILLS_DIR / AGENT_MCP_CONFIG / AGENT_RULES_FILE | Skills、可信 MCP 与全局规则 |
+| AGENT_PROJECT_SKILLS | 默认关闭；设置 1 后，仅发现已配置工作区的 .agents/skills |
 | AGENT_MCP_INSTALL_FILE | 可选的可信 MCP 受管安装候选清单 |
 | AGENT_MAX_STEPS / AGENT_RUN_TIMEOUT_MS / AGENT_MAX_OUTPUT_TOKENS / AGENT_RUN_MAX_TOKENS | 运行资源上限 |
 | AGENT_CONTEXT_CHARS / AGENT_CONTEXT_WINDOW | 本地上下文预算及供应商窗口 |

@@ -242,6 +242,12 @@ export class ExecutionCatalog {
       throw error
     }
   }
+  /** 全局安装不能覆盖任一个已注册工作区的同名技能。 */
+  hasSkill(name: string) {
+    return Array.from(this.entries.values()).some((entry) =>
+      entry.management?.skills.some((skill) => skill.name === name)
+    )
+  }
   select(profile?: string, workspace = this.defaultWorkspace, preset = this.defaultPreset) {
     return this.entries.get(
       key(profile ?? this.presets[preset]?.profile ?? this.defaultProfile, workspace, preset)

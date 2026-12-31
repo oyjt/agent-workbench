@@ -39,6 +39,7 @@ const excludedArchiveTools = new Set([
   'update_plan',
   'read_project_rules',
   'load_skill',
+  'read_skill_resource',
   'search_memory',
 ])
 /** 存储和请求投影共同使用的普通结果归档条件。 */
@@ -243,6 +244,7 @@ function manualCandidate(
             'update_plan',
             'read_project_rules',
             'load_skill',
+            'read_skill_resource',
             'search_memory',
           ].includes(toolName)
         )

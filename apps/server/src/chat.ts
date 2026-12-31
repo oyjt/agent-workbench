@@ -21,7 +21,14 @@ import {
   type RunActivity,
 } from '@agent-workbench/protocol/run'
 import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
-import { installationChangeSchema } from '@agent-workbench/protocol/search'
+import {
+  installationChangeSchema,
+  skillFileSchema,
+  skillRemoteSchema,
+  skillReferenceSchema,
+} from '@agent-workbench/protocol/search'
+import { SkillSources } from '@agent-workbench/core/skills/sources'
+import { preparePackage } from '@agent-workbench/core/skills/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { McpStartup } from '@agent-workbench/core/mcp/index'
 import { streamChat, contextForTurn, type Environment } from '@agent-workbench/core/agent/chat'
@@ -86,6 +93,7 @@ const inputSchema = z.discriminatedUnion('action', [
       attachments: z.array(attachmentPayloadSchema).max(maxAttachments).optional(),
       workspaceReferences: z.array(workspaceReferenceSchema).max(maxAttachments).optional(),
       artifactReferences: z.array(artifactReferenceSchema).max(maxAttachments).optional(),
+      skillReferences: z.array(skillReferenceSchema).max(maxAttachments).optional(),
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
@@ -97,14 +105,16 @@ const inputSchema = z.discriminatedUnion('action', [
         !!v.text ||
         !!v.attachments?.length ||
         !!v.workspaceReferences?.length ||
-        !!v.artifactReferences?.length,
+        !!v.artifactReferences?.length ||
+        !!v.skillReferences?.length,
       '至少输入消息、附件或文件引用'
     )
     .refine(
       (v) =>
         (v.attachments?.length ?? 0) +
           (v.workspaceReferences?.length ?? 0) +
-          (v.artifactReferences?.length ?? 0) <=
+          (v.artifactReferences?.length ?? 0) +
+          (v.skillReferences?.length ?? 0) <=
         maxAttachments,
       '附件及文件引用合计最多 3 项'
     ),
@@ -439,17 +449,74 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       .parse(await c.req.json())
     return c.json(installations.previewSkill(content))
   })
+  const skillSources = new SkillSources()
+  let skillRequests = 0
+  app.get('/api/tools/installations/skills/discover', async (c) => {
+    const source = z.enum(['skills.sh', 'skillhub']).parse(c.req.query('source'))
+    const query = z.string().trim().min(1).max(100).parse(c.req.query('q'))
+    if (skillRequests >= 2) return c.json({ error: '技能来源请求繁忙，请稍后重试' }, 429)
+    skillRequests++
+    try {
+      return c.json(await skillSources.discover(source, query, c.req.raw.signal))
+    } catch {
+      return c.json(
+        { error: '技能目录暂不可用，请检查网络；可继续使用本地或固定 GitHub 版本' },
+        502
+      )
+    } finally {
+      skillRequests--
+    }
+  })
+  app.post('/api/tools/installations/skills/package-preview', async (c) => {
+    const input = z
+      .union([
+        z
+          .object({
+            kind: z.literal('local'),
+            files: z.array(skillFileSchema).min(1).max(40),
+            name: z.string().max(64),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('skills.sh'),
+            repository: z.string().max(150),
+            name: z.string().max(64),
+          })
+          .strict(),
+        skillRemoteSchema,
+      ])
+      .parse(await c.req.json())
+    if (closing || configuring || diagnostic || skillRequests >= 2)
+      return c.json({ error: '当前无法预览技能包' }, 409)
+    skillRequests++
+    try {
+      const pkg =
+        input.kind === 'local'
+          ? preparePackage(input.files, { kind: 'local' }, input.name)
+          : input.kind === 'skills.sh'
+            ? await skillSources.fromDiscovery(input.repository, input.name, c.req.raw.signal)
+            : await skillSources.remote(input, c.req.raw.signal)
+      return c.json(await installations.previewPackage(pkg))
+    } catch {
+      console.warn('技能包预览失败')
+      return c.json({ error: '技能包来源、版本、签名、路径或内容校验失败' }, 400)
+    } finally {
+      skillRequests--
+    }
+  })
   app.post('/api/tools/installations/change', async (c) => {
     const input = installationChangeSchema.parse(await c.req.json())
     if (closing || configuring || diagnostic || starting.size || running.size)
       return c.json({ error: '请先结束当前操作再暂存安装变更' }, 409)
     try {
-      if (input.action === 'install' && input.kind === 'skill') {
-        const known = catalog
-          .select()
-          ?.management?.skills.some((skill) => skill.name === input.name)
+      if (
+        (input.action === 'install' || input.action === 'update' || input.action === 'enable') &&
+        input.kind === 'skill'
+      ) {
+        const known = catalog.hasSkill(input.name)
         const installed = (await installations.state()).skills.some(
-          (skill) => skill.name === input.name && skill.active
+          (skill) => skill.name === input.name && (skill.active || skill.installed)
         )
         if (known && !installed) throw Error('技能名称与已注册外部技能冲突')
       }
@@ -1057,6 +1124,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           return c.json({ error: '产物版本不可读取、为空或不属于当前会话，请移除后重新选择' }, 409)
         }
       }
+      const skillSnapshots = []
+      if (body.action === 'send' && body.skillReferences?.length) {
+        const seen = new Set<string>()
+        try {
+          for (const reference of body.skillReferences) {
+            if (seen.has(reference.name) || !env.harness) throw Error('技能引用重复或不可用')
+            seen.add(reference.name)
+            skillSnapshots.push(await env.harness.management.skillSnapshot(reference))
+          }
+        } catch {
+          return c.json({ error: '技能引用已变化、禁用或未取得读取权限；请重新选择' }, 409)
+        }
+      }
       let prepared
       if (body.action === 'send') {
         let content
@@ -1066,10 +1146,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             body.attachments ?? [],
             profile.profile.supportsImages === true,
             references,
-            artifactSnapshots
+            artifactSnapshots,
+            skillSnapshots
           )
         } catch (error) {
-          if (artifactSnapshots.length)
+          if (artifactSnapshots.length || skillSnapshots.length)
             return c.json({ error: '产物版本引用或附件超过安全限制，请重新选择' }, 409)
           throw error
         }

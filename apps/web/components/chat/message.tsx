@@ -459,6 +459,9 @@ export const Message = memo(function Message({
                           ? ' · 工作区引用快照 · 版本 ' +
                             file.workspaceReference.sha256.slice(0, 12)
                           : ''}
+                        {file.skillReference
+                          ? ' · 技能引用快照 · ' + file.skillReference.digest.slice(0, 12)
+                          : null}
                         {file.artifactReference
                           ? ' · 产物引用快照 · 版本 v' + file.artifactReference.version
                           : ''}

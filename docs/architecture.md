@@ -40,6 +40,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 ## 内置工具与产品能力
 
 - 联网：原生 provider tool 由官方 SDK 构造；百炼兼容 Chat 使用已核实的 Provider Options，不配置独立搜索服务；`web-fetch.ts` 在每次连接前固定经检查的公网 DNS 地址。运行搜索模式、实际来源保存在现有 Run 事件中。Policy 不因 Web 选项放宽。
+- Skills：`skills/package.ts` 验证 YAML/安全包、只读资源和完整摘要；`skills/sources.ts` 管理有界固定远端目录，复用 `ManagedInstallations` 的预览确认、冻结版本及待重启生命周期。显式引用由服务器核验 name + digest 并冻结正文，自动使用走已有 SDK 工具；不执行第三方脚本。
 - 文档：`agent/attachments.ts` 统一入口，PDF/OOXML 解析 Worker 限时、限内存。只保存提取文本及附件元数据。
 - 产物：`storage/artifacts.ts` 与 `tools/artifacts.ts` 使用同一 SQLite、Run 权限审批、会话隔离和版本检查；文本及经独立验证的真实 PDF/DOCX/XLSX 二进制 BLOB 存于同一表。HTML/SVG 只在无权限 iframe 中显示白名单静态内容；独立 CSS/JS 只提供源码下载。
 - 记忆：`storage/memory.ts` 使用 scope 限定的 FTS5 用户记忆，显式人工保存和删除；Agent 只负责查询。会话活动只读聚合既有 Run/Job/Approval 与未知副作用，不新建调度器。

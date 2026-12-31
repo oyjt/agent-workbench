@@ -24,6 +24,7 @@ export function guardedTools(
         'artifact_list',
         'artifact_read',
         'load_skill',
+        'read_skill_resource',
         'read_context',
         'search_memory',
         'search_tools',
