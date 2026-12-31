@@ -42,7 +42,7 @@ Session 具有独立 ID、模型和工作区 ID、配置 scope、标题、置顶
 - 联网：原生 provider tool 由官方 SDK 构造；百炼兼容 Chat 使用已核实的 Provider Options，不配置独立搜索服务；`web-fetch.ts` 在每次连接前固定经检查的公网 DNS 地址。运行搜索模式、实际来源保存在现有 Run 事件中。Policy 不因 Web 选项放宽。
 - 文档：`agent/attachments.ts` 统一入口，PDF/OOXML 解析 Worker 限时、限内存。只保存提取文本及附件元数据。
 - 产物：`storage/artifacts.ts` 与 `tools/artifacts.ts` 使用同一 SQLite、Run 权限审批、会话隔离和版本检查；文本及经独立验证的真实 PDF/DOCX/XLSX 二进制 BLOB 存于同一表。HTML/SVG 只在无权限 iframe 中显示白名单静态内容；独立 CSS/JS 只提供源码下载。
-- 记忆：`storage/memory.ts` 使用 scope 限定的 FTS5 用户记忆，显式人工保存和删除；Agent 只负责查询。任务中心读取既有 Run/Job/Approval 视图，不新建调度器。
+- 记忆：`storage/memory.ts` 使用 scope 限定的 FTS5 用户记忆，显式人工保存和删除；Agent 只负责查询。会话活动只读聚合既有 Run/Job/Approval 与未知副作用，不新建调度器。
 - 工具耗时：`agent/tool-timing.ts` 在真实本地 execute 周围测量，未知与取消独立显示；模型 Token/cache/cost 沿用原 metrics。浏览器通过已有 MCP 接入。
 
 ## 明确不实现

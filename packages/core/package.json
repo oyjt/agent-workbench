@@ -56,7 +56,7 @@
     "./skills/index": "./src/skills/index.ts",
     "./storage/index": "./src/storage/index.ts",
     "./storage/memory": "./src/storage/memory.ts",
-    "./storage/task-center": "./src/storage/task-center.ts",
+    "./storage/session-activity": "./src/storage/session-activity.ts",
     "./storage/scope": "./src/storage/scope.ts",
     "./tools/builtin": "./src/tools/builtin.ts",
     "./tools/effect-guard": "./src/tools/effect-guard.ts",

@@ -1,3 +1,4 @@
+import type { BrowserReminderState } from '../hooks/use-session-activity.ts'
 import { Label } from './ui/label.tsx'
 import { SelectField, SelectOption } from './ui/select-field.tsx'
 import { Textarea } from './ui/textarea.tsx'
@@ -76,6 +77,8 @@ const categories = [
 type SettingsTab = (typeof categories)[number][0]
 export function SettingsDialog({
   onSaved,
+  browserReminder,
+  onToggleReminder,
   onImport,
   disabled,
   appearance,
@@ -87,6 +90,8 @@ export function SettingsDialog({
   requestTab,
   onRequestHandled,
 }: {
+  browserReminder: BrowserReminderState
+  onToggleReminder: () => Promise<void>
   onSaved: () => Promise<void>
   onImport: (file: File) => Promise<void>
   disabled: boolean
@@ -927,6 +932,35 @@ export function SettingsDialog({
               )}
               {tab === 'data' && (
                 <>
+                  <section className="rounded-lg border p-3 space-y-2">
+                    <h3 className="font-medium text-sm">浏览器提醒</h3>
+                    <p className="text-xs text-muted-foreground">
+                      页面打开时接收通用会话状态提醒，关闭后不保证送达。不会包含会话名称或内容。
+                    </p>
+                    {browserReminder === 'denied' && (
+                      <p className="text-xs text-muted-foreground">
+                        浏览器已拒绝，仍使用页面内提醒。
+                      </p>
+                    )}
+                    {browserReminder === 'unsupported' && (
+                      <p className="text-xs text-muted-foreground">
+                        当前浏览器不支持，仍使用页面内提醒。
+                      </p>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={browserReminder === 'unsupported'}
+                      onClick={() => void onToggleReminder()}
+                    >
+                      {browserReminder === 'enabled'
+                        ? '关闭浏览器提醒'
+                        : browserReminder === 'denied'
+                          ? '检查浏览器权限'
+                          : '启用浏览器提醒'}
+                    </Button>
+                  </section>
+
                   <Button
                     variant="outline"
                     onClick={() => {

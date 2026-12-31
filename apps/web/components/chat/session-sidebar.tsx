@@ -7,7 +7,6 @@ import {
   Download,
   Ellipsis,
   GitBranch,
-  ListTodo,
   MessageSquarePlus,
   PanelLeftClose,
   Pencil,
@@ -42,8 +41,11 @@ interface Props {
   collapsed: boolean
   footer: ReactNode
   onSearch: () => void
-  onTasks: () => void
-  taskBadge?: string
+  activity?: Record<
+    string,
+    { approval: number; attention: number; running: number; historicalUnknown?: number }
+  >
+  activityStale: boolean
   busy: boolean
   profile: string
   workspace: string
@@ -168,19 +170,10 @@ export function SessionSidebar(props: Props) {
             新对话
           </Button>
         </div>
-        {props.taskBadge && (
-          <Button
-            variant="ghost"
-            className="mb-2 h-9 w-full justify-start text-foreground"
-            onClick={props.onTasks}
-            aria-label="全局任务中心"
-          >
-            <ListTodo size={17} />
-            任务中心
-            <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-              {props.taskBadge}
-            </span>
-          </Button>
+        {props.activityStale && (
+          <p role="status" className="px-2 pb-1 text-xs text-muted-foreground">
+            会话状态待更新
+          </p>
         )}
         <nav
           id="sessions"
@@ -192,30 +185,50 @@ export function SessionSidebar(props: Props) {
               <h3 className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
                 {group.label}
               </h3>
-              {group.sessions.map((session) => (
-                <div
-                  key={session.id}
-                  className={
-                    'group flex items-center gap-0.5 rounded-lg ' +
-                    (current?.id === session.id ? 'bg-accent' : 'hover:bg-accent/60')
-                  }
-                >
-                  <button
-                    className="min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left text-sm"
-                    aria-current={current?.id === session.id ? 'page' : undefined}
-                    disabled={busy}
-                    title={session.title}
-                    onClick={() => props.onSelect(session.id)}
+              {group.sessions.map((session) => {
+                const state = props.activity?.[session.id]
+                const status =
+                  state &&
+                  [
+                    state.approval ? state.approval + ' 待审批' : '',
+                    state.attention ? state.attention + ' 需核实' : '',
+                    state.running ? state.running + ' 运行中' : '',
+                    state.historicalUnknown ? state.historicalUnknown + ' 历史副作用未核实' : '',
+                  ].filter(Boolean)
+                return (
+                  <div
+                    key={session.id}
+                    className={
+                      'group flex items-center gap-0.5 rounded-lg ' +
+                      (current?.id === session.id ? 'bg-accent' : 'hover:bg-accent/60')
+                    }
                   >
-                    {session.pinned && <Pin size={13} className="mr-1 inline text-primary" />}
-                    {!session.compatible && (
-                      <span className="mr-1 text-xs text-muted-foreground">只读</span>
+                    <button
+                      className="min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left text-sm"
+                      aria-current={current?.id === session.id ? 'page' : undefined}
+                      disabled={busy}
+                      title={session.title}
+                      onClick={() => props.onSelect(session.id)}
+                    >
+                      {session.pinned && <Pin size={13} className="mr-1 inline text-primary" />}
+                      {!session.compatible && (
+                        <span className="mr-1 text-xs text-muted-foreground">只读</span>
+                      )}
+                      {session.title}
+                    </button>
+                    {!!status?.length && (
+                      <span
+                        className="max-w-24 truncate rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                        title={status.join(' · ')}
+                        aria-label={status.join(' · ')}
+                      >
+                        {status[0]}
+                      </span>
                     )}
-                    {session.title}
-                  </button>
-                  <SessionMenu session={session} busy={busy} onAction={props.onAction} />
-                </div>
-              ))}
+                    <SessionMenu session={session} busy={busy} onAction={props.onAction} />
+                  </div>
+                )
+              })}
             </section>
           ))}
           {listing?.sessions.length === 0 && (

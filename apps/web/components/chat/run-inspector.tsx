@@ -85,16 +85,21 @@ function TimelineRow({ event }: { event: RunEvent }) {
 /** 读取服务端持久事件，按 ID 增量拉取；不在 UI 推测或模拟运行进度。 */
 export function RunInspector({
   session,
+  target,
   onChild,
 }: {
   session: Session
+  target?: { run: string; job?: string; seq: number }
   onChild: (id: string) => void
 }) {
-  const [selected, setSelected] = useState<string>('')
+  const [selected, setSelected] = useState<string>(target?.run ?? '')
+  useEffect(() => {
+    if (target) setSelected(target.run)
+  }, [target?.seq])
   const [events, setEvents] = useState<RunEvent[]>([])
   const [error, setError] = useState('')
   const run: RunSummary | undefined =
-    session.runs?.find((r) => r.id === selected) ?? session.runs?.[0]
+    session.runs?.find((r) => r.id === selected) ?? (selected ? undefined : session.runs?.[0])
   const id = run?.id
   useEffect(() => {
     const abort = new AbortController()
@@ -141,7 +146,11 @@ export function RunInspector({
         运行详情
       </h2>
       {!run ? (
-        <p className="text-xs text-muted-foreground">发送一条消息后，这里将显示真实的运行记录。</p>
+        <p className="text-xs text-muted-foreground">
+          {selected
+            ? '该运行已超出可见范围或状态已变化。'
+            : '发送一条消息后，这里将显示真实的运行记录。'}
+        </p>
       ) : (
         <>
           <SelectField
@@ -317,7 +326,11 @@ export function RunInspector({
               {session.jobs
                 .filter((job) => job.run === run.id)
                 .map((job) => (
-                  <details key={job.id} className="mb-2 rounded-lg border p-2 text-xs">
+                  <details
+                    key={job.id + (target?.job === job.id ? String(target.seq) : '')}
+                    open={target?.job === job.id ? true : undefined}
+                    className="mb-2 rounded-lg border p-2 text-xs"
+                  >
                     <summary>
                       {job.name} · {statusName(job.status)}
                     </summary>

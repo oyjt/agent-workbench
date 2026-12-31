@@ -45,9 +45,7 @@ test('@ 键盘选择真实文件、保存光标和草稿正文，普通发送只
   expect(JSON.parse(calls[0]).text).toBe('分析  后续')
   await expect(page.getByText(/reference-fixture\/index.ts.*工作区引用快照/).first()).toBeVisible()
 })
-test('斜杠打开设置、工作区/任务/压缩确认等本地界面，不调用模型；未知命令正常发送', async ({
-  page,
-}) => {
+test('斜杠打开设置、工作区/压缩确认等本地界面，不调用模型；未知命令正常发送', async ({ page }) => {
   await page.goto('/')
   await freshBrowserSession(page)
   const prompt = page.getByRole('textbox', { name: '输入消息' })
@@ -59,7 +57,7 @@ test('斜杠打开设置、工作区/任务/压缩确认等本地界面，不调
   })
   await prompt.fill('/')
   const commands = page.getByRole('listbox', { name: '指令建议' })
-  await expect(commands.getByRole('option')).toHaveCount(7)
+  await expect(commands.getByRole('option')).toHaveCount(6)
   await shot(page, 'composer-command')
   await prompt.press('Escape')
   await expect(commands).toHaveCount(0)
@@ -73,9 +71,9 @@ test('斜杠打开设置、工作区/任务/压缩确认等本地界面，不调
   await expect(page.getByRole('region', { name: '工作区文件浏览' })).toBeVisible()
   await page.getByRole('button', { name: '关闭运行详情' }).click()
   await prompt.fill('/tasks')
-  await prompt.press('Enter')
-  await expect(page.getByRole('dialog', { name: '任务中心', exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
+  await expect(commands.getByText('任务中心')).toHaveCount(0)
+  await expect(prompt).toHaveValue('/tasks')
+  await expect(page.getByRole('dialog', { name: '任务中心', exact: true })).toHaveCount(0)
   await prompt.fill('/compact')
   await prompt.press('Enter')
   await expect(page.getByRole('dialog', { name: '压缩上下文？', exact: true })).toBeVisible()
