@@ -1513,6 +1513,7 @@ function App() {
     enabledCommand: commandEnabled,
     onReference: addWorkspaceReference,
     onCommand: runShortcut,
+    onSkill: (skill) => addSkillReference(current?.id, skill),
     onText: (text, nextCaret) => {
       draftRef.current = { ...draftRef.current, text }
       pendingCaret.current = {

@@ -1290,6 +1290,11 @@ export async function streamChat(
     clearTimeout(deadlineTimer)
     // run:end 是完成后通知，不是任务执行或验收。只限制等待/后续 hook，无法强杀可信宿主 JS。
     if (env.harness) {
+      try {
+        store.auditPluginEnd(run, env.harness.extensions.auditPlugins())
+      } catch {
+        console.warn('声明式插件本地审计写入失败；不影响已提交运行结果')
+      }
       const row = store.db
         .prepare('SELECT status FROM chat_runs WHERE id=? AND attempts=?')
         .get(run.id, run.attempts)

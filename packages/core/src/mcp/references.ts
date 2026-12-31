@@ -14,7 +14,8 @@ const maxItems = 64,
 type Reference = McpReferenceItem & { key: string }
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const bounded = (v: string, max: number) => {
-  if (!v || v.length > max || /[\u0000-\u001f\u007f]/u.test(v)) throw Error('MCP 引用元数据无效')
+  if (!v || v.length > max || [...v].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))
+    throw Error('MCP 引用元数据无效')
   return v
 }
 async function pages<T>(

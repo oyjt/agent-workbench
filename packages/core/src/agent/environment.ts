@@ -50,8 +50,14 @@ export async function openEnvironment(
   if (preset.tools !== 'no-external')
     register({ web_fetch: webFetchTool }, { sourceKind: 'builtin', sourceId: 'core' })
   const restrictedPaths = policy.paths?.some((rule) => rule.decision !== 'allow') === true
+  const plugins = restrictedPaths
+    ? []
+    : (active.plugins ?? []).filter(
+        (p) => !p.workspace || p.workspace === env.AGENT_WORKSPACE_SCOPE
+      )
   const extensions = await loadExtensions(
-    restrictedPaths ? { ...env, AGENT_EXTENSIONS: undefined } : env
+    restrictedPaths ? { ...env, AGENT_EXTENSIONS: undefined } : env,
+    plugins
   )
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined
   let discovered: Awaited<ReturnType<typeof discoverSkills>>[] = []
@@ -98,7 +104,11 @@ export async function openEnvironment(
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
     }
-    if (dirs.length || (!restrictedPaths && active.skills.length)) {
+    if (
+      dirs.length ||
+      (!restrictedPaths && active.skills.length) ||
+      plugins.some((p) => p.skills.length)
+    ) {
       discovered = await Promise.all(dirs.map(({ path, scope }) => discoverSkills(path, scope)))
       if (!restrictedPaths && active.skills.length) {
         const installed = managedSkills(active.skills)
@@ -110,6 +120,8 @@ export async function openEnvironment(
           throw Error('受管技能与外部目录名称冲突')
         discovered.push(installed)
       }
+      for (const plugin of plugins)
+        if (plugin.skills.length) discovered.push(managedSkills(plugin.skills, plugin.manifest.id))
       // 在 preset 过滤前核验全部来源，失效元数据也不能被另一个同名技能覆盖。
       const names = discovered.flatMap((s) => s.validation.map((item) => item.name))
       if (new Set(names).size !== names.length) throw Error('技能名称冲突')
@@ -303,6 +315,19 @@ export async function openEnvironment(
           .filter((s) => !customization.skills || customization.skills.includes(s.name))
           .sort((a, b) => a.name.localeCompare(b.name))
       : []
+    const managedSkillInfo = discovered
+      .flatMap((item) => item.validation)
+      .filter(
+        (item) =>
+          registeredPermission('load_skill', policy) !== 'deny' &&
+          (!customization.tools || customization.tools.includes('load_skill')) &&
+          (!customization.skills || customization.skills.includes(item.name))
+      )
+      .map((item) =>
+        item.valid
+          ? { ...item, manualAllowed: permission('load_skill', tools, policy) === 'allow' }
+          : item
+      )
     const harness = {
       preset,
       search,
@@ -470,19 +495,8 @@ export async function openEnvironment(
             throw Error('MCP 引用未获权限')
           return mcp.snapshot(reference, signal)
         },
-        skills: discovered
-          .flatMap((item) => item.validation)
-          .filter(
-            (item) =>
-              registeredPermission('load_skill', policy) !== 'deny' &&
-              (!customization.tools || customization.tools.includes('load_skill')) &&
-              (!customization.skills || customization.skills.includes(item.name))
-          )
-          .map((item) =>
-            item.valid
-              ? { ...item, manualAllowed: permission('load_skill', tools, policy) === 'allow' }
-              : item
-          ),
+        skills: managedSkillInfo,
+        commands: extensions.skillCommands(managedSkillInfo),
         testMcp:
           mcpServers.length && mcp
             ? async (name: string) =>

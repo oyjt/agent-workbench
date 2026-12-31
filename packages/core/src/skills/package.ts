@@ -109,13 +109,8 @@ export function fileBytes(file: SkillFile) {
     throw Error('技能文件编码或大小无效')
   return data
 }
-export function preparePackage(
-  files: readonly SkillFile[],
-  source: SkillSource,
-  expectedName?: string
-): SkillPackage {
+export function validatePackageFiles(files: readonly SkillFile[]) {
   const parsed = z.array(skillFileSchema).min(1).max(packageFiles).parse(files)
-  const cleanSource = skillSourceSchema.parse(source)
   const sorted = parsed.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const seen = new Set<string>()
   let total = 0
@@ -135,6 +130,15 @@ export function preparePackage(
     if (skillCredential.test(data.toString('utf8'))) throw Error('技能包疑似包含敏感凭据')
     hashes.push({ path: file.path, sha256: hashBytes(data) })
   }
+  return { sorted, hashes }
+}
+export function preparePackage(
+  files: readonly SkillFile[],
+  source: SkillSource,
+  expectedName?: string
+): SkillPackage {
+  const { sorted, hashes } = validatePackageFiles(files)
+  const cleanSource = skillSourceSchema.parse(source)
   const main = sorted.find((f) => f.path === 'SKILL.md')
   if (!main) throw Error('技能包缺少 SKILL.md')
   const { name } = parseSkillText(strictText(fileBytes(main)))

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { ManagementInfo, SkillInfo } from '@agent-workbench/protocol/search'
 import { FileText, LoaderCircle } from 'lucide-react'
 import type {
   WorkspaceFilePreview,
@@ -24,6 +25,7 @@ export function useComposerShortcuts({
   enabledCommand,
   onReference,
   onCommand,
+  onSkill,
   onText,
 }: {
   session?: string
@@ -37,6 +39,7 @@ export function useComposerShortcuts({
   enabledCommand: (id: ShortcutCommand) => boolean
   onReference: (file: WorkspaceFilePreview) => boolean
   onCommand: (id: ShortcutCommand) => void
+  onSkill: (skill: SkillInfo) => boolean
   onText: (text: string, caret: number) => void
 }) {
   const token = composerToken(text, caret)
@@ -53,12 +56,53 @@ export function useComposerShortcuts({
   const selection = useRef<AbortController | undefined>(undefined)
   const latest = useRef({ key, session, disabled, composing, workspaceAvailable })
   latest.current = { key, session, disabled, composing, workspaceAvailable }
-  const commands =
+  const [extensionCommands, setExtensionCommands] = useState<{
+    session?: string
+    details: ManagementInfo
+  }>()
+  const commandOpen = token?.kind === 'command' && !disabled && !composing
+  useEffect(() => {
+    if (!commandOpen) return
+    const abort = new AbortController()
+    setExtensionCommands(undefined)
+    void api<ManagementInfo>(
+      '/api/tools/management' + (session ? '?session=' + encodeURIComponent(session) : ''),
+      undefined,
+      abort.signal
+    )
+      .then((details) => {
+        if (!abort.signal.aborted) setExtensionCommands({ session, details })
+      })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [session, commandOpen])
+  const extra =
+    commandOpen && extensionCommands?.session === session ? extensionCommands?.details : undefined
+  const builtins =
     token?.kind === 'command'
       ? shortcutCommands.filter(
           (command) => command.id.startsWith(token.query) && enabledCommand(command.id)
         )
       : []
+  const commands = [
+    ...builtins.map((command) => ({ ...command, builtin: command.id })),
+    ...(token?.kind === 'command' && token.query.length > 0
+      ? (extra?.commands ?? [])
+          .filter((command) => command.id.startsWith(token.query))
+          .map((command) => ({
+            id: command.id,
+            title: command.plugin ? '插件命令' : '技能命令',
+            description: command.description + ' · 选中后填写任务',
+            skill: extra?.skills.find(
+              (s) =>
+                s.name === command.skill.name &&
+                s.digest === command.skill.digest &&
+                s.manualAllowed
+            ),
+          }))
+          .filter((command) => command.skill)
+      : []),
+  ]
   const visible =
     !!token &&
     !disabled &&
@@ -117,10 +161,16 @@ export function useComposerShortcuts({
     if (!visible || !token || selecting || !options[option] || !isCurrent()) return
     if (token.kind === 'command') {
       const command = commands[option]
-      if (!command || !enabledCommand(command.id)) return
-      onText('', 0)
-      dismiss()
-      onCommand(command.id)
+      if (!command) return
+      if ('builtin' in command) {
+        if (!enabledCommand(command.builtin)) return
+        onText('', 0)
+        dismiss()
+        onCommand(command.builtin)
+      } else if (command.skill && onSkill(command.skill)) {
+        onText('', 0)
+        dismiss()
+      }
       return
     }
     if (!session) return

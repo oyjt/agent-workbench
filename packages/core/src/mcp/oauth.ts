@@ -25,7 +25,7 @@ const tokenSchema = z
       .string()
       .min(1)
       .max(16000)
-      .regex(/^[A-Za-z0-9._~+\/=-]+$/),
+      .regex(/^[A-Za-z0-9._~+/=-]+$/),
     expiresAt: z.number().int().positive().optional(),
   })
   .strict()

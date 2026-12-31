@@ -32,7 +32,8 @@ function skillRegistry(
   skills: Skill[],
   invalid: SkillInfo[] = [],
   source = 'managed',
-  scope: NonNullable<SkillInfo['scope']> = 'managed'
+  scope: NonNullable<SkillInfo['scope']> = 'managed',
+  plugin?: string
 ) {
   const load = async (name: string) => {
     const skill = skills.find((s) => s.name === name)
@@ -52,6 +53,7 @@ function skillRegistry(
       digest: s.digest,
       size: s.size,
       scope,
+      ...(plugin ? { plugin } : {}),
       ...(s.pkg ? { files: packageFilesInfo(s.pkg), source: s.pkg.source } : {}),
     })),
     ...invalid,
@@ -118,7 +120,7 @@ export async function discoverSkills(
 }
 
 /** 受管技能不执行任何文件；旧 SKILL.md 单文件记录保持原数据和名称。 */
-export function managedSkills(contents: readonly (string | SkillPackage)[]) {
+export function managedSkills(contents: readonly (string | SkillPackage)[], plugin?: string) {
   return skillRegistry(
     contents.map((value) => {
       if (typeof value === 'string') {
@@ -137,7 +139,11 @@ export function managedSkills(contents: readonly (string | SkillPackage)[]) {
         load: async () => content,
         resource: async (path: string) => readPackageResource(pkg, path),
       }
-    })
+    }),
+    [],
+    plugin ? 'plugin:' + plugin : 'managed',
+    plugin ? 'plugin' : 'managed',
+    plugin
   )
 }
 export type SkillSnapshot = SkillReference & { content: string; size: number }

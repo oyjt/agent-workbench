@@ -8,7 +8,7 @@ export type ComposerToken = {
 /** 只识别当前光标前的 @ 独立词和输入框开头的 / 命令；邮件、URL 与后续文本不触发。 */
 export function composerToken(text: string, caret: number): ComposerToken | undefined {
   if (caret < 0 || caret > text.length) return undefined
-  if (caret === text.length && /^\/[a-z-]*$/i.test(text))
+  if (caret === text.length && /^\/[a-z0-9_-]*$/i.test(text))
     return { kind: 'command', query: text.slice(1).toLowerCase(), start: 0, end: caret }
   const match = text.slice(0, caret).match(/(?:^|\s)@([^\s@]{0,100})$/u)
   if (!match) return undefined

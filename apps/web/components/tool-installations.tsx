@@ -10,9 +10,12 @@ import type {
   McpRegistryPage,
   McpRegistryCandidate,
   McpInstallPreview,
+  PluginInstallPreview,
+  PluginSource,
 } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
+import { Checkbox } from './ui/checkbox.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
 const endpoint = '/api/tools/installations'
@@ -62,6 +65,34 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
           {entry.skillSource.version} · Ed25519 内容验签通过（不授予权限）
         </p>
       )}
+      {entry.plugin && (
+        <div className="space-y-1 text-xs break-words">
+          <p>
+            版本：{entry.plugin.version} · {entry.workspace ? '项目 ' + entry.workspace : '全局'} ·
+            声明式 v{entry.plugin.compatibility}
+          </p>
+          <p>权限意图：{entry.plugin.permissions.join('、') || '无'}（不授予执行权限）</p>
+          <p>技能：{entry.plugin.skills.join('、') || '无'}</p>
+          {entry.plugin.commands.map((command) => (
+            <p key={command.id}>
+              命令：/{command.id} 任务 · {command.description}
+            </p>
+          ))}
+          {entry.plugin.audit && <p>Hook：Run 结束时写入脱敏本地审计事件</p>}
+          {entry.plugin.mcp.map((mcp) => (
+            <p key={mcp.name} className="break-all">
+              可信 MCP：{mcp.name} · {mcp.transport ?? '来源不可用'} {mcp.endpoint ?? ''} · SHA-256{' '}
+              {mcp.digest}
+            </p>
+          ))}
+          {entry.plugin.source.kind === 'github' && (
+            <p className="break-all">
+              GitHub：{entry.plugin.source.repository} · {entry.plugin.source.commit} /{' '}
+              {entry.plugin.source.path}
+            </p>
+          )}
+        </div>
+      )}
       {entry.files?.length ? (
         <details className="text-xs">
           <summary>{entry.files.length} 个文件（脚本不执行）</summary>
@@ -83,7 +114,13 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
 }
 
 /** 受管安装与实际会话工具目录分开；所有变更均经明确确认和服务端版本核对。 */
-export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; session?: string }) {
+export function ToolInstallations({
+  kind,
+  session,
+}: {
+  kind: 'mcp' | 'skill' | 'plugin'
+  session?: string
+}) {
   const [state, setState] = useState<InstallationState>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -91,6 +128,9 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const operation = useRef<AbortController>(undefined)
   const input = useRef<HTMLInputElement>(null)
+  const [mcpConfirmed, setMcpConfirmed] = useState(false)
+  const [pluginProject, setPluginProject] = useState(false)
+  useEffect(() => setMcpConfirmed(false), [confirmation])
   const [registryQuery, setRegistryQuery] = useState('')
   const [registryPage, setRegistryPage] = useState<McpRegistryPage>()
   const [registryProject, setRegistryProject] = useState(false)
@@ -272,6 +312,33 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
       finish(controller)
     }
   }
+  async function previewPlugin(source: PluginSource, files?: SkillFile[]) {
+    if (!state || operation.current) return
+    const controller = begin()
+    if (!controller) return
+    setConfirmation(undefined)
+    try {
+      const entry = await api<PluginInstallPreview>(
+        endpoint + '/plugins/preview',
+        { source, files, session, project: pluginProject },
+        controller.signal
+      )
+      if (!controller.signal.aborted)
+        setConfirmation({
+          entry,
+          action: entry.previousDigest ? 'update' : 'install',
+          revision: state.revision,
+          token: entry.token,
+          previousDigest: entry.previousDigest,
+          content: entry.content,
+        })
+    } catch {
+      if (!controller.signal.aborted)
+        setError('插件预览失败：请核对 plugin.json、包路径、名称和可信 MCP；原安装未改变。')
+    } finally {
+      finish(controller)
+    }
+  }
   async function importDirectory(files: File[]) {
     if (!files.length || operation.current) return
     const root = files[0].webkitRelativePath.split('/')[0]
@@ -296,7 +363,8 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
           return { path: file.webkitRelativePath.slice(root.length + 1), data }
         })
       )
-      await previewPackage({ kind: 'local', name: root, files: encoded })
+      if (kind === 'plugin') await previewPlugin({ kind: 'local' }, encoded)
+      else await previewPackage({ kind: 'local', name: root, files: encoded })
     } catch {
       setError('无法读取技能目录')
     }
@@ -309,7 +377,26 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
     const base = { name: entry.name, digest: entry.digest, revision, confirmed: true as const }
     try {
       let request: InstallationChange
-      if (entry.kind === 'mcp' && action === 'install' && token)
+      if (entry.kind === 'plugin' && token && (action === 'install' || action === 'update'))
+        request = {
+          ...base,
+          kind: 'plugin',
+          action,
+          token,
+          previousDigest,
+          ...(mcpConfirmed ? { mcpConfirmed: true as const } : {}),
+        }
+      else if (
+        entry.kind === 'plugin' &&
+        (action === 'enable' || action === 'disable' || action === 'uninstall')
+      )
+        request = {
+          ...base,
+          kind: 'plugin',
+          action,
+          ...(mcpConfirmed ? { mcpConfirmed: true as const } : {}),
+        }
+      else if (entry.kind === 'mcp' && action === 'install' && token)
         request = { ...base, kind: 'mcp', action, token }
       else if (entry.kind === 'mcp' && action !== 'update')
         request = { ...base, kind: 'mcp', action }
@@ -344,15 +431,51 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
       finish(controller)
     }
   }
-  const entries = kind === 'mcp' ? (state?.mcp ?? []) : (state?.skills ?? [])
+  const entries =
+    kind === 'plugin'
+      ? (state?.plugins ?? [])
+      : kind === 'mcp'
+        ? (state?.mcp ?? [])
+        : (state?.skills ?? [])
   return (
     <section aria-label="受管安装" className="space-y-3 rounded-xl border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium">受管{kind === 'mcp' ? ' MCP' : ' Skills'}</h3>
+        <h3 className="font-medium">
+          受管{kind === 'plugin' ? ' Plugins' : kind === 'mcp' ? ' MCP' : ' Skills'}
+        </h3>
         <div className="flex flex-wrap items-center gap-1">
           <Button variant="ghost" size="sm" disabled={loading} onClick={() => void load()}>
             刷新受管清单
           </Button>
+          {kind === 'plugin' && (
+            <>
+              <input
+                ref={(node) => {
+                  directory.current = node
+                  node?.setAttribute('webkitdirectory', '')
+                }}
+                type="file"
+                multiple
+                className="sr-only"
+                tabIndex={-1}
+                aria-label="选择插件目录"
+                disabled={!state || loading}
+                onChange={(e) => {
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  e.currentTarget.value = ''
+                  void importDirectory(files)
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!state || loading}
+                onClick={() => directory.current?.click()}
+              >
+                导入插件目录
+              </Button>
+            </>
+          )}
           {kind === 'skill' && (
             <>
               <input
@@ -407,10 +530,66 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
         </div>
       </div>
       <p className="text-xs text-muted-foreground">
-        {kind === 'skill'
-          ? '技能包仅在点击预览时手动下载或读取。确认后暂存，重启生效；不运行脚本、不扩大权限。'
-          : '仅管理管理员显式信任的本地来源，不下载或运行程序。安装/卸载仅更新待重启清单。'}
+        {kind === 'plugin'
+          ? '仅支持声明式 plugin.json 和相对技能包；确认后暂存，重启生效，不执行第三方代码。'
+          : kind === 'skill'
+            ? '技能包仅在点击预览时手动下载或读取。确认后暂存，重启生效；不运行脚本、不扩大权限。'
+            : '仅管理管理员显式信任的本地来源，不下载或运行程序。安装/卸载仅更新待重启清单。'}
       </p>
+      {kind === 'plugin' && (
+        <div className="space-y-2 rounded-md border p-3 text-xs">
+          {session && (
+            <label className="flex gap-2 items-center">
+              <Checkbox
+                checked={pluginProject}
+                onCheckedChange={(value) => setPluginProject(value === true)}
+              />
+              仅当前受信项目
+            </label>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => setShowGit(!showGit)}>
+            固定 GitHub 插件版本
+          </Button>
+          {showGit && (
+            <div className="space-y-2">
+              <input
+                aria-label="插件 GitHub 仓库"
+                placeholder="owner/repository"
+                className="w-full rounded border bg-background p-2"
+                value={repository}
+                onChange={(e) => setRepository(e.target.value)}
+                maxLength={150}
+              />
+              <input
+                aria-label="插件 GitHub commit"
+                placeholder="40 位 commit SHA"
+                className="w-full rounded border bg-background p-2"
+                value={commit}
+                onChange={(e) => setCommit(e.target.value)}
+                maxLength={40}
+              />
+              <input
+                aria-label="插件 GitHub 目录"
+                placeholder="插件目录（可留空）"
+                className="w-full rounded border bg-background p-2"
+                value={skillPath}
+                onChange={(e) => setSkillPath(e.target.value)}
+                maxLength={240}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!state || loading || !/^[a-f0-9]{40}$/.test(commit) || !repository.trim()}
+                onClick={() =>
+                  void previewPlugin({ kind: 'github', repository, commit, path: skillPath })
+                }
+              >
+                预览 GitHub 插件
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {kind === 'skill' && (
         <div className="space-y-2 rounded-md border p-3 text-xs">
           <p className="font-medium">公开技能目录（仅查询，不自动安装）</p>
@@ -679,12 +858,26 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
             )}
             {confirmation.content !== undefined && (
               <>
-                <p className="text-sm font-medium">SKILL.md 原始文本（仅预览）</p>
+                <p className="text-sm font-medium">
+                  {confirmation.entry.kind === 'plugin'
+                    ? '插件技能原始文本（仅预览）'
+                    : 'SKILL.md 原始文本（仅预览）'}
+                </p>
                 <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md border p-2 text-xs">
                   {confirmation.content}
                 </pre>
               </>
             )}
+            {!!confirmation.entry.plugin?.mcp.length &&
+              ['install', 'update', 'enable'].includes(confirmation.action) && (
+                <label className="flex gap-2 text-sm items-start">
+                  <Checkbox
+                    checked={mcpConfirmed}
+                    onCheckedChange={(value) => setMcpConfirmed(value === true)}
+                  />
+                  我单独确认上方可信 MCP 绑定；重启后才会建立真实连接，仍受工具权限和审批限制。
+                </label>
+              )}
             <div className="flex flex-wrap justify-end gap-2">
               <Button
                 variant="outline"
@@ -693,7 +886,15 @@ export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; se
               >
                 取消
               </Button>
-              <Button disabled={loading} onClick={() => void change()}>
+              <Button
+                disabled={
+                  loading ||
+                  (!!confirmation.entry.plugin?.mcp.length &&
+                    ['install', 'update', 'enable'].includes(confirmation.action) &&
+                    !mcpConfirmed)
+                }
+                onClick={() => void change()}
+              >
                 {loading ? '正在保存…' : '确认' + labels[confirmation.action]}
               </Button>
             </div>
