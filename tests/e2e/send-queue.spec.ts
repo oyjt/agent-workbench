@@ -189,4 +189,10 @@ test('仅推理结束不完成，待发不自动消费，刷新保留权威暂�
   expect((await state()).state).toMatchObject({ status: 'paused', reason: 'model_output' })
   expect((await state()).runs).toHaveLength(1)
   expect(requests).toBe(1)
+  // 真实验证完成后显式放弃合成未完成 Run，避免随后全局配置测试受安全锁影响。
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  expect((await state()).runs?.[0].status).toBe('abandoned')
+  expect(requests).toBe(1)
 })
