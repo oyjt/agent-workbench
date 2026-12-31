@@ -17,6 +17,7 @@ import {
 import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
 import { installationChangeSchema } from '@agent-workbench/protocol/search'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { McpStartup } from '@agent-workbench/core/mcp/index'
 import { streamChat, contextForTurn, type Environment } from '@agent-workbench/core/agent/chat'
 import { parseProfiles, publicProfile, saveModelSettings } from '@agent-workbench/core/config/index'
 import {
@@ -138,16 +139,30 @@ function responseVersions(store: AppStore, id: string) {
 
 export async function mountChat(app: Hono, store: AppStore = openStore()) {
   const installations = await ManagedInstallations.open(process.env)
+  const mcpStartup = new McpStartup(process.env.AGENT_MCP_CONFIG)
   let catalog: ExecutionCatalog
   try {
-    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+    catalog = await ExecutionCatalog.build(
+      process.env,
+      undefined,
+      undefined,
+      installations.active,
+      mcpStartup
+    )
   } catch (error) {
     if (!installations.disableActive()) throw error
     // 部分连接由 ExecutionCatalog.build/openEnvironment 关闭；不再重试受管服务。
-    catalog = await ExecutionCatalog.build(process.env, undefined, undefined, installations.active)
+    catalog = await ExecutionCatalog.build(
+      process.env,
+      undefined,
+      undefined,
+      installations.active,
+      mcpStartup
+    )
   }
   let harnessInfo = catalog.harnessConfig()
   const environments = new Map<string, Promise<Environment>>()
+  const invalidRuntimeSessions = new Set<string>()
   let closing = false
   const stopRequested = new Set<string>()
   const starting = new Map<string, Promise<void>>(),
@@ -158,11 +173,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     return profileForRow(store.session(id))
   }
   function profileForRow(row: {
+    id?: string
     profile?: string
     workspace?: string
     preset?: PresetId
     scope: string
   }) {
+    if (row.id && invalidRuntimeSessions.has(row.id)) return undefined
     const entry = catalog.select(
       row.profile ?? catalog.defaultProfile,
       row.workspace ?? catalog.defaultWorkspace,
@@ -187,15 +204,44 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const env = catalog.take(profile)
       environments.set(
         id,
-        (env ? Promise.resolve(env) : openEnvironment(profile.env, installations.active)).catch(
-          (error) => {
-            environments.delete(id)
-            throw error
-          }
-        )
+        (env
+          ? Promise.resolve(env)
+          : openEnvironment(profile.env, installations.active, {
+              open: async (managed) => {
+                try {
+                  return await mcpStartup.runtime(managed)
+                } catch (error) {
+                  invalidRuntimeSessions.add(id)
+                  throw error
+                }
+              },
+            })
+        ).catch((error) => {
+          environments.delete(id)
+          throw error
+        })
       )
     }
     return await environments.get(id)!
+  }
+  async function matchesRuntimeScope(
+    env: Environment,
+    profile: NonNullable<ReturnType<typeof profileFor>>
+  ) {
+    try {
+      return (
+        (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) ===
+        profile.scope
+      )
+    } catch {
+      return false
+    }
+  }
+  async function invalidateRuntime(id: string, env: Environment) {
+    // 已观测运行配置与冻结目录不符：不在本进程内自动重新连接或复用旧审批。
+    invalidRuntimeSessions.add(id)
+    environments.delete(id)
+    await env.close()
   }
   function check(id: string) {
     if (!profileFor(id)) throw Error('会话配置已变化，仅允许读取')
@@ -510,7 +556,8 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         },
         models,
         workspaces,
-        installations.active
+        installations.active,
+        mcpStartup
       )
       try {
         if (closing) throw Error('服务正在关闭')
@@ -841,7 +888,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
     })
   })
   app.post('/api/sessions/:id/approval', async (c) => {
-    const id = check(c.req.param('id')),
+    const id = c.req.param('id'),
       body = z
         .object({
           id: z.string().min(1).max(500),
@@ -850,6 +897,20 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         })
         .strict()
         .parse(await c.req.json())
+    const profile = profileFor(id)
+    if (!profile) return c.json({ error: '会话配置已变化，仅允许读取' }, 409)
+    const cached = environments.get(id)
+    if (cached) {
+      const env = await cached
+      if (!(await matchesRuntimeScope(env, profile))) {
+        // 审批请求不应关闭另一执行中的 Run；仅拒绝此旧授权。
+        if (!running.has(id) && !starting.has(id)) await invalidateRuntime(id, env)
+        return c.json({ error: '执行环境配置已变化' }, 409)
+      }
+    }
+    // 请求内容和所有异步检查完成后，再核对冻结配置并同步记账。
+    if (!(await profile.verifyScope?.().catch(() => false)) || profileFor(id) !== profile)
+      return c.json({ error: '会话配置已变化，仅允许读取' }, 409)
     store.decide(id, body.id, body.allow, body.answer)
     return c.json(detail(id, false, c.req.query('view') === 'page'))
   })
@@ -882,11 +943,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       const profile = profileFor(id)!
       if (body.action === 'send') modelReasoning(profile.profile.config, body.reasoning)
       const env = await environment(id, profile)
-      if (
-        (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==
-        profile.scope
-      )
+      if (!(await matchesRuntimeScope(env, profile))) {
+        await invalidateRuntime(id, env)
         return c.json({ error: '执行环境配置已变化' }, 409)
+      }
       if (closing || configuring || diagnostic)
         return c.json({ error: '服务正在关闭或更新配置' }, 503)
       // 发送（包括排队后的发送）前重新读取已显式选择的参考文件。
@@ -957,12 +1017,10 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         }
       }
       // 所有异步读取和附件解析结束后，在同步事务前重新核对冻结环境。
-      if (
-        (await sessionScope(profile.profile.config, env.tools, profile.env, env.harness?.scope)) !==
-          profile.scope ||
-        profileFor(id) !== profile
-      )
+      if (!(await matchesRuntimeScope(env, profile)) || profileFor(id) !== profile) {
+        await invalidateRuntime(id, env)
         return c.json({ error: '执行环境配置已变化' }, 409)
+      }
       if (closing || configuring || diagnostic)
         return c.json({ error: '服务正在关闭或更新配置' }, 503)
       const run =

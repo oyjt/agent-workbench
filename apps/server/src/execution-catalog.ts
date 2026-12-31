@@ -21,6 +21,7 @@ import {
 } from '@agent-workbench/core/presets/index'
 import type { ManagedRuntime } from '@agent-workbench/core/config/managed-tools'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { McpStartup } from '@agent-workbench/core/mcp/index'
 import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { loadSearchSettings } from '@agent-workbench/core/config/search'
@@ -91,7 +92,8 @@ export class ExecutionCatalog {
     env: NodeJS.ProcessEnv,
     models = loadProfiles(env),
     workspaces = loadWorkspaces(env),
-    active?: ManagedRuntime
+    active?: ManagedRuntime,
+    mcpStartup = new McpStartup(env.AGENT_MCP_CONFIG)
   ) {
     const catalog = new ExecutionCatalog(models, workspaces, env)
     try {
@@ -104,7 +106,10 @@ export class ExecutionCatalog {
             { ...env, AGENT_PRESET: preset, AGENT_PRESETS_JSON: JSON.stringify(catalog.presets) },
             workspace
           )
-          const initial = await openEnvironment(profileEnvironment(base, defaultModel), active)
+          const initial = await openEnvironment(profileEnvironment(base, defaultModel), active, {
+            open: (managed) => mcpStartup.catalog(managed),
+            metadataOnly: true,
+          })
           catalog.prototypes.set(key(defaultModel.id, workspace.id, preset), initial)
           const toolTypes = Object.fromEntries(
             Object.entries(initial.tools).map(([name, definition]) => [name, definition.type])
@@ -253,6 +258,8 @@ export class ExecutionCatalog {
   take(config: ExecutionConfig) {
     const id = key(config.profile.id, config.workspace.id, config.preset),
       environment = this.prototypes.get(id)
+    // MCP 原型仅用于目录和指纹；其短探测连接已关闭，不能成为实际会话环境。
+    if (environment?.metadataOnly) return undefined
     this.prototypes.delete(id)
     return environment
   }

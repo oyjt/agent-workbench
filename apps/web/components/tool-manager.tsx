@@ -6,6 +6,14 @@ import { Button } from './ui/button.tsx'
 import { ToolInstallations } from './tool-installations.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
+const unavailableLabels = {
+  timeout: '连接或工具发现超时',
+  limit: '工具发现超过分页或数量限制',
+  'invalid-tools': '工具名称无效或冲突',
+  'discovery-failed': '工具发现失败',
+  'connection-failed': '连接失败',
+  'cleanup-failed': '连接关闭未确认',
+}
 const testLabels = {
   connected: '握手与工具发现成功',
   failed: '连接或工具发现失败',
@@ -131,8 +139,8 @@ export function ToolManager({ session, request }: { session?: string; request?: 
             <ToolInstallations kind="mcp" />
             <h3 className="font-medium">当前会话 · 已发现服务（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
-              以下为服务启动时发现的工具。测试会新建短连接（stdio
-              会启动已配置的进程），仅握手与发现工具，不执行工具。
+              以下为服务启动时真实发现的工具和不可用节点。测试会新建短连接（stdio
+              会启动已配置的进程），仅握手与发现工具，不执行或启用工具。
             </p>
             {!management.mcp.length && !loading && (
               <p>当前配置未注册 MCP 服务，或会话配置已失效。</p>
@@ -143,7 +151,10 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                   <div>
                     <strong>{server.name}</strong>
                     <p className="text-xs text-muted-foreground">
-                      {server.transport} · 启动时发现 {server.tools.length} 个工具
+                      {server.transport} ·{' '}
+                      {server.status === 'available'
+                        ? '启动时发现 ' + server.tools.length + ' 个工具'
+                        : '启动不可用，未注册工具'}
                     </p>
                   </div>
                   <Button
@@ -155,11 +166,17 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                     {testing === server.name ? '测试中…' : '测试连接'}
                   </Button>
                 </div>
+                {server.status === 'unavailable' && (
+                  <p className="text-xs text-muted-foreground">
+                    {server.reason ? unavailableLabels[server.reason] : '连接不可用'}
+                    ；修正后重启服务才会重新发现。
+                  </p>
+                )}
                 {results[server.name] && (
                   <p role="status" className="text-xs">
                     {testLabels[results[server.name].status]} · {results[server.name].durationMs}ms
                     {results[server.name].toolCount !== undefined
-                      ? ' · 本页 ' +
+                      ? ' · ' +
                         results[server.name].toolCount +
                         ' 个工具' +
                         (results[server.name].hasMore ? '（有后续页）' : '')
