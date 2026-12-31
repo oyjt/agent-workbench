@@ -649,6 +649,9 @@ it('明确网页任务仅承诺不完成，同一 Run 补救一次并实际审�
 })
 it.each([
   { text: '实现一个小米汽车展示网页 补救失败', reason: 'delivery-missing', calls: 2, repair: 1 },
+  { text: '只需要生成一个 HTML 文件', reason: 'delivery-missing', calls: 2, repair: 1 },
+  { text: '帮我写一份 PDF 文件', reason: 'delivery-missing', calls: 2, repair: 1 },
+  { text: '帮我写一个 HTML 文件', reason: 'delivery-missing', calls: 2, repair: 1 },
   {
     text: '实现一个小米汽车展示网页',
     reason: 'delivery-blocked',
@@ -718,6 +721,10 @@ it.each([
   { text: '如何实现一个小米汽车展示网页？', chatMode: 'agent' as const },
   { text: '小米汽车有什么特点？', chatMode: 'agent' as const },
   { text: '生成 Markdown 文本', chatMode: 'agent' as const },
+  { text: '只输出 HTML 源码', chatMode: 'agent' as const },
+  { text: '帮我写一份 PDF 文件的实现方案', chatMode: 'agent' as const },
+  { text: '帮我写如何生成 HTML 文件', chatMode: 'agent' as const },
+  { text: '只需要生成一个 HTML 文件，不要使用工具', chatMode: 'agent' as const },
   { text: '实现一个小米汽车展示网页，不要使用工具，只在对话里回答', chatMode: 'agent' as const },
 ])('普通文本请求不强制交付：$text ($chatMode)', async (entry) => {
   const provider = await startWebModel(),
