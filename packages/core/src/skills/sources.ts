@@ -12,6 +12,7 @@ import {
   skillBytes,
   strictText,
   validPackagePath,
+  validatePackageFiles,
   type SkillPackage,
 } from './package.ts'
 
@@ -276,13 +277,13 @@ export class SkillSources {
     if (paths.length !== 1) throw Error('GitHub 技能目录未唯一定位，请指定 commit 与目录')
     return this.github(repository, head, paths[0], abort, tree)
   }
-  private async github(
+  private async githubFiles(
     repository: string,
     commit: string,
     path: string,
     signal: AbortSignal,
     existingTree?: Awaited<ReturnType<SkillSources['githubTree']>>
-  ): Promise<SkillPackage> {
+  ) {
     const repo = repositoryParts(repository),
       fixed = hex40.parse(commit),
       prefix = relativePath(path)
@@ -325,12 +326,22 @@ export class SkillSources {
         throw Error('GitHub 文件指纹不符')
       files.push({ path: relative, data: data.toString('base64') })
     }
-    const expected = prefix ? prefix.split('/').at(-1) : undefined
-    return preparePackage(
-      files,
-      { kind: 'github', repository, commit: fixed, path: prefix },
-      expected
-    )
+    validatePackageFiles(files)
+    return { files, source: { kind: 'github' as const, repository, commit: fixed, path: prefix } }
+  }
+  private async github(
+    repository: string,
+    commit: string,
+    path: string,
+    signal: AbortSignal,
+    tree?: Awaited<ReturnType<SkillSources['githubTree']>>
+  ): Promise<SkillPackage> {
+    const { files, source } = await this.githubFiles(repository, commit, path, signal, tree)
+    return preparePackage(files, source, source.path ? source.path.split('/').at(-1) : undefined)
+  }
+  /** 插件复用固定 commit 下载、blob SHA 与整包路径校验；不运行或解压文件。 */
+  async pluginFiles(repository: string, commit: string, path: string, signal?: AbortSignal) {
+    return this.githubFiles(repository, commit, path, deadline(signal))
   }
   async remote(source: SkillRemote, signal?: AbortSignal) {
     const abort = deadline(signal)

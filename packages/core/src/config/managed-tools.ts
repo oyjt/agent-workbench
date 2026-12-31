@@ -13,7 +13,17 @@ import {
   type SkillPackage,
 } from '../skills/package.ts'
 import { randomUUID } from 'node:crypto'
-import { skillFileSchema, skillSourceSchema } from '@agent-workbench/protocol/search'
+import {
+  preparePlugin,
+  pluginSummary,
+  pluginCommandId,
+  type DeclarativePlugin,
+} from '../extensions/declarative.ts'
+import {
+  pluginSourceSchema,
+  skillFileSchema,
+  skillSourceSchema,
+} from '@agent-workbench/protocol/search'
 import { readBoundedText } from '../tools/safe-files.ts'
 import { stableHash } from '../agent/prompt.ts'
 import type {
@@ -22,6 +32,8 @@ import type {
   InstallationState,
   SkillInstallPreview,
   McpInstallPreview,
+  PluginInstallPreview,
+  PluginSummary,
 } from '@agent-workbench/protocol/search'
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
@@ -44,9 +56,25 @@ const registrySource = z
   .object({ name: z.string().min(1).max(250), version: z.string().min(1).max(120) })
   .strict()
 
+const pluginBinding = z.object({ name, digest: hash }).strict()
+const pluginRecord = z
+  .object({
+    ...base,
+    files: z.array(skillFileSchema).min(1).max(40),
+    source: pluginSourceSchema,
+    enabled: z.boolean().optional(),
+    workspace: z
+      .string()
+      .regex(/^[a-z][a-z0-9_-]{0,63}$/)
+      .optional(),
+    mcp: z.array(pluginBinding).max(8),
+  })
+  .strict()
+type PluginRecord = z.infer<typeof pluginRecord>
 const record = z
   .object({
     version: z.literal(1),
+    plugins: z.array(pluginRecord).max(8).optional(),
     mcp: z
       .array(
         z
@@ -108,6 +136,7 @@ export type ManagedRuntime = {
   mcp: McpDefinition[]
   skills: (string | SkillPackage)[]
   fingerprint?: string
+  plugins?: (DeclarativePlugin & { workspace?: string; mcp: string[] })[]
 }
 function validateSkill(content: string, existing = false) {
   if (skillCredential.test(content)) throw Error('技能正文疑似包含敏感凭据')
@@ -129,6 +158,32 @@ function validateCatalog(value: unknown) {
     if (parsed.name !== skill.name || parsed.digest !== skill.digest)
       throw Error('受管技能内容指纹不符')
   }
+  const plugins = (result.plugins ?? []).map((item) => {
+    const plugin = preparePlugin(item.files, item.source)
+    if (
+      plugin.manifest.id !== item.name ||
+      stableHash([plugin.digest, item.workspace ?? null, item.mcp]) !== item.digest ||
+      JSON.stringify(plugin.manifest.mcp) !== JSON.stringify(item.mcp.map((m) => m.name))
+    )
+      throw Error('受管插件内容或 MCP 授权指纹无效')
+    return plugin
+  })
+  const duplicate = (names: string[]) => new Set(names).size !== names.length
+  if (
+    duplicate(plugins.map((p) => p.manifest.id)) ||
+    duplicate([
+      ...result.skills.map((s) => s.name),
+      ...plugins.flatMap((p) => p.skills.map((s) => s.name)),
+    ]) ||
+    duplicate([
+      ...result.mcp.map((m) => m.name),
+      ...(result.plugins ?? []).flatMap((p) => p.mcp.map((m) => m.name)),
+    ]) ||
+    duplicate(
+      plugins.flatMap((p) => p.manifest.commands.map((c) => pluginCommandId(p.manifest.id, c.name)))
+    )
+  )
+    throw Error('插件贡献名称冲突')
   return result
 }
 /** 可信安装清单只从管理员显式设置的本地正常文件读取；不接受客户端路径。 */
@@ -169,6 +224,36 @@ async function externalSkillNames(env: NodeJS.ProcessEnv) {
   return env.AGENT_SKILLS_DIR ? await readdir(await realpath(env.AGENT_SKILLS_DIR)) : []
 }
 const mcSource = 'AGENT_MCP_INSTALL_FILE · 本地可信清单'
+function pluginDefinitions(item: PluginRecord, manifest: McpDefinition[], external: string[]) {
+  return item.mcp.map((binding) => {
+    const def = manifest.find((m) => m.name === binding.name)
+    if (
+      !def ||
+      mcpDigest(def) !== binding.digest ||
+      external.includes(def.name) ||
+      (def.workspace && def.workspace !== item.workspace)
+    )
+      throw Error('插件 MCP 独立授权来源已变化')
+    return item.workspace ? { ...def, workspace: item.workspace } : def
+  })
+}
+function pluginMcpSummary(
+  bindings: PluginRecord['mcp'],
+  definitions: McpDefinition[]
+): PluginSummary['mcp'] {
+  return bindings.map((binding) => {
+    const def = definitions.find((m) => m.name === binding.name && mcpDigest(m) === binding.digest)
+    return {
+      ...binding,
+      ...(def
+        ? {
+            transport: def.transport,
+            ...(def.transport === 'http' ? { endpoint: new URL(def.url).hostname } : {}),
+          }
+        : {}),
+    }
+  })
+}
 
 export class ManagedInstallations {
   private readonly env: NodeJS.ProcessEnv
@@ -185,6 +270,10 @@ export class ManagedInstallations {
       revision: string
       expires: number
     }
+  >()
+  private pluginPreviews = new Map<
+    string,
+    { item: PluginRecord; revision: string; expires: number; previousDigest?: string }
   >()
   private previews = new Map<
     string,
@@ -224,12 +313,14 @@ export class ManagedInstallations {
       activeCatalog = empty(),
       activationError: string | undefined
     try {
-      if (initial.mcp.length || initial.skills.length) {
-        const manifest = initial.mcp.some((m) => !m.registry && m.enabled !== false)
-          ? await loadManifest(env)
-          : []
-        const extMcp = initial.mcp.length ? await externalMcpNames(env) : [],
-          extSkill = initial.skills.length ? await externalSkillNames(env) : []
+      if (initial.mcp.length || initial.skills.length || initial.plugins?.length) {
+        const manifest =
+          initial.mcp.some((m) => !m.registry && m.enabled !== false) ||
+          initial.plugins?.some((p) => p.enabled !== false && p.mcp.length)
+            ? await loadManifest(env)
+            : []
+        const extMcp = await externalMcpNames(env),
+          extSkill = await externalSkillNames(env)
         const definitions = initial.mcp
           .filter((m) => m.enabled !== false)
           .map((item) => {
@@ -245,7 +336,17 @@ export class ManagedInstallations {
               throw Error('受管 MCP 来源已变化或名称冲突')
             return def
           })
+        const enabledPlugins = (initial.plugins ?? []).filter((p) => p.enabled !== false)
+        const plugins = enabledPlugins.map((item) => ({
+          ...preparePlugin(item.files, item.source),
+          workspace: item.workspace,
+          mcp: item.mcp.map((m) => m.name),
+        }))
+        definitions.push(
+          ...enabledPlugins.flatMap((item) => pluginDefinitions(item, manifest, extMcp))
+        )
         if (
+          plugins.some((p) => p.skills.some((s) => extSkill.includes(s.name))) ||
           definitions.length + extMcp.length > 8 ||
           initial.skills.some((item) => item.enabled !== false && extSkill.includes(item.name))
         )
@@ -255,6 +356,7 @@ export class ManagedInstallations {
           skills: initial.skills
             .filter((s) => s.enabled !== false)
             .map((s) => ('content' in s ? s.content : preparePackage(s.files, s.source, s.name))),
+          ...(plugins.length ? { plugins } : {}),
           fingerprint: stableHash(initial),
         }
         activeCatalog = initial
@@ -368,6 +470,77 @@ export class ManagedInstallations {
       installed: false,
     }
   }
+  async previewPlugin(
+    plugin: DeclarativePlugin,
+    workspace?: string,
+    knownSkill?: (name: string) => boolean
+  ): Promise<PluginInstallPreview> {
+    const checked = preparePlugin(plugin.files, plugin.source)
+    if (checked.digest !== plugin.digest) throw Error('插件包指纹不符')
+    const pending = await ManagedInstallations.read(this.root)
+    const existing = pending.plugins?.find((p) => p.name === checked.manifest.id)
+    const previousSkills = existing
+      ? preparePlugin(existing.files, existing.source).skills.map((s) => s.name)
+      : []
+    if (checked.skills.some((s) => knownSkill?.(s.name) && !previousSkills.includes(s.name)))
+      throw Error('插件技能与现有目录冲突')
+    const definitions = checked.manifest.mcp.length ? await loadManifest(this.env) : []
+    const bindings = checked.manifest.mcp.map((name) => {
+      const def = definitions.find((m) => m.name === name)
+      if (!def || (def.workspace && def.workspace !== workspace))
+        throw Error('插件只能引用管理员可信 MCP 清单')
+      return { name, digest: mcpDigest(def) }
+    })
+    const item = pluginRecord.parse({
+      name: checked.manifest.id,
+      digest: stableHash([checked.digest, workspace ?? null, bindings]),
+      source: checked.source,
+      files: checked.files,
+      workspace,
+      mcp: bindings,
+    })
+    await this.checkPlugin(pending, item)
+    const token = randomUUID(),
+      now = Date.now()
+    for (const [key, value] of this.pluginPreviews)
+      if (value.expires < now) this.pluginPreviews.delete(key)
+    if (this.pluginPreviews.size >= 8)
+      this.pluginPreviews.delete(this.pluginPreviews.keys().next().value!)
+    this.pluginPreviews.set(token, {
+      item,
+      expires: now + 300_000,
+      revision: stableHash(pending),
+      previousDigest: existing?.digest,
+    })
+    return {
+      kind: 'plugin',
+      name: item.name,
+      digest: item.digest,
+      source: item.source.kind,
+      active: false,
+      installed: false,
+      description: checked.manifest.description,
+      workspace,
+      plugin: pluginSummary(checked, pluginMcpSummary(bindings, definitions)),
+      files: packageFilesInfo({ ...checked, name: checked.manifest.id }),
+      content: checked.skills
+        .map((skill) => skill.name + '\n' + packageContent(skill))
+        .join('\n\n'),
+      token,
+      previousDigest: existing?.digest,
+    }
+  }
+  private async checkPlugin(pending: Catalog, item: PluginRecord) {
+    const plugin = preparePlugin(item.files, item.source)
+    const externalSkills = await externalSkillNames(this.env)
+    if (plugin.skills.some((s) => externalSkills.includes(s.name))) throw Error('插件技能名称冲突')
+    const external = await externalMcpNames(this.env)
+    pluginDefinitions(item, item.mcp.length ? await loadManifest(this.env) : [], external)
+    const plugins = [...(pending.plugins ?? []).filter((p) => p.name !== item.name), item]
+    if (plugins.flatMap((p) => p.mcp).length + pending.mcp.length + external.length > 8)
+      throw Error('插件 MCP 容量超限')
+    validateCatalog({ ...pending, plugins })
+  }
   async state(): Promise<InstallationState> {
     const pending = await ManagedInstallations.read(this.root)
     let manifest: McpDefinition[] = [],
@@ -477,6 +650,40 @@ export class ManagedInstallations {
           )
         )
     }
+    const pluginEntries = [
+      ...new Map(
+        [...(this.activeCatalog.plugins ?? []), ...(pending.plugins ?? [])].map((item) => [
+          item.name + ':' + item.digest + ':' + (item.workspace ?? ''),
+          item,
+        ])
+      ).values(),
+    ]
+      .map((item) => {
+        const desired = pending.plugins?.find(
+          (p) => p.name === item.name && p.digest === item.digest && p.workspace === item.workspace
+        )
+        const active = !!this.activeCatalog.plugins?.some(
+          (p) =>
+            p.name === item.name &&
+            p.digest === item.digest &&
+            p.workspace === item.workspace &&
+            p.enabled !== false
+        )
+        const plugin = preparePlugin(item.files, item.source)
+        return {
+          kind: 'plugin' as const,
+          name: item.name,
+          digest: item.digest,
+          description: plugin.manifest.description,
+          source: item.source.kind,
+          workspace: item.workspace,
+          installed: !!desired,
+          active,
+          enabled: desired?.enabled !== false,
+          plugin: pluginSummary(plugin, pluginMcpSummary(item.mcp, manifest)),
+        }
+      })
+      .filter((item) => item.active || item.installed)
     return {
       revision: stableHash(pending),
       restartRequired: stableHash(pending) !== stableHash(this.activeCatalog),
@@ -485,8 +692,13 @@ export class ManagedInstallations {
       manifestError,
       mcp: entries('mcp'),
       skills: entries('skill'),
+      plugins: pluginEntries,
       candidates: manifest
-        .filter((def) => !pending.mcp.some((x) => x.name === def.name))
+        .filter(
+          (def) =>
+            !pending.mcp.some((x) => x.name === def.name) &&
+            !pending.plugins?.some((p) => p.mcp.some((m) => m.name === def.name))
+        )
         .map((def) =>
           entry(
             { name: def.name, digest: mcpDigest(def) },
@@ -505,7 +717,45 @@ export class ManagedInstallations {
       const pending = await ManagedInstallations.read(this.root)
       if (stableHash(pending) !== input.revision) throw Error('受管安装清单已变化，请重新预览')
       const target = input.kind === 'mcp' ? pending.mcp : pending.skills
-      if (input.action === 'uninstall') {
+      if (input.kind === 'plugin') {
+        const plugins = pending.plugins ?? []
+        const existing = plugins.find((p) => p.name === input.name)
+        if ('token' in input) {
+          const preview = this.pluginPreviews.get(input.token)
+          if (
+            !preview ||
+            preview.expires < Date.now() ||
+            preview.revision !== input.revision ||
+            preview.item.name !== input.name ||
+            preview.item.digest !== input.digest ||
+            (preview.item.mcp.length && input.mcpConfirmed !== true) ||
+            (input.action === 'install'
+              ? !!existing
+              : !existing ||
+                existing.digest !== input.previousDigest ||
+                preview.previousDigest !== input.previousDigest)
+          )
+            throw Error('插件预览或 MCP 独立确认无效')
+          await this.checkPlugin(pending, preview.item)
+          pending.plugins = [
+            ...plugins.filter((p) => p.name !== input.name),
+            { ...preview.item, enabled: existing?.enabled },
+          ]
+          this.pluginPreviews.delete(input.token)
+        } else {
+          if (!existing || existing.digest !== input.digest) throw Error('插件版本已变化')
+          if (input.action === 'uninstall')
+            pending.plugins = plugins.filter((p) => p.name !== input.name)
+          else {
+            if (input.action === 'enable') {
+              if (existing.mcp.length && input.mcpConfirmed !== true)
+                throw Error('必须独立确认可信 MCP')
+              await this.checkPlugin(pending, existing)
+            }
+            existing.enabled = input.action === 'enable'
+          }
+        }
+      } else if (input.action === 'uninstall') {
         if (!target.some((v) => v.name === input.name && v.digest === input.digest))
           throw Error('只可卸载已确认的受管条目')
         if (input.kind === 'mcp') pending.mcp = pending.mcp.filter((v) => v.name !== input.name)
@@ -529,7 +779,10 @@ export class ManagedInstallations {
           preview.digest !== input.digest ||
           pending.mcp.some((m) => m.name === input.name) ||
           (await externalMcpNames(this.env)).includes(input.name) ||
-          pending.mcp.length + (await externalMcpNames(this.env)).length >= 8
+          pending.mcp.length +
+            (pending.plugins ?? []).flatMap((p) => p.mcp).length +
+            (await externalMcpNames(this.env)).length >=
+            8
         )
           throw Error('Registry MCP 预览已失效')
         pending.mcp.push({
@@ -582,7 +835,10 @@ export class ManagedInstallations {
             !def ||
             mcpDigest(def) !== input.digest ||
             external.includes(input.name) ||
-            pending.mcp.length + external.length >= 8
+            pending.mcp.length +
+              (pending.plugins ?? []).flatMap((p) => p.mcp).length +
+              external.length >=
+              8
           )
             throw Error('MCP 可信来源、名称或容量校验失败')
           pending.mcp.push({ name: input.name, digest: input.digest })

@@ -24,6 +24,7 @@ const labels: Record<string, [string, Tone]> = {
   'run.resumed': ['恢复执行', 'neutral'],
   'run.awaiting': ['等待用户授权或回答', 'warning'],
   'run.completed': ['运行完成', 'success'],
+  'plugin.audit': ['插件尝试审计', 'neutral'],
   'run.failed': ['运行失败', 'error'],
   'run.paused': ['运行暂停', 'warning'],
   'run.completion_repair': ['发现交付缺口，启动自动补救', 'warning'],
@@ -175,6 +176,17 @@ export function timelineItem(event: RunEvent): TimelineItem {
   let [title, tone] = labels[event.type] ?? [event.type, 'neutral']
   let detail: string | undefined
   let duration: number | null | undefined
+  if (event.type === 'plugin.audit') {
+    const status = {
+      completed: '已完成',
+      awaiting: '等待授权',
+      paused: '已暂停',
+      reconcile: '待核实',
+    }[String(d.status)]
+    detail = [str(d.id), '尝试 ' + count(d.attempt), status, str(d.digest)?.slice(0, 12)]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (event.type === 'approval.decided') {
     title = d.tool === 'ask_user' ? '用户回答已记录' : d.allow === true ? '用户批准' : '用户拒绝'
     tone = d.allow === true ? 'success' : 'warning'

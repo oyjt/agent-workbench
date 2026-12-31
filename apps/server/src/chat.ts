@@ -27,7 +27,10 @@ import {
   skillRemoteSchema,
   skillReferenceSchema,
   mcpReferenceSchema,
+  pluginSourceSchema,
+  resolveSkillCommand,
 } from '@agent-workbench/protocol/search'
+import { preparePlugin } from '@agent-workbench/core/extensions/declarative'
 import { SkillSources } from '@agent-workbench/core/skills/sources'
 import { preparePackage } from '@agent-workbench/core/skills/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
@@ -559,6 +562,49 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       skillRequests--
     }
   })
+  app.post('/api/tools/installations/plugins/preview', async (c) => {
+    const input = z
+      .object({
+        source: pluginSourceSchema,
+        files: z.array(skillFileSchema).min(1).max(40).optional(),
+        session: idSchema.optional(),
+        project: z.boolean().default(false),
+      })
+      .strict()
+      .refine((v) => (v.source.kind === 'local' ? !!v.files : !v.files))
+      .parse(await c.req.json())
+    if (closing || configuring || diagnostic || skillRequests >= 2)
+      return c.json({ error: '当前无法预览插件' }, 409)
+    skillRequests++
+    try {
+      const profile = input.session ? profileFor(input.session) : undefined
+      if (
+        input.project &&
+        (!profile || profile.workspace.mode === 'off' || !profile.workspace.root)
+      )
+        throw Error('只允许已信任工作区')
+      const pack =
+        input.source.kind === 'local'
+          ? { files: input.files!, source: input.source }
+          : await skillSources.pluginFiles(
+              input.source.repository,
+              input.source.commit,
+              input.source.path,
+              c.req.raw.signal
+            )
+      return c.json(
+        await installations.previewPlugin(
+          preparePlugin(pack.files, pack.source),
+          input.project ? profile!.workspace.id : undefined,
+          (name) => catalog.hasSkill(name)
+        )
+      )
+    } catch {
+      return c.json({ error: '插件来源、声明、贡献名称或可信 MCP 校验失败；原安装未改变' }, 400)
+    } finally {
+      skillRequests--
+    }
+  })
   app.post('/api/tools/installations/change', async (c) => {
     const input = installationChangeSchema.parse(await c.req.json())
     if (closing || configuring || diagnostic || starting.size || running.size)
@@ -581,7 +627,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   })
   app.get('/api/tools/management', (c) => {
     const details = managementSelection(c.req.query('session'))
-    return c.json({ mcp: details?.mcp ?? [], skills: details?.skills ?? [] })
+    return c.json({
+      mcp: details?.mcp ?? [],
+      skills: details?.skills ?? [],
+      commands: details?.commands ?? [],
+    })
   })
   app.post('/api/tools/mcp/oauth/begin', async (c) => {
     const input = z
@@ -1218,6 +1268,31 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       }
       if (closing || configuring || diagnostic)
         return c.json({ error: '服务正在关闭或更新配置' }, 503)
+      if (body.action === 'send' && /^\/(?:skill-|plugin-)/.test(body.text)) {
+        const resolved = resolveSkillCommand(env.harness?.management.commands ?? [], body.text)
+        if (!resolved)
+          return c.json({ error: '命令不可用或缺少任务参数，请重新选择已启用命令' }, 409)
+        const references = body.skillReferences ?? []
+        if (
+          !references.some(
+            (ref) =>
+              ref.name === resolved.command.skill.name &&
+              ref.digest === resolved.command.skill.digest
+          )
+        ) {
+          if (
+            references.length +
+              (body.attachments?.length ?? 0) +
+              (body.workspaceReferences?.length ?? 0) +
+              (body.artifactReferences?.length ?? 0) +
+              (body.mcpReferences?.length ?? 0) >=
+            maxAttachments
+          )
+            return c.json({ error: '命令技能与其他引用合计最多 3 项' }, 409)
+          body.skillReferences = [...references, resolved.command.skill]
+        }
+        body.text = resolved.task
+      }
       // 发送（包括排队后的发送）前重新读取已显式选择的参考文件。
       const references = []
       if (body.action === 'send' && body.workspaceReferences?.length) {

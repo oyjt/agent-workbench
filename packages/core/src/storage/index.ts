@@ -1735,6 +1735,36 @@ export class AppStore {
       .run(run, type, now, JSON.stringify(data))
     this.db.prepare('UPDATE chat_runs SET updated=? WHERE id=?').run(now, run)
   }
+  /** 插件审计只附加脱敏事件；不修改完成状态、预算、审批、结果或 ledger。 */
+  auditPluginEnd(run: ChatRun, plugins: readonly { id: string; digest: string }[]) {
+    if (!plugins.length) return
+    this.transaction(() => {
+      const row = this.db
+        .prepare('SELECT status FROM chat_runs WHERE id=? AND attempts=?')
+        .get(run.id, run.attempts)
+      if (!row || !['completed', 'awaiting', 'paused', 'reconcile'].includes(String(row.status)))
+        return
+      const insert = this.db.prepare(
+        'INSERT INTO run_events(run,type,created,data) VALUES (?,?,?,?)'
+      )
+      for (const plugin of plugins.slice(0, 8)) {
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM run_events WHERE run=? AND type='plugin.audit' AND json_extract(data,'$.id')=? AND json_extract(data,'$.digest')=? AND json_extract(data,'$.attempt')=?"
+            )
+            .get(run.id, plugin.id, plugin.digest, run.attempts)
+        )
+          continue
+        insert.run(
+          run.id,
+          'plugin.audit',
+          Date.now(),
+          JSON.stringify({ ...plugin, attempt: run.attempts, status: String(row.status) })
+        )
+      }
+    })
+  }
   modelIntent(run: ChatRun, callId: string, calls: { id: string; tool: string; hash: string }[]) {
     this.transaction(() => {
       this.ownAttempt(run)

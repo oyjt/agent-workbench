@@ -57,7 +57,7 @@ export function ToolManager({
   const [open, setOpen] = useState(false),
     [items, setItems] = useState<ToolInfo[]>([]),
     [management, setManagement] = useState<ManagementInfo>({ mcp: [], skills: [] }),
-    [tab, setTab] = useState<'tools' | 'mcp' | 'skills'>('tools'),
+    [tab, setTab] = useState<'tools' | 'mcp' | 'skills' | 'plugins'>('tools'),
     [results, setResults] = useState<Record<string, McpTestResult>>({}),
     [testing, setTesting] = useState(''),
     [preview, setPreview] = useState<{ name: string; content: string }>(),
@@ -188,6 +188,7 @@ export function ToolManager({
             <TabsTrigger value="tools">工具</TabsTrigger>
             <TabsTrigger value="mcp">MCP</TabsTrigger>
             <TabsTrigger value="skills">Skills</TabsTrigger>
+            <TabsTrigger value="plugins">Plugins</TabsTrigger>
           </TabsList>
           {error && (
             <p role="alert" className="text-sm text-destructive">
@@ -215,6 +216,9 @@ export function ToolManager({
                 <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
               </div>
             ))}
+          </TabsContent>
+          <TabsContent value="plugins" className="space-y-3 text-sm">
+            <ToolInstallations kind="plugin" session={session} />
           </TabsContent>
           <TabsContent value="mcp" className="space-y-3 text-sm">
             <ToolInstallations kind="mcp" session={session} />

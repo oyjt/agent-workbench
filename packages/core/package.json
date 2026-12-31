@@ -50,6 +50,7 @@
     "./config/managed-tools": "./src/config/managed-tools.ts",
     "./config/workspaces": "./src/config/workspaces.ts",
     "./extensions/index": "./src/extensions/index.ts",
+    "./extensions/declarative": "./src/extensions/declarative.ts",
     "./mcp/index": "./src/mcp/index.ts",
     "./mcp/registry": "./src/mcp/registry.ts",
     "./policy/index": "./src/policy/index.ts",

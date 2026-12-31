@@ -1,4 +1,4 @@
-import type { SkillReference } from '@agent-workbench/protocol/search'
+import { resolveSkillCommand, type SkillReference } from '@agent-workbench/protocol/search'
 import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
 import { loadContextSettings, saveContextSettings } from '@agent-workbench/core/config/context'
 import { metricConfig } from '@agent-workbench/core/agent/metrics'
@@ -43,7 +43,7 @@ import { actualUser } from '@agent-workbench/core/storage/history-projection'
 import { sessionScope, modelBinding } from '@agent-workbench/core/storage/scope'
 
 const help =
-  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /restore-context 使用完整历史 · /auto-compact on|off 自动压缩设置 · /skill [名称 任务] 技能 · /resume 恢复 · /abandon 放弃'
+  'Agent Workbench\n用法：pnpm chat [--session ID] [--profile ID] [--workspace ID] [--prompt "问题" | --resume | --history]\n交互命令：/exit 退出 · /new 新会话 · /history 历史 · /usage 用量 · /models 模型 · /plan 计划 · /runs 运行 · /jobs 后台任务 · /cancel-job ID 停止命令 · /compact 压缩 · /restore-context 使用完整历史 · /auto-compact on|off 自动压缩设置 · /skill [名称 任务] 技能 · /commands 查看技能及插件命令 · /命令 任务 · /resume 恢复 · /abandon 放弃'
 type Decision = (request: Approval, signal: AbortSignal) => Promise<boolean | { answer: string }>
 function emit(part: TextStreamPart<ToolSet>) {
   if (part.type === 'text-delta') stdout.write(part.text.replaceAll('\x1b', ''))
@@ -156,6 +156,15 @@ async function main() {
   }
   let active: AbortController | undefined
   async function drive(input: string | undefined, ask?: Decision, skill?: SkillReference) {
+    if (input !== undefined && !skill && /^\/(?:skill-|plugin-)/.test(input)) {
+      const selected = resolveSkillCommand(environment.harness.management.commands, input)
+      if (!selected) {
+        console.error('命令不可用或缺少任务参数；请 /commands 查看')
+        return false
+      }
+      skill = selected.command.skill
+      input = selected.task
+    }
     if (input !== undefined && (!input.trim() || input.length > 32_000)) {
       console.error('请输入 1–32000 字符的消息')
       return false
@@ -456,6 +465,9 @@ async function main() {
             resolvePreset(runtimeEnv.AGENT_PRESET).id
           )
           console.log('新会话：' + session)
+        } else if (input === '/commands') {
+          for (const command of environment.harness.management.commands)
+            console.log('/' + command.id + ' 任务 · ' + command.description.replaceAll('\x1b', ''))
         } else if (input === '/skill') {
           for (const skill of environment.harness.management.skills.filter(
             (s) => s.valid && s.digest

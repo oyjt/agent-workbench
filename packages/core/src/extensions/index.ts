@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto'
 import { abortable } from '../agent/abortable.ts'
 import type { ContextSection, PromptSection } from '../agent/prompt.ts'
 import { parseCustomTheme, type Theme } from '@agent-workbench/protocol/theme'
+import { pluginCommandId, type DeclarativePlugin } from './declarative.ts'
+import type { SkillInfo, SkillCommand } from '@agent-workbench/protocol/search'
 import { addTools, runToolDescriptions } from '../tools/catalog.ts'
 
 const identifier = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
@@ -44,6 +46,12 @@ const reserved = new Set([
   'models',
   'cancel-job',
   'auto-compact',
+  'commands',
+  'skill',
+  'files',
+  'tools',
+  'memory',
+  'settings',
   'restore-context',
 ])
 const lifecycle = z.enum(['run:start', 'run:step', 'run:end', 'close'])
@@ -129,6 +137,7 @@ export class ExtensionRegistry {
   private readonly hooks = new Map<Lifecycle, Hook[]>()
   private readonly toolOwners = new Map<string, string>()
   private readonly ids = new Set<string>()
+  private readonly declared: DeclarativePlugin[] = []
   private sealed = false
   private adding?: Promise<void>
   private closing?: Promise<void>
@@ -301,6 +310,63 @@ export class ExtensionRegistry {
       accepting = false
     }
   }
+  /** 数据声明只公开已冻结的贡献，不运行插件模块或回调。 */
+  declare(plugin: DeclarativePlugin) {
+    const id = plugin.manifest.id
+    if (this.sealed || this.ids.has(id)) throw Error('扩展 ID 冲突：' + id)
+    const commands = plugin.manifest.commands.map((c) => pluginCommandId(id, c.name))
+    if (
+      commands.some(
+        (name) =>
+          reserved.has(name) ||
+          this.commands.has(name) ||
+          Object.hasOwn(this.tools, name) ||
+          this.declared.some((p) =>
+            p.manifest.commands.some((c) => pluginCommandId(p.manifest.id, c.name) === name)
+          )
+      )
+    )
+      throw Error('插件命令名称冲突')
+    this.ids.add(id)
+    this.declared.push(plugin)
+    this.fingerprints.push(id + ':' + plugin.digest)
+  }
+  skillCommands(skills: readonly SkillInfo[]): SkillCommand[] {
+    const allowed = skills.filter((s) => s.valid && s.manualAllowed && s.digest)
+    const commands: SkillCommand[] = allowed.map((s) => ({
+      id: 'skill-' + s.name,
+      description: s.description ?? s.name,
+      skill: { name: s.name, digest: s.digest! },
+    }))
+    for (const p of this.declared)
+      for (const c of p.manifest.commands) {
+        const found = allowed.find((s) => s.name === c.skill && s.plugin === p.manifest.id)
+        if (found)
+          commands.push({
+            id: pluginCommandId(p.manifest.id, c.name),
+            description: c.description,
+            skill: { name: found.name, digest: found.digest! },
+            plugin: p.manifest.id,
+          })
+      }
+    const names = new Set<string>()
+    for (const command of commands) {
+      if (
+        reserved.has(command.id) ||
+        this.commands.has(command.id) ||
+        Object.hasOwn(this.tools, command.id) ||
+        names.has(command.id)
+      )
+        throw Error('技能或插件命令名称冲突：' + command.id)
+      names.add(command.id)
+    }
+    return commands
+  }
+  auditPlugins() {
+    return this.declared
+      .filter((p) => p.manifest.hooks.length)
+      .map((p) => ({ id: p.manifest.id, digest: p.digest }))
+  }
   seal() {
     if (this.adding || this.closing) throw Error('扩展正在注册或关闭')
     this.sealed = true
@@ -368,10 +434,14 @@ const moduleSchema = z.object({
   setup: z.custom<WorkbenchExtension['setup']>((v) => typeof v === 'function'),
 })
 export async function loadExtensions(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  declarative: readonly DeclarativePlugin[] = []
 ): Promise<ExtensionRegistry> {
   const registry = new ExtensionRegistry()
-  if (!env.AGENT_EXTENSIONS) return registry.seal()
+  if (!env.AGENT_EXTENSIONS) {
+    for (const plugin of declarative) registry.declare(plugin)
+    return registry.seal()
+  }
   // 明确的本地信任边界，不扫描项目、不远程安装、不是 sandbox。
   if (env.AGENT_TRUST_LOCAL_EXTENSIONS !== '1')
     throw Error('本地扩展享有宿主进程权限，须显式设置 AGENT_TRUST_LOCAL_EXTENSIONS=1')
@@ -405,6 +475,7 @@ export async function loadExtensions(
       )
         throw Error('扩展入口在加载时已变化')
     }
+    for (const plugin of declarative) registry.declare(plugin)
     return registry.seal()
   } catch (error) {
     await registry.close()

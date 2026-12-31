@@ -11,7 +11,7 @@
 
 ## 研究与验收
 
-- [扩展体系 A：来源、注册与执行安全](research/extension-system-a.md) · [B：Agent Skills 与受控包安装](research/extension-system-b.md) · [C：MCP 引用、Registry 与 OAuth](research/extension-system-c.md)
+- [扩展体系 A：来源、注册与执行安全](research/extension-system-a.md) · [B：Agent Skills 与受控包安装](research/extension-system-b.md) · [C：MCP 引用、Registry 与 OAuth](research/extension-system-c.md) · [D：声明式插件、命令与本地审计](research/extension-system-d.md)
 
 - [已完成 Run 快照共享提案与独立 PoC](performance/run-snapshot-proposal.md)（仅设计，未变更生产存储）
 

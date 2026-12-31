@@ -35,3 +35,30 @@ AGENT_EXTENSIONS='["/path/to/your-extension.ts"]'
 - `api.signal` 与上下文、命令回调的 `ctx.signal` 用于协作取消。单次本地模块导入/setup 及整次上下文收集、单条显式 CLI 扩展命令默认等待至多 5 秒；上下文失败不保存部分数据、不创建新 Run；命令只在当前冻结配置有效且会话 idle 时受显式用户触发。已登记 close 回调各有 1 秒等待上限，独立收尾、幂等关闭，某一项失败不会阻止其他清理。同步阻塞、失控工作线程、模块顶层副作用或传递依赖仍属于受信任宿主代码责任，不是安全隔离或 exactly-once 保证。
 - 工具目录由实际 SDK 定义投影，包含来源、结构化 Schema 和可用状态。普通注册、探测后关闭的 MCP、Run 才绑定的工具、原生 Provider 工具、Provider 请求参数及未启用项分别显示；目录出现不表示已执行或已授权。Schema 不输出默认值、示例、任意 URL/扩展属性，动态定义不伪造 Schema。权限由既有 Policy/SDK/Run guard 检查，普通对话、子任务、续接、搜索模式仍限制真实可用工具。
 - MCP 全名称发生歧义（例如 `a_b` / `inspect` 与 `a` / `b_inspect`）时双方不注册，独立健康节点仍可用；受管集合按原规则拒绝整批激活。真实 MCP 归属、受信任扩展入口路径及内容摘要、Skills 实际目录来源加入冻结 scope，重启/运行连接发现变化时不复用旧审批。可能造成旧有相关会话仅可读取；不会删除或迁移数据，也不跳过未确定副作用。受管 desired 和 active 仍分别管理，经确认暂存后重启才激活。
+
+### 声明式插件（扩展体系 D）
+
+面向非宿主代码的插件使用独立的 `plugin.json` v1。通过工具管理 → Plugins 选择完整本地目录，或输入公开 GitHub 仓库、固定的 40 位 commit SHA 和相对目录。示例（`skills/review/SKILL.md` 的 name 必须为 review）：
+
+```json
+{
+  "id": "quality",
+  "version": "1.0.0",
+  "description": "质量审查",
+  "compatibility": "1",
+  "permissions": ["skills:read", "mcp:request", "run:audit"],
+  "skills": ["skills/review"],
+  "mcp": ["trusted-review"],
+  "commands": [
+    { "name": "review", "description": "审查改动", "skill": "review" }
+  ],
+  "hooks": [{ "event": "run:end", "action": "audit" }]
+}
+```
+
+- 权限是**意图**，不能修改 Policy。声明中 MCP 只能引用管理员明确配置在 `AGENT_MCP_INSTALL_FILE` 的实际可信实例名称（例如已安装绝对路径 stdio 程序或可信 HTTPS 服务，不允许插件提供命令、OAuth、环境变量或 URL）。安装/更新/重新启用时需单独确认固定 MCP 配置摘要；仅重启后尝试真实连接，工具调用仍按原审批机制执行。
+- 支持全局及显式已信任的当前项目范围；仅在匹配的冻结会话中生效。启用、禁用、更新或卸载使用既有受管清单事务，操作前展示来源、版本、摘要、文件和技能原文。重启前仍以 active 快照为准；无效更新不覆盖原版本，失败激活不部分注册。
+- CLI 用 `/commands` 查看当前可用命令，`/plugin-quality-review 请审查改动` 或 `/skill-review 请审查改动` 调用；Web 输入斜杠后开始键入名称以搜索，可键盘选择技能引用后输入任务，也可发送完整指令和参数。参数仅为普通文本，走已有技能快照与模型请求；不执行脚本，不提升权限。UI 原有本地指令仍保留。
+- 唯一声明式 Hook 为 `run:end` → 本地 SQLite 审计事件 `plugin.audit`。实际已提交的尝试状态、插件 ID、版本摘要、尝试次数各一次，不读取正文/机密，不写外部地址，不改变运行完成、审批、预算、ledger。写入失败只安全记录告警；不调用不可信回调。若进程在运行提交后、审计附加前退出，审计可能缺失，不提供 exactly-once 通知承诺。暂停/等待审批也视为该次尝试结束。
+- 包采用 Skills 已有 UTF-8、路径、凭据、大小和 Git blob 校验，禁止根目录未声明文件及代码入口。不解压、不自动导入 JavaScript/TypeScript、不执行第三方包内脚本、不运行 npm/npx。技能内其他文件仍按 B 的惰性快照规则保存。
+- 可信宿主代码扩展仍用前节方式显式配置。不支持任意第三方 Hook、外发通知、权限授予、任意指令执行、插件 SDK 或插件商店；不存在手动注册第二套 Runtime。
