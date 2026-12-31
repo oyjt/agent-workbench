@@ -57,15 +57,16 @@ test('斜杠打开设置、工作区/压缩确认等本地界面，不调用模�
   })
   await prompt.fill('/')
   const commands = page.getByRole('listbox', { name: '指令建议' })
-  await expect(commands.getByRole('option')).toHaveCount(7)
-  await expect(commands.getByRole('option').filter({ hasText: '/skill' })).toHaveCount(1)
+  await expect(commands.getByRole('option', { name: /skill-browser-skill/ })).toBeVisible()
+  await expect(commands.getByRole('option', { name: /^\/skill\s+引用技能/ })).toBeVisible()
+  await expect(commands.getByRole('option', { name: /^\/settings/ })).toBeVisible()
   await shot(page, 'composer-command')
   await prompt.press('Escape')
   await expect(commands).toHaveCount(0)
   await expect(prompt).toHaveValue('/')
   await prompt.fill('/skill')
   await prompt.press('Enter')
-  await expect(page.getByRole('dialog', { name: '工具管理' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '扩展管理' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Skills', exact: true })).toHaveAttribute(
     'data-state',
     'active'

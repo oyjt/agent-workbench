@@ -2178,6 +2178,10 @@ function App() {
             (s) => !Object.hasOwn(sessionActivity.pulse?.sessions ?? {}, s.id)
           )
         }
+        onExtensions={() => {
+          setSidebar(false)
+          setExtension({ kind: 'tools', seq: Date.now() })
+        }}
         footer={
           <ThemeManager
             extensionThemes={listing?.harness?.themes}

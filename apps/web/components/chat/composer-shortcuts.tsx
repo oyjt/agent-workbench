@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ManagementInfo, SkillInfo } from '@agent-workbench/protocol/search'
-import { FileText, LoaderCircle } from 'lucide-react'
+import { FileText, LoaderCircle, Package, Blocks, Terminal } from 'lucide-react'
 import type {
   WorkspaceFilePreview,
   WorkspaceFileSuggestions,
@@ -56,6 +56,7 @@ export function useComposerShortcuts({
   const selection = useRef<AbortController | undefined>(undefined)
   const latest = useRef({ key, session, disabled, composing, workspaceAvailable })
   latest.current = { key, session, disabled, composing, workspaceAvailable }
+  const [commandsError, setCommandsError] = useState(false)
   const [extensionCommands, setExtensionCommands] = useState<{
     session?: string
     details: ManagementInfo
@@ -65,6 +66,7 @@ export function useComposerShortcuts({
     if (!commandOpen) return
     const abort = new AbortController()
     setExtensionCommands(undefined)
+    setCommandsError(false)
     void api<ManagementInfo>(
       '/api/tools/management' + (session ? '?session=' + encodeURIComponent(session) : ''),
       undefined,
@@ -73,7 +75,9 @@ export function useComposerShortcuts({
       .then((details) => {
         if (!abort.signal.aborted) setExtensionCommands({ session, details })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!abort.signal.aborted) setCommandsError(true)
+      })
     return () => abort.abort()
   }, [session, commandOpen])
   const extra =
@@ -86,12 +90,17 @@ export function useComposerShortcuts({
       : []
   const commands = [
     ...builtins.map((command) => ({ ...command, builtin: command.id })),
-    ...(token?.kind === 'command' && token.query.length > 0
+    ...(token?.kind === 'command'
       ? (extra?.commands ?? [])
-          .filter((command) => command.id.startsWith(token.query))
+          .filter(
+            (command) =>
+              command.id.includes(token.query) ||
+              command.description.toLowerCase().includes(token.query)
+          )
           .map((command) => ({
             id: command.id,
             title: command.plugin ? '插件命令' : '技能命令',
+            plugin: command.plugin,
             description: command.description + ' · 选中后填写任务',
             skill: extra?.skills.find(
               (s) =>
@@ -115,6 +124,10 @@ export function useComposerShortcuts({
   const options = token?.kind === 'mention' ? paths : commands.map((command) => command.id)
   const index = Math.min(active, Math.max(0, options.length - 1))
   const loading = mention && search?.key !== key
+  useEffect(() => {
+    if (visible)
+      document.getElementById('composer-shortcut-' + index)?.scrollIntoView({ block: 'nearest' })
+  }, [visible, index])
   function cancelSelection() {
     selection.current?.abort()
     selection.current = undefined
@@ -240,7 +253,7 @@ export function useComposerShortcuts({
       >
         <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
           <span>{mention ? '引用工作区文件' : '快捷指令'}</span>
-          <span>{mention ? '当前工作区' : '本地工作台操作'}</span>
+          <span>{mention ? '当前工作区' : '工作台 · 技能 · 插件'}</span>
         </div>
         <div
           id="composer-shortcut-options"
@@ -260,11 +273,19 @@ export function useComposerShortcuts({
               onMouseEnter={() => setActive(i)}
               onClick={() => void choose(i)}
               className={
-                'flex w-full items-center gap-2 text-left rounded-md px-2 py-2 text-sm ' +
+                'flex w-full items-center gap-2 text-left rounded-md px-2 py-2 text-sm max-sm:min-h-11 ' +
                 (i === index ? 'bg-accent' : 'hover:bg-muted')
               }
             >
-              {mention && <FileText size={15} className="shrink-0" />}
+              {mention ? (
+                <FileText size={15} className="shrink-0" />
+              ) : 'builtin' in commands[i] ? (
+                <Terminal size={15} className="shrink-0" />
+              ) : commands[i].plugin ? (
+                <Blocks size={15} className="shrink-0" />
+              ) : (
+                <Package size={15} className="shrink-0" />
+              )}
               <span className="min-w-0 flex-1">
                 <span className="block truncate">
                   {mention ? option.split('/').at(-1) : '/' + option + '　' + commands[i].title}
@@ -287,6 +308,11 @@ export function useComposerShortcuts({
         )}
         {!loading && !selecting && mention && !paths.length && (
           <p className="p-2 text-xs text-muted-foreground">{search?.error ?? '暂无可匹配文件'}</p>
+        )}
+        {!mention && commandsError && (
+          <p role="status" className="p-2 text-xs text-muted-foreground">
+            无法读取扩展命令。内置指令仍可用。
+          </p>
         )}
         {selectError && (
           <p role="alert" className="p-2 text-xs text-destructive">

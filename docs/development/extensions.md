@@ -1,13 +1,13 @@
 # 本地扩展
 
-扩展是用户明确授予的受信任本地代码。官方 AI SDK Tool 和实际 Runtime 复用，不创建第二套插件执行引擎。配置：
+宿主代码扩展是用户明确授予的受信任本地代码。官方 AI SDK Tool 和实际 Runtime 复用，不创建第二套插件执行引擎。配置：
 
 ```dotenv
 AGENT_TRUST_LOCAL_EXTENSIONS=1
 AGENT_EXTENSIONS='["/path/to/your-extension.ts"]'
 ```
 
-使用 `defineExtension({ id, setup(api) { ... } })` 注册功能。扩展文件必须位于用户明确选择的本地路径，不扫描任意项目、不安装第三方远程插件。
+使用 `defineExtension({ id, setup(api) { ... } })` 注册功能。扩展文件必须位于用户明确选择的本地路径，不扫描任意项目、不安装或执行远端宿主代码扩展。以下声明式插件属于另一类只读数据包，经用户确认可从固定 GitHub 版本导入。
 
 | API | 职责 |
 |---|---|
@@ -38,7 +38,7 @@ AGENT_EXTENSIONS='["/path/to/your-extension.ts"]'
 
 ### 声明式插件（扩展体系 D）
 
-面向非宿主代码的插件使用独立的 `plugin.json` v1。通过工具管理 → Plugins 选择完整本地目录，或输入公开 GitHub 仓库、固定的 40 位 commit SHA 和相对目录。示例（`skills/review/SKILL.md` 的 name 必须为 review）：
+面向非宿主代码的插件使用独立的 `plugin.json` v1。通过扩展管理 → Plugins → 发现 选择完整本地目录，或输入公开 GitHub 仓库、固定的 40 位 commit SHA 和相对目录。示例（`skills/review/SKILL.md` 的 name 必须为 review）：
 
 ```json
 {

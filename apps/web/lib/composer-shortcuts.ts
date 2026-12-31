@@ -28,6 +28,6 @@ export const shortcutCommands = [
   { id: 'settings', title: '设置', description: '打开工作台设置' },
   { id: 'memory', title: '记忆', description: '打开已保存记忆' },
   { id: 'skill', title: '引用技能', description: '选择已确认的技能版本' },
-  { id: 'tools', title: '工具管理', description: '查看当前工具与权限' },
+  { id: 'tools', title: '扩展管理', description: '管理 Skills、MCP、插件与当前工具权限' },
 ] as const
 export type ShortcutCommand = (typeof shortcutCommands)[number]['id']
