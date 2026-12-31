@@ -203,7 +203,7 @@ async function metric(page: Page, id: string, latest: string, query: string, tit
   const searchFrom = requests.length
   const searchStarted = performance.now()
   await page.keyboard.press('Control+k')
-  await page.getByRole('textbox', { name: '搜索会话' }).fill(query)
+  await page.getByRole('combobox', { name: '搜索会话' }).fill(query)
   const option = page.getByRole('option', { name: title, exact: true })
   await option.locator('mark').waitFor()
   const searchResultMs = round(performance.now() - searchStarted)
