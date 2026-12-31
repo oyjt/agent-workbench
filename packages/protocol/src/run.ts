@@ -205,6 +205,7 @@ export const deliveryRequirementSchema = z
     category: z.enum(['webpage', 'document', 'code', 'online']),
     format: z.enum(['pdf', 'docx', 'xlsx', 'md']).optional(),
     testRequired: z.boolean().optional(),
+    originalRequired: z.boolean().optional(),
     targetHashes: z
       .array(z.string().regex(/^[a-f0-9]{64}$/))
       .max(8)
@@ -219,6 +220,8 @@ export const deliveryCheckSchema = z
     category: deliveryRequirementSchema.shape.category,
     outcome: z.enum(['verified', 'missing', 'blocked']),
     kind: z.enum(['artifact', 'workspace', 'source']).optional(),
+    // 仅表示原生检索/引用或已观察的真实正文读取，不能自动证明事实真值。
+    sourceEvidence: z.enum(['source', 'citation', 'body']).optional(),
     artifactId: z.string().min(1).max(128).optional(),
   })
   .strict()

@@ -1,6 +1,7 @@
 import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
+import { mkdirSync } from 'node:fs'
 test('联网模式默认无反复审批、工具目录及来源刷新恢复', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled({ timeout: 30000 })
@@ -58,6 +59,27 @@ test('联网模式默认无反复审批、工具目录及来源刷新恢复', as
     'href',
     'https://example.com/source'
   )
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  await expect(page.getByLabel('交付检查结果')).toContainText('供应商引用关联；原文未核实')
+  await page.getByRole('button', { name: '关闭运行详情' }).click()
+  await page
+    .getByRole('textbox', { name: '输入消息' })
+    .fill('联网核实小米汽车真实事实并注明原文证据')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  await page.reload()
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  await page.getByRole('button', { name: '运行详情', exact: true }).click()
+  await expect(page.getByLabel('交付检查结果')).toContainText('供应商引用关联；原文未核实')
+  await expect(page.getByLabel('交付检查结果')).toContainText('交付受阻')
+  if (process.env.AW_SCREENSHOTS) {
+    mkdirSync(process.env.AW_SCREENSHOTS, { recursive: true })
+    await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/source-evidence-paused.png' })
+  }
+  await page.getByRole('button', { name: '关闭运行详情' }).click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
   await chooseOption(page.getByRole('combobox', { name: '联网搜索模式' }), 'off')
   await page.getByRole('textbox', { name: '输入消息' }).fill('联网检索但关闭')
   await page.getByRole('button', { name: '发送消息' }).click()

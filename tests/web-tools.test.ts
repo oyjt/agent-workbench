@@ -28,6 +28,7 @@ import {
   publicUrl,
 } from '@agent-workbench/core/tools/web-fetch'
 import { searchSettingsSchema } from '@agent-workbench/protocol/search'
+import { startWebModel } from './fixtures/web-model.ts'
 
 const reportedSource = {
   url: 'https://example.com/article',
@@ -1065,3 +1066,99 @@ it('真实 HTML Worker 受并发限制，取消、超时后实际退出并释放
     ])
   ).resolves.toMatchObject([{ content: '恢复成功' }, { content: '恢复成功' }])
 }, 15000)
+
+it('真实 Responses SDK：引用关联并非原文读取，普通搜索与核实需求分别验收', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-source-evidence-'))
+  const provider = await startWebModel(),
+    store = new AppStore()
+  const env = await openEnvironment({ AGENT_DATA_DIR: dir, AGENT_SEARCH_PROVIDER: 'native' })
+  try {
+    const config = {
+      provider: 'openai-responses' as const,
+      model: 'gpt-5',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    }
+    for (const [i, question] of [
+      '联网搜索小米汽车公开来源',
+      '联网核实小米汽车真实事实并注明原文证据',
+      '读取 https://example.com/source 原文并核实',
+      '联网搜索软件验证机制',
+    ].entries()) {
+      const session = 'evidence' + i
+      store.ensureSession(session, 'scope')
+      const run = store.start(session, question, undefined, 'on', { chatMode: 'agent' })
+      const result = await streamChat(
+        store,
+        run,
+        createModel(config),
+        env,
+        64000,
+        () => {},
+        undefined,
+        { modelConfig: config }
+      )
+      const ordinary = i === 0 || i === 3
+      expect(result.status).toBe(ordinary ? 'completed' : 'paused')
+      const delivery = store.listRuns(session)[0].delivery
+      expect(delivery).toMatchObject({
+        category: 'online',
+        outcome: ordinary ? 'verified' : 'blocked',
+        sourceEvidence: 'citation',
+      })
+      expect(store.webRunSources(run.id)).toHaveLength(2)
+      expect(store.events(session, run.id).some((e) => e.type === 'web.citation')).toBe(true)
+      expect(store.events(session, run.id).some((e) => e.type === 'tool.execution.started')).toBe(
+        false
+      )
+      expect(store.modelCalls(session)).toHaveLength(1)
+    }
+  } finally {
+    store.close()
+    await env.close()
+    await provider.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('仅来源候选可供搜索，关闭联网的偶然来源不能使执行需求完成', async () => {
+  const env = await openEnvironment({})
+  const store = new AppStore()
+  try {
+    for (const mode of ['on', 'off'] as const) {
+      store.ensureSession(mode, 'scope')
+      const run = store.start(mode, '联网搜索公开来源', undefined, mode)
+      const model = new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: 'source',
+                sourceType: 'url',
+                id: 'candidate',
+                url: reportedSource.url,
+                title: reportedSource.title,
+              },
+              { type: 'text-start', id: 'text' },
+              { type: 'text-delta', id: 'text', delta: '已提供来源' },
+              { type: 'text-end', id: 'text' },
+              finish,
+            ],
+          }),
+        }),
+      })
+      const result = await streamChat(store, run, model, env, 64000, () => {})
+      expect(result.status).toBe(mode === 'on' ? 'completed' : 'paused')
+      expect(store.listRuns(mode)[0].delivery).toMatchObject({
+        category: 'online',
+        sourceEvidence: 'source',
+        outcome: mode === 'on' ? 'verified' : 'blocked',
+      })
+      expect(store.webRunSources(run.id)).toHaveLength(1)
+      expect(store.modelCalls(mode)).toHaveLength(1)
+    }
+  } finally {
+    store.close()
+    await env.close()
+  }
+})
