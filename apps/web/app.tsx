@@ -2732,7 +2732,7 @@ function App() {
                     读取附件…
                   </p>
                 )}
-                <div className="mt-1 flex items-center justify-between gap-2 px-1">
+                <div className="mt-auto flex items-center justify-between gap-2 px-1 pt-1">
                   <div className="aw-composer-toolbar flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
                       disabled={inputDisabled || attachmentBusy}
