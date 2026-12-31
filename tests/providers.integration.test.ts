@@ -2,7 +2,10 @@ import { expect, it } from 'vitest'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
-import { generateText, streamText } from 'ai'
+import { generateText, streamText, tool } from 'ai'
+import { z } from 'zod'
+import { AppStore } from '@agent-workbench/core/storage/index'
+import { streamChat } from '@agent-workbench/core/agent/chat'
 import { createAgent } from '@agent-workbench/core/agent/index'
 import { createModel } from '@agent-workbench/core/providers/index'
 it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与流式输出，不经 Gateway', async () => {
@@ -119,5 +122,178 @@ it('实际本地 HTTP：OpenAI Chat、Anthropic Messages、兼容 Base URL 与�
   } finally {
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+// 原始协议帧由本地 HTTP 提供，SDK 解析、实际 Agent 与 SQLite 处理；不是模拟 SDK 回调。
+it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数/失败终态不执行', async () => {
+  for (const kind of ['google', 'responses', 'responses-failed'] as const) {
+    const requests: Record<string, unknown>[] = []
+    const callId = kind === 'google' ? 'call_google_fixture' : 'call_opaque_fixture'
+    const server = createServer(async (req, res) => {
+      const buffers: Buffer[] = []
+      for await (const part of req) buffers.push(Buffer.from(part))
+      requests.push(JSON.parse(Buffer.concat(buffers).toString()))
+      const first = requests.length === 1
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const event = (value: unknown) => res.write('data: ' + JSON.stringify(value) + '\n\n')
+      if (kind === 'google') {
+        const candidate = (parts: unknown[], finishReason?: string) => ({
+          candidates: [{ index: 0, content: { role: 'model', parts }, finishReason }],
+          ...(finishReason
+            ? {
+                usageMetadata: {
+                  promptTokenCount: 8,
+                  candidatesTokenCount: 3,
+                  thoughtsTokenCount: 1,
+                  totalTokenCount: 12,
+                },
+              }
+            : {}),
+        })
+        if (first) {
+          event(candidate([{ text: '核对工具输入', thought: true }]))
+          event(
+            candidate(
+              [
+                {
+                  functionCall: { id: callId, name: 'current_time', args: { value: 'fixture' } },
+                  thoughtSignature: 'Zml4dHVyZQ==',
+                },
+              ],
+              'STOP'
+            )
+          )
+        } else event(candidate([{ text: '工具结果确认' }], 'STOP'))
+      } else {
+        const response = { id: `resp_${requests.length}`, model: 'gpt-5', created_at: 1 }
+        const item = {
+          type: 'function_call',
+          id: 'fc_fixture',
+          call_id: callId,
+          name: 'current_time',
+          arguments: '',
+        }
+        const index = { item_id: item.id, output_index: 0 }
+        const usage = {
+          input_tokens: 8,
+          output_tokens: 4,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 1 },
+        }
+        let sequence_number = 0
+        const frame = (value: object) => event({ ...value, sequence_number: sequence_number++ })
+        frame({ type: 'response.created', response })
+        if (first) {
+          frame({ type: 'response.output_item.added', output_index: 0, item })
+          frame({ type: 'response.function_call_arguments.delta', ...index, delta: '{"value":' })
+          if (kind === 'responses-failed') {
+            frame({
+              type: 'response.failed',
+              response: {
+                ...response,
+                error: { code: 'server_error', message: 'FIXTURE_PRIVATE_ERROR' },
+                usage: null,
+              },
+            })
+          } else {
+            frame({ type: 'response.function_call_arguments.delta', ...index, delta: '"fixture"}' })
+            frame({
+              type: 'response.function_call_arguments.done',
+              ...index,
+              arguments: '{"value":"fixture"}',
+            })
+            frame({
+              type: 'response.output_item.done',
+              output_index: 0,
+              item: { ...item, arguments: '{"value":"fixture"}', status: 'completed' },
+            })
+            frame({ type: 'response.completed', response: { ...response, usage } })
+          }
+        } else {
+          const message = {
+            type: 'message',
+            id: 'msg_fixture',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '工具结果确认', annotations: [] }],
+          }
+          const textIndex = { item_id: message.id, output_index: 0, content_index: 0 }
+          frame({
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: { ...message, content: [] },
+          })
+          frame({
+            type: 'response.content_part.added',
+            ...textIndex,
+            part: { type: 'output_text', text: '', annotations: [] },
+          })
+          frame({ type: 'response.output_text.delta', ...textIndex, delta: '工具结果确认' })
+          frame({ type: 'response.output_text.done', ...textIndex, text: '工具结果确认' })
+          frame({ type: 'response.output_item.done', output_index: 0, item: message })
+          frame({ type: 'response.completed', response: { ...response, usage } })
+        }
+      }
+      res.end()
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const store = new AppStore()
+    let executions = 0
+    try {
+      const config = {
+        provider: kind === 'google' ? ('google' as const) : ('openai-responses' as const),
+        baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+        apiKey: 'fixture',
+        model: kind === 'google' ? 'gemini-2.5-flash' : 'gpt-5',
+      }
+      store.ensureSession('wire', 'scope')
+      const run = store.start('wire', '检查实际工具', undefined, 'off')
+      const result = await streamChat(
+        store,
+        run,
+        createModel(config),
+        {
+          tools: {
+            current_time: tool({
+              description: '只读合成工具',
+              inputSchema: z.object({ value: z.literal('fixture') }).strict(),
+              execute: ({ value }) => {
+                executions++
+                return value + '-result'
+              },
+            }),
+          },
+          policy: {},
+          close: async () => {},
+        },
+        64000,
+        () => {},
+        undefined,
+        { modelConfig: config }
+      )
+      if (kind === 'responses-failed') {
+        expect(result.status).toBe('paused')
+        expect(requests).toHaveLength(1)
+        expect(executions).toBe(0)
+        expect(store.events('wire', run.id).some((e) => e.type === 'run.completed')).toBe(false)
+        expect(JSON.stringify(store.events('wire', run.id))).not.toContain('FIXTURE_PRIVATE_ERROR')
+      } else {
+        expect(result.status, JSON.stringify(store.events('wire', run.id))).toBe('completed')
+        expect(requests).toHaveLength(2)
+        expect(executions).toBe(1)
+        expect(store.modelCalls('wire')).toHaveLength(2)
+        expect(store.usage('wire').turn.totals.totalTokens).toBe(24)
+        expect(JSON.stringify(requests[1])).toContain('fixture-result')
+        expect(JSON.stringify(requests[1])).toContain(callId)
+        if (kind === 'google') {
+          expect(JSON.stringify(store.history('wire'))).toContain('核对工具输入')
+          expect(JSON.stringify(requests[1])).toContain('Zml4dHVyZQ==')
+        }
+      }
+    } finally {
+      store.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   }
 })

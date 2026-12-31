@@ -88,7 +88,7 @@ test('分页长历史、稳定锚点、切换还原、搜索真实旧消息与�
   const archived = events.filter((event) => event.type === 'context.archived')
   expect(archived).toHaveLength(1)
   expect(archived[0]?.data).toMatchObject({ tool: 'read_file', bytes: expect.any(Number) })
-  expect((archived[0]?.data as { bytes: number }).bytes).toBeGreaterThan(16 * 1024)
+  expect((archived[0]!.data as { bytes: number }).bytes).toBeGreaterThan(16 * 1024)
   expect(JSON.stringify(archived)).not.toContain('真实归档尾部标记')
   await calls.locator('summary').click()
   await page.getByRole('button', { name: '运行详情', exact: true }).click()
