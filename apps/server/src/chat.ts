@@ -1073,9 +1073,19 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             return c.json({ error: '产物版本引用或附件超过安全限制，请重新选择' }, 409)
           throw error
         }
-        prepared = {
-          content,
-          context: body.chatMode === 'agent' ? await contextForTurn(store, id, env) : undefined,
+        try {
+          prepared = {
+            content,
+            context:
+              body.chatMode === 'agent'
+                ? await contextForTurn(store, id, env, c.req.raw.signal)
+                : undefined,
+          }
+        } catch {
+          return c.json(
+            { error: '本地扩展或项目上下文收集失败，未创建本轮 Run，请检查配置后重试' },
+            409
+          )
         }
       }
       // 所有异步读取和附件解析结束后，在同步事务前重新核对冻结环境。

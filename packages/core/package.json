@@ -58,6 +58,7 @@
     "./storage/memory": "./src/storage/memory.ts",
     "./storage/session-activity": "./src/storage/session-activity.ts",
     "./storage/scope": "./src/storage/scope.ts",
+    "./tools/catalog": "./src/tools/catalog.ts",
     "./tools/builtin": "./src/tools/builtin.ts",
     "./tools/effect-guard": "./src/tools/effect-guard.ts",
     "./tools/web-fetch": "./src/tools/web-fetch.ts",

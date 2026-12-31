@@ -11,6 +11,8 @@
 
 ## 研究与验收
 
+- [扩展体系 A：来源、注册与执行安全](research/extension-system-a.md)
+
 - [已完成 Run 快照共享提案与独立 PoC](performance/run-snapshot-proposal.md)（仅设计，未变更生产存储）
 
 ### Runtime Refinement

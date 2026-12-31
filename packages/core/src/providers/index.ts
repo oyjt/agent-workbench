@@ -6,6 +6,7 @@ import type { LanguageModel, ToolSet, ToolLoopAgentSettings } from 'ai'
 import type { ReasoningEffort } from '@agent-workbench/protocol/api'
 import { configSchema, type Config } from '../config/index.ts'
 import { providerFetch } from './timeouts.ts'
+import { registeredPermission, type Policy } from '../policy/index.ts'
 
 // 直接传入官方 provider 实例，避免字符串模型标识隐式走 AI Gateway。
 export function createModel(value: Config, headersMs?: number): LanguageModel {
@@ -82,6 +83,26 @@ export function dashScopeNativeSearch(config: Config | undefined) {
 }
 export function supportsNativeSearch(config: Config) {
   return dashScopeNativeSearch(config) || !!nativeSearchTool(config)
+}
+
+export function nativeSearchPermitted(policy: Policy, enabled: boolean) {
+  return enabled && registeredPermission('web_search', policy, undefined, true) === 'allow'
+}
+
+/** 启动目录和实际模型调用复用同一供应商/权限判定。
+ * 参数式原生搜索从不加入本地 ToolSet，策略为 ask 时也不得发送。
+ */
+export function nativeSearchRegistration(
+  config: Config | undefined,
+  policy: Policy,
+  enabled: boolean
+) {
+  if (!config) return undefined
+  const native = nativeSearchTool(config)
+  const parameter = !native && dashScopeNativeSearch(config)
+  if (!native && !parameter) return undefined
+  const allowed = nativeSearchPermitted(policy, enabled)
+  return { native, parameter, allowed }
 }
 
 /** 只发送已由模型目录声明的档位，避免给不支持推理控制的模型附加参数。 */

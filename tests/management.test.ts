@@ -83,3 +83,29 @@ it('Skills 真文件预览、校验、越界链接及禁止规则', async () => 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('同名同正文的 Skills 从另一个真实目录加载时，冻结来源不同且旧正文校验仍有效', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-skills-source-'))
+  try {
+    const dirs = ['one', 'two'].map((name) => join(dir, name))
+    for (const folder of dirs) {
+      await mkdir(join(folder, 'summary'), { recursive: true })
+      await writeFile(
+        join(folder, 'summary', 'SKILL.md'),
+        '---\nname: summary\ndescription: 描述\n---\n相同正文'
+      )
+    }
+    const first = await openEnvironment({ AGENT_SKILLS_DIR: dirs[0], AGENT_DATA_DIR: dir })
+    const second = await openEnvironment({ AGENT_SKILLS_DIR: dirs[1], AGENT_DATA_DIR: dir })
+    try {
+      expect(first.harness.scope).not.toBe(second.harness.scope)
+      expect(await first.harness.management.previewSkill('summary')).toBe(
+        await second.harness.management.previewSkill('summary')
+      )
+    } finally {
+      await Promise.all([first.close(), second.close()])
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

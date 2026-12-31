@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createMCPClient, type MCPClient, type ListToolsResult } from '@ai-sdk/mcp'
 import { McpCleanupError, OwnedStdioTransport } from './stdio.ts'
-import { asSchema, type ToolSet } from 'ai'
+import { type ToolSet } from 'ai'
+import { toolSchemaSummary } from '../tools/catalog.ts'
 import type { McpServerInfo } from '@agent-workbench/protocol/search'
 import { z } from 'zod'
 
@@ -149,50 +150,6 @@ async function discover(client: MCPClient, signal: AbortSignal) {
   throw new DiscoveryLimit()
 }
 
-// 仅显示实际 Schema 的结构，不下发默认值、示例、任意 URL 或扩展字段。
-function schemaStructure(value: unknown, depth = 0, budget = { nodes: 256 }): unknown {
-  if (--budget.nodes < 0) return undefined
-  if (typeof value === 'boolean') return value
-  if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 8) return undefined
-  const source = value as Record<string, unknown>,
-    result: Record<string, unknown> = Object.create(null)
-  const types = ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']
-  if (typeof source.type === 'string' && types.includes(source.type)) result.type = source.type
-  if (Array.isArray(source.type))
-    result.type = source.type.filter((x) => typeof x === 'string' && types.includes(x))
-  if (Array.isArray(source.required))
-    result.required = source.required
-      .filter((x) => typeof x === 'string' && x.length <= 128)
-      .slice(0, 64)
-  for (const key of ['properties'] as const) {
-    const fields = source[key]
-    if (key === 'properties' && fields && typeof fields === 'object' && !Array.isArray(fields))
-      result[key] = Object.fromEntries(
-        Object.entries(fields)
-          .filter(([k]) => k.length <= 128)
-          .slice(0, 64)
-          .map(([k, v]) => [k, schemaStructure(v, depth + 1, budget)])
-      )
-  }
-  for (const key of ['items', 'additionalProperties', 'not'] as const) {
-    const child = schemaStructure(source[key], depth + 1, budget)
-    if (child !== undefined) result[key] = child
-  }
-  for (const key of ['allOf', 'anyOf', 'oneOf'] as const)
-    if (Array.isArray(source[key]))
-      result[key] = source[key].slice(0, 16).map((item) => schemaStructure(item, depth + 1, budget))
-  for (const key of [
-    'minLength',
-    'maxLength',
-    'minimum',
-    'maximum',
-    'minItems',
-    'maxItems',
-  ] as const)
-    if (typeof source[key] === 'number' && Number.isFinite(source[key])) result[key] = source[key]
-  return result
-}
-
 type NodeDiscovery = {
   info: McpServerInfo
   tools: ToolSet
@@ -224,14 +181,10 @@ async function discoverNode(server: Server, metadataOnly = false): Promise<NodeD
       signal.throwIfAborted()
       const key = 'mcp_' + server.name + '_' + name
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) throw new InvalidToolName()
-      const schema = JSON.stringify(
-        schemaStructure(await asSchema(definition.inputSchema).jsonSchema),
-        null,
-        2
-      )
+      const schema = await toolSchemaSummary(definition)
       // 目录探测连接会关闭，元数据目录绝不能执行工具或把探测连接给运行会话。
       tools[key] = metadataOnly ? { ...definition, execute: undefined } : definition
-      registered.push({ name: key, schema: schema && schema.length <= 12_000 ? schema : undefined })
+      registered.push({ name: key, schema })
     }
     if (metadataOnly) await connection.close()
     return {
@@ -293,11 +246,16 @@ async function assemble(
       if (result.status === 'rejected') console.warn('MCP 关闭未确认：' + discovered[i].info.name)
   }
   try {
+    // 合成名称可在不同服务前缀处分割（例如 a_b/c 与 a/b_c）。
+    // 先检测所有冲突，双方均拒绝，不能依赖配置顺序选择允许执行的一方。
+    const counts = new Map<string, number>()
+    for (const node of discovered)
+      for (const name of Object.keys(node.tools)) counts.set(name, (counts.get(name) ?? 0) + 1)
     for (let i = 0; i < discovered.length; i++) {
       const node = discovered[i]
       const valid =
         node.info.status === 'available' &&
-        !Object.keys(node.tools).some((name) => Object.hasOwn(tools, name))
+        !Object.keys(node.tools).some((name) => (counts.get(name) ?? 0) > 1)
       const result = valid
         ? node
         : node.info.status === 'available'

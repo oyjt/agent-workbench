@@ -28,7 +28,20 @@ export const webSourceSchema = z
   })
   .strict()
 export type WebSource = z.infer<typeof webSourceSchema>
-export type ToolInfo = {
+export type ToolSource = {
+  sourceKind: 'builtin' | 'workspace' | 'skill' | 'mcp' | 'plugin' | 'provider' | 'runtime'
+  sourceId: string
+}
+export type ToolInfo = ToolSource & {
+  availability:
+    | 'registered'
+    | 'probe-only'
+    | 'run-bound'
+    | 'provider-native'
+    | 'request-parameter'
+    | 'disabled'
+  enabled: boolean
+  schema?: string
   name: string
   description: string
   permission: 'allow' | 'ask' | 'deny'
