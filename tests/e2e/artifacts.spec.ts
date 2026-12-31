@@ -156,7 +156,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
       await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/' + name + '.png' })
     }
   }
-  await page.getByRole('button', { name: '交付报告.html' }).click()
+  await page.getByRole('button', { name: '交付报告.html', exact: true }).click()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toHaveCSS(
     'color',
@@ -204,7 +204,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
   expect(file.suggestedFilename()).toBe(htmlArtifact.name)
   expect(await readFile(await file.path(), 'utf8')).toBe(htmlArtifact.content)
   await modal.getByRole('button', { name: '关闭', exact: true }).click()
-  await page.getByRole('button', { name: '指标图.svg' }).click()
+  await page.getByRole('button', { name: '指标图.svg', exact: true }).click()
   await expect(frame.getByText('指标趋势')).toBeVisible()
   await expect(frame.locator('svg rect')).toHaveCount(4)
   await expect(frame.locator('image,use,a,foreignObject,animate,script,iframe')).toHaveCount(0)
@@ -221,7 +221,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
   await expect(iframe).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
   // 移动端复用同一文件面板和 Radix 全屏对话框。
-  const htmlButton = page.getByRole('button', { name: '交付报告.html' })
+  const htmlButton = page.getByRole('button', { name: '交付报告.html', exact: true })
   await expect(htmlButton).toBeVisible()
   await htmlButton.click()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()

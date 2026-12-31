@@ -432,7 +432,7 @@ test('网页承诺触发同一 Run 的真实补救，批准实际产物后才显
   await evidence(page, 'reliability-delivery-inspector')
   await page.getByRole('button', { name: '关闭运行详情' }).click()
   await page.getByRole('button', { name: '会话产物' }).click()
-  await page.getByRole('button', { name: 'xiaomi-demo.html' }).click()
+  await page.getByRole('button', { name: 'xiaomi-demo.html', exact: true }).click()
   const iframe = page.locator('iframe[title="隔离产物预览"]')
   await expect(
     page.frameLocator('iframe[title="隔离产物预览"]').getByRole('heading', { name: '小米汽车展示' })
