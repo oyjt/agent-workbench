@@ -6,7 +6,7 @@ test('实际 MCP 文本资源：显式确认、随消息发送、持久化显示
   await page.goto('/')
   await freshBrowserSession(page)
   await page.getByRole('button', { name: '输入工具菜单' }).click()
-  await page.getByRole('menuitem', { name: '工具管理' }).click()
+  await page.getByRole('menuitem', { name: '扩展管理' }).click()
   await page.getByRole('tab', { name: 'MCP', exact: true }).click()
   await expect(page.getByText('Resource · 资料', { exact: true })).toBeVisible()
   await expect(page.getByText('Prompt · review', { exact: true })).toBeVisible()
@@ -16,7 +16,7 @@ test('实际 MCP 文本资源：显式确认、随消息发送、持久化显示
   if (process.env.AW_SCREENSHOTS)
     await page.screenshot({ path: join(process.env.AW_SCREENSHOTS, 'extension-c-reference.png') })
   await confirm.getByRole('button', { name: '确认添加到输入框' }).click()
-  await expect(page.getByRole('dialog', { name: '工具管理' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: '扩展管理' })).toHaveCount(0)
   await expect(page.locator('#composer')).toContainText('资料')
   const sent = page.waitForRequest((req) => req.url().endsWith('/chat') && req.method() === 'POST')
   const response = page.waitForResponse(

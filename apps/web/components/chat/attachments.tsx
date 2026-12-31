@@ -186,7 +186,7 @@ export function AttachmentPicker({
             (
               [
                 ['memory', '记忆'],
-                ['tools', '工具管理'],
+                ['tools', '扩展管理'],
               ] as const
             ).map(([kind, label]) => (
               <DropdownMenuItem key={kind} onSelect={() => onExtension(kind)}>

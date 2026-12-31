@@ -2,6 +2,7 @@ import { Input } from '../ui/input.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Archive,
+  Blocks,
   Settings2,
   SquareCheck,
   Download,
@@ -41,6 +42,7 @@ interface Props {
   collapsed: boolean
   footer: ReactNode
   onSearch: () => void
+  onExtensions: () => void
   activity?: Record<
     string,
     { approval: number; attention: number; running: number; historicalUnknown?: number }
@@ -158,7 +160,7 @@ export function SessionSidebar(props: Props) {
             <PanelLeftClose size={17} />
           </Button>
         </div>
-        <div className="mb-3 flex gap-2">
+        <div className="mb-3 flex flex-col gap-1">
           <Button
             id="new-chat"
             variant="ghost"
@@ -168,6 +170,14 @@ export function SessionSidebar(props: Props) {
           >
             <MessageSquarePlus size={17} />
             新对话
+          </Button>
+          <Button
+            variant="ghost"
+            className="h-9 max-sm:h-11 justify-start text-foreground"
+            onClick={props.onExtensions}
+          >
+            <Blocks size={17} />
+            扩展管理
           </Button>
         </div>
         {props.activityStale && (

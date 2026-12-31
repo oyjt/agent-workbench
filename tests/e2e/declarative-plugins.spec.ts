@@ -30,7 +30,7 @@ test('声明式插件真实确认安装，MCP 必须独立确认；重启前命�
     await page.goto('/')
     await freshBrowserSession(page)
     await page.getByRole('button', { name: '输入工具菜单' }).click()
-    await page.getByRole('menuitem', { name: '工具管理' }).click()
+    await page.getByRole('menuitem', { name: '扩展管理' }).click()
     await page.getByRole('tab', { name: 'Plugins', exact: true }).click()
     await page.locator("input[aria-label='选择插件目录']").setInputFiles(root)
     const dialog = page.getByRole('dialog', { name: '确认安装受管工具' })

@@ -12,7 +12,7 @@ pnpm web
 # 浏览器访问 http://127.0.0.1:3210
 ```
 
-左下角设置配置模型与工作区，或复制 `.env.example` 为 `.env` 后填写真实配置。支持 OpenAI Chat、OpenAI Responses、Anthropic、Google、OpenAI Compatible；API Key 仅由服务端读取环境变量。模型能力由实际供应商决定。
+左侧「扩展管理」查看、筛选和受控安装 Skills、MCP 与声明式 Plugins，安装待重启与当前使用权限明确分离。左下角设置配置模型与工作区，或复制 `.env.example` 为 `.env` 后填写真实配置。支持 OpenAI Chat、OpenAI Responses、Anthropic、Google、OpenAI Compatible；API Key 仅由服务端读取环境变量。模型能力由实际供应商决定。
 
 ```bash
 cp .env.example .env

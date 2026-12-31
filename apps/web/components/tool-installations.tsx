@@ -16,6 +16,10 @@ import type {
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
 import { Checkbox } from './ui/checkbox.tsx'
+import { Badge } from './ui/badge.tsx'
+import { Input } from './ui/input.tsx'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select.tsx'
+import { RefreshCw, FolderOpen, FileUp } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.tsx'
 
 const endpoint = '/api/tools/installations'
@@ -37,79 +41,102 @@ function status(entry: InstallationEntry) {
   return '未安装'
 }
 
-function EntrySummary({ entry }: { entry: InstallationEntry }) {
+function EntrySummary({ entry, compact = false }: { entry: InstallationEntry; compact?: boolean }) {
   return (
     <div className="min-w-0 space-y-1">
-      <strong className="break-all">{entry.name}</strong>
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="break-all">{entry.name}</strong>
+        {compact && <Badge variant="outline">{entry.workspace ? '项目' : '全局'}</Badge>}
+        {compact && entry.plugin && <Badge variant="secondary">{entry.plugin.version}</Badge>}
+        {compact && entry.mcpRegistry && (
+          <Badge variant="secondary">{entry.mcpRegistry.version}</Badge>
+        )}
+        {compact && entry.skillSource?.kind === 'skillhub' && (
+          <Badge variant="secondary">{entry.skillSource.version}</Badge>
+        )}
+      </div>
       {entry.description && <p className="break-words text-xs">{entry.description}</p>}
       <p className="break-all text-xs text-muted-foreground">
         来源：{entry.source}
         {entry.transport && ' · ' + entry.transport}
         {entry.endpoint && ' · ' + entry.endpoint}
       </p>
-      {entry.mcpRegistry && (
-        <p className="break-all text-xs">
-          Registry：{entry.mcpRegistry.name} · {entry.mcpRegistry.version} ·{' '}
-          {entry.workspace ? '项目 ' + entry.workspace : '全局'}
-        </p>
-      )}
-      {entry.skillSource?.kind === 'github' && (
-        <p className="break-all text-xs">
-          GitHub：{entry.skillSource.repository} · {entry.skillSource.commit} /{' '}
-          {entry.skillSource.path || '仓库根目录'}
-        </p>
-      )}
-      {entry.skillSource?.kind === 'skillhub' && (
-        <p className="break-all text-xs">
-          SkillHub：{entry.skillSource.namespace}/{entry.skillSource.slug} ·{' '}
-          {entry.skillSource.version} · Ed25519 内容验签通过（不授予权限）
-        </p>
-      )}
-      {entry.plugin && (
-        <div className="space-y-1 text-xs break-words">
-          <p>
-            版本：{entry.plugin.version} · {entry.workspace ? '项目 ' + entry.workspace : '全局'} ·
-            声明式 v{entry.plugin.compatibility}
+      <Details compact={compact}>
+        {entry.mcpRegistry && (
+          <p className="break-all text-xs">
+            Registry：{entry.mcpRegistry.name} · {entry.mcpRegistry.version} ·{' '}
+            {entry.workspace ? '项目 ' + entry.workspace : '全局'}
           </p>
-          <p>权限意图：{entry.plugin.permissions.join('、') || '无'}（不授予执行权限）</p>
-          <p>技能：{entry.plugin.skills.join('、') || '无'}</p>
-          {entry.plugin.commands.map((command) => (
-            <p key={command.id}>
-              命令：/{command.id} 任务 · {command.description}
+        )}
+        {entry.skillSource?.kind === 'github' && (
+          <p className="break-all text-xs">
+            GitHub：{entry.skillSource.repository} · {entry.skillSource.commit} /{' '}
+            {entry.skillSource.path || '仓库根目录'}
+          </p>
+        )}
+        {entry.skillSource?.kind === 'skillhub' && (
+          <p className="break-all text-xs">
+            SkillHub：{entry.skillSource.namespace}/{entry.skillSource.slug} ·{' '}
+            {entry.skillSource.version} · Ed25519 内容验签通过（不授予权限）
+          </p>
+        )}
+        {entry.plugin && (
+          <div className="space-y-1 text-xs break-words">
+            <p>
+              版本：{entry.plugin.version} · {entry.workspace ? '项目 ' + entry.workspace : '全局'}{' '}
+              · 声明式 v{entry.plugin.compatibility}
             </p>
-          ))}
-          {entry.plugin.audit && <p>Hook：Run 结束时写入脱敏本地审计事件</p>}
-          {entry.plugin.mcp.map((mcp) => (
-            <p key={mcp.name} className="break-all">
-              可信 MCP：{mcp.name} · {mcp.transport ?? '来源不可用'} {mcp.endpoint ?? ''} · SHA-256{' '}
-              {mcp.digest}
-            </p>
-          ))}
-          {entry.plugin.source.kind === 'github' && (
-            <p className="break-all">
-              GitHub：{entry.plugin.source.repository} · {entry.plugin.source.commit} /{' '}
-              {entry.plugin.source.path}
-            </p>
-          )}
-        </div>
-      )}
-      {entry.files?.length ? (
-        <details className="text-xs">
-          <summary>{entry.files.length} 个文件（脚本不执行）</summary>
-          <ul className="mt-1 space-y-1">
-            {entry.files.map((file) => (
-              <li className="break-all" key={file.path}>
-                {file.path} · {file.size} B · SHA-256 {file.sha256.slice(0, 12)} ·{' '}
-                {file.readable ? '按需读取' : '不可执行/仅快照'}
-              </li>
+            <p>权限意图：{entry.plugin.permissions.join('、') || '无'}（不授予执行权限）</p>
+            <p>技能：{entry.plugin.skills.join('、') || '无'}</p>
+            {entry.plugin.commands.map((command) => (
+              <p key={command.id}>
+                命令：/{command.id} 任务 · {command.description}
+              </p>
             ))}
-          </ul>
-        </details>
-      ) : null}
-      <p className="break-all font-mono text-[11px] text-muted-foreground">
-        SHA-256：{entry.digest}
-      </p>
+            {entry.plugin.audit && <p>Hook：Run 结束时写入脱敏本地审计事件</p>}
+            {entry.plugin.mcp.map((mcp) => (
+              <p key={mcp.name} className="break-all">
+                可信 MCP：{mcp.name} · {mcp.transport ?? '来源不可用'} {mcp.endpoint ?? ''} ·
+                SHA-256 {mcp.digest}
+              </p>
+            ))}
+            {entry.plugin.source.kind === 'github' && (
+              <p className="break-all">
+                GitHub：{entry.plugin.source.repository} · {entry.plugin.source.commit} /{' '}
+                {entry.plugin.source.path}
+              </p>
+            )}
+          </div>
+        )}
+        {entry.files?.length ? (
+          <details className="text-xs">
+            <summary>{entry.files.length} 个文件（脚本不执行）</summary>
+            <ul className="mt-1 space-y-1">
+              {entry.files.map((file) => (
+                <li className="break-all" key={file.path}>
+                  {file.path} · {file.size} B · SHA-256 {file.sha256.slice(0, 12)} ·{' '}
+                  {file.readable ? '按需读取' : '不可执行/仅快照'}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+        <p className="break-all font-mono text-[11px] text-muted-foreground">
+          SHA-256：{entry.digest}
+        </p>
+      </Details>
     </div>
+  )
+}
+
+function Details({ compact, children }: { compact: boolean; children: React.ReactNode }) {
+  return compact ? (
+    <details className="text-xs space-y-2">
+      <summary className="cursor-pointer font-medium">版本与贡献详情</summary>
+      {children}
+    </details>
+  ) : (
+    <>{children}</>
   )
 }
 
@@ -117,9 +144,15 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
 export function ToolInstallations({
   kind,
   session,
+  view,
+  filter,
+  onInstalled,
 }: {
   kind: 'mcp' | 'skill' | 'plugin'
   session?: string
+  view: 'installed' | 'discover'
+  filter: string
+  onInstalled: () => void
 }) {
   const [state, setState] = useState<InstallationState>()
   const [loading, setLoading] = useState(true)
@@ -127,16 +160,24 @@ export function ToolInstallations({
   const [notice, setNotice] = useState('')
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const operation = useRef<AbortController>(undefined)
+  const mounted = useRef(false)
   const input = useRef<HTMLInputElement>(null)
   const [mcpConfirmed, setMcpConfirmed] = useState(false)
   const [pluginProject, setPluginProject] = useState(false)
   useEffect(() => setMcpConfirmed(false), [confirmation])
   const [registryQuery, setRegistryQuery] = useState('')
   const [registryPage, setRegistryPage] = useState<McpRegistryPage>()
+  const [registrySearched, setRegistrySearched] = useState(false)
+  const [registryStale, setRegistryStale] = useState(false)
   const [registryProject, setRegistryProject] = useState(false)
   async function discoverMcp(cursor?: string) {
     const controller = begin()
     if (!controller) return
+    if (!cursor) {
+      setRegistryPage(undefined)
+      setRegistrySearched(false)
+      setRegistryStale(false)
+    }
     try {
       const params = new URLSearchParams({ q: registryQuery })
       if (cursor) params.set('cursor', cursor)
@@ -145,15 +186,26 @@ export function ToolInstallations({
         undefined,
         controller.signal
       )
-      if (!controller.signal.aborted) setRegistryPage(next)
+      if (!controller.signal.aborted) {
+        setRegistryPage(next)
+        setRegistrySearched(true)
+        setRegistryStale(false)
+      }
     } catch {
-      if (!controller.signal.aborted) setError('官方 MCP Registry 不可达或校验失败')
+      if (!controller.signal.aborted) {
+        setRegistryStale(!!cursor)
+        setError(
+          cursor
+            ? '加载下一页失败，仍显示上次成功页面；请重试下一页。候选暂不可安装。'
+            : '官方 MCP Registry 不可达或校验失败；可继续使用可信本地清单。'
+        )
+      }
     } finally {
       finish(controller)
     }
   }
   async function previewMcp(candidate: McpRegistryCandidate) {
-    if (!state) return
+    if (!state || registryStale) return
     const controller = begin()
     if (!controller) return
     try {
@@ -173,6 +225,7 @@ export function ToolInstallations({
   const [source, setSource] = useState<'skills.sh' | 'skillhub'>('skills.sh')
   const [query, setQuery] = useState('')
   const [discovered, setDiscovered] = useState<SkillDiscovery[]>([])
+  const [searched, setSearched] = useState(false)
   const [repository, setRepository] = useState('')
   const [commit, setCommit] = useState('')
   const [skillPath, setSkillPath] = useState('')
@@ -186,7 +239,7 @@ export function ToolInstallations({
     disable: '禁用',
   }
   function begin() {
-    if (operation.current) return
+    if (!mounted.current || operation.current) return
     const controller = new AbortController()
     operation.current = controller
     setLoading(true)
@@ -217,8 +270,10 @@ export function ToolInstallations({
     }
   }
   useEffect(() => {
+    mounted.current = true
     void load()
     return () => {
+      mounted.current = false
       operation.current?.abort()
       operation.current = undefined
     }
@@ -265,16 +320,20 @@ export function ToolInstallations({
     const controller = begin()
     if (!controller) return
     setDiscovered([])
+    setSearched(false)
     try {
       const results = await api<SkillDiscovery[]>(
         endpoint + '/skills/discover?source=' + source + '&q=' + encodeURIComponent(query.trim()),
         undefined,
         controller.signal
       )
-      if (!controller.signal.aborted) setDiscovered(results)
+      if (!controller.signal.aborted) {
+        setDiscovered(results)
+        setSearched(true)
+      }
     } catch {
       if (!controller.signal.aborted)
-        setError('目录暂不可用；可继续使用本地技能或固定 GitHub 版本。')
+        setError('目录暂不可用；仍可导入本地技能。固定 GitHub 版本也需要网络。')
     } finally {
       finish(controller)
     }
@@ -348,9 +407,11 @@ export function ToolInstallations({
       files.reduce((n, f) => n + f.size, 0) > 131072 ||
       files.some((f) => f.size > 32000 || !f.webkitRelativePath.startsWith(root + '/'))
     ) {
-      setError('请选择单个技能目录，最多 40 个文件，单文件 32,000 B，总量 128 KiB。')
+      setError('请选择单个扩展目录，最多 40 个文件，单文件 32,000 B，总量 128 KiB。')
       return
     }
+    const controller = begin()
+    if (!controller) return
     try {
       const encoded = await Promise.all(
         files.map(async (file) => {
@@ -363,10 +424,14 @@ export function ToolInstallations({
           return { path: file.webkitRelativePath.slice(root.length + 1), data }
         })
       )
+      if (controller.signal.aborted || !mounted.current) return
+      finish(controller)
       if (kind === 'plugin') await previewPlugin({ kind: 'local' }, encoded)
       else await previewPackage({ kind: 'local', name: root, files: encoded })
     } catch {
-      setError('无法读取技能目录')
+      if (!controller.signal.aborted) setError('无法读取所选目录')
+    } finally {
+      finish(controller)
     }
   }
   async function change() {
@@ -414,6 +479,7 @@ export function ToolInstallations({
       if (!controller.signal.aborted) {
         setState(next)
         setConfirmation(undefined)
+        if (action === 'install' || action === 'update') onInstalled()
         setNotice(
           next.restartRequired
             ? '受管清单已更新。重启后才会校验并启用；当前会话权限及启动快照不变。'
@@ -431,21 +497,47 @@ export function ToolInstallations({
       finish(controller)
     }
   }
-  const entries =
+  const local = view === 'installed'
+  const allEntries =
     kind === 'plugin'
       ? (state?.plugins ?? [])
       : kind === 'mcp'
         ? (state?.mcp ?? [])
         : (state?.skills ?? [])
+  const entries = allEntries.filter((entry) =>
+    [
+      entry.name,
+      entry.description,
+      entry.source,
+      entry.endpoint,
+      entry.workspace || '全局',
+      status(entry),
+      entry.plugin?.version,
+      entry.skillSource?.kind === 'github' ? entry.skillSource.repository : undefined,
+      entry.skillSource?.kind === 'skillhub'
+        ? entry.skillSource.slug + ' ' + entry.skillSource.version
+        : undefined,
+      entry.mcpRegistry?.version,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(filter.trim().toLowerCase())
+  )
   return (
-    <section aria-label="受管安装" className="space-y-3 rounded-xl border p-3">
+    <section aria-label="受管安装" className="min-w-0 space-y-3 rounded-xl border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">
-          受管{kind === 'plugin' ? ' Plugins' : kind === 'mcp' ? ' MCP' : ' Skills'}
+          {local
+            ? '受管清单'
+            : kind === 'plugin'
+              ? '添加插件'
+              : kind === 'mcp'
+                ? '发现 MCP'
+                : '发现技能'}
         </h3>
         <div className="flex flex-wrap items-center gap-1">
           <Button variant="ghost" size="sm" disabled={loading} onClick={() => void load()}>
-            刷新受管清单
+            <RefreshCw size={14} /> 刷新受管清单
           </Button>
           {kind === 'plugin' && (
             <>
@@ -472,7 +564,7 @@ export function ToolInstallations({
                 disabled={!state || loading}
                 onClick={() => directory.current?.click()}
               >
-                导入插件目录
+                <FolderOpen size={14} /> 导入插件目录
               </Button>
             </>
           )}
@@ -498,7 +590,7 @@ export function ToolInstallations({
                 disabled={!state || loading}
                 onClick={() => input.current?.click()}
               >
-                导入 SKILL.md
+                <FileUp size={14} /> 导入 SKILL.md
               </Button>
               <input
                 ref={(node) => {
@@ -523,7 +615,7 @@ export function ToolInstallations({
                 disabled={!state || loading}
                 onClick={() => directory.current?.click()}
               >
-                导入技能目录
+                <FolderOpen size={14} /> 导入技能目录
               </Button>
             </>
           )}
@@ -547,31 +639,33 @@ export function ToolInstallations({
               仅当前受信项目
             </label>
           )}
-          <Button variant="ghost" size="sm" onClick={() => setShowGit(!showGit)}>
-            固定 GitHub 插件版本
-          </Button>
-          {showGit && (
+          {!local && (
+            <Button variant="outline" size="sm" onClick={() => setShowGit(!showGit)}>
+              固定 GitHub 插件版本
+            </Button>
+          )}
+          {!local && showGit && (
             <div className="space-y-2">
-              <input
+              <Input
                 aria-label="插件 GitHub 仓库"
                 placeholder="owner/repository"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={repository}
                 onChange={(e) => setRepository(e.target.value)}
                 maxLength={150}
               />
-              <input
+              <Input
                 aria-label="插件 GitHub commit"
                 placeholder="40 位 commit SHA"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={commit}
                 onChange={(e) => setCommit(e.target.value)}
                 maxLength={40}
               />
-              <input
+              <Input
                 aria-label="插件 GitHub 目录"
                 placeholder="插件目录（可留空）"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={skillPath}
                 onChange={(e) => setSkillPath(e.target.value)}
                 maxLength={240}
@@ -590,29 +684,41 @@ export function ToolInstallations({
           )}
         </div>
       )}
-      {kind === 'skill' && (
+      {!local && kind === 'skill' && (
         <div className="space-y-2 rounded-md border p-3 text-xs">
           <p className="font-medium">公开技能目录（仅查询，不自动安装）</p>
           <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="技能目录来源"
-              className="rounded-md border bg-background px-2"
+            <Select
               value={source}
-              onChange={(e) => {
-                setSource(e.target.value === 'skillhub' ? 'skillhub' : 'skills.sh')
-                setDiscovered([])
-              }}
               disabled={loading}
+              onValueChange={(value) => {
+                setSource(value === 'skillhub' ? 'skillhub' : 'skills.sh')
+                setDiscovered([])
+                setSearched(false)
+                setError('')
+              }}
             >
-              <option value="skills.sh">skills.sh</option>
-              <option value="skillhub">腾讯 SkillHub</option>
-            </select>
-            <input
+              <SelectTrigger aria-label="技能目录来源" className="max-sm:h-11">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="skills.sh">skills.sh</SelectItem>
+                <SelectItem value="skillhub">腾讯 SkillHub</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
               aria-label="技能目录搜索词"
-              className="min-w-0 flex-1 rounded-md border bg-background p-2"
+              placeholder="搜索技能"
+              className="min-w-0 flex-1 max-sm:h-11"
               value={query}
               maxLength={100}
-              onChange={(e) => setQuery(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setDiscovered([])
+                setSearched(false)
+                setError('')
+              }}
             />
             <Button
               type="button"
@@ -628,6 +734,11 @@ export function ToolInstallations({
             skills.sh 使用可用的公开 CLI 查询接口；安装固定 GitHub commit。SkillHub
             固定命名空间、版本并验签；目录热度与签名不代表安全授权。
           </p>
+          {searched && !discovered.length && (
+            <p role="status" className="text-muted-foreground">
+              没有找到匹配的公开技能。
+            </p>
+          )}
           {discovered.map((item, index) => (
             <div key={index} className="rounded border p-2 space-y-1">
               <p className="break-all font-medium">{item.name}</p>
@@ -661,26 +772,26 @@ export function ToolInstallations({
           </Button>
           {showGit && (
             <div className="space-y-2">
-              <input
+              <Input
                 aria-label="GitHub 仓库"
                 placeholder="owner/repository"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={repository}
                 onChange={(e) => setRepository(e.target.value)}
                 maxLength={150}
               />
-              <input
+              <Input
                 aria-label="GitHub commit"
                 placeholder="40 位 commit SHA"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={commit}
                 onChange={(e) => setCommit(e.target.value)}
                 maxLength={40}
               />
-              <input
+              <Input
                 aria-label="GitHub 技能目录"
                 placeholder="技能目录（仓库根目录可留空）"
-                className="w-full rounded border bg-background p-2"
+                className="w-full max-sm:h-11"
                 value={skillPath}
                 onChange={(e) => setSkillPath(e.target.value)}
                 maxLength={240}
@@ -716,49 +827,65 @@ export function ToolInstallations({
       {loading && <p className="text-xs text-muted-foreground">正在核对受管清单…</p>}
       {state && (
         <>
-          {!entries.length && <p className="text-xs text-muted-foreground">当前没有受管安装。</p>}
-          {entries.map((entry) => (
-            <div key={entry.name + entry.digest} className="space-y-2 rounded-md border p-3">
-              <EntrySummary entry={entry} />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">{status(entry)}</span>
-                {entry.installed && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={loading}
-                    onClick={() => confirm(entry, entry.enabled === false ? 'enable' : 'disable')}
-                  >
-                    {entry.enabled === false ? '启用' : '禁用'} {entry.name}
-                  </Button>
-                )}
-                {entry.installed && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={loading}
-                    onClick={() => confirm(entry, 'uninstall')}
-                  >
-                    卸载 {entry.name}
-                  </Button>
-                )}
+          {local && !entries.length && (
+            <p className="text-xs text-muted-foreground">
+              {filter ? '没有匹配的受管条目。' : '当前没有受管安装。'}
+            </p>
+          )}
+          {local &&
+            entries.map((entry) => (
+              <div key={entry.name + entry.digest} className="space-y-2 rounded-md border p-3">
+                <EntrySummary entry={entry} compact />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Badge variant="outline" className="max-w-full whitespace-normal">
+                    {status(entry)}
+                  </Badge>
+                  {entry.installed && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => confirm(entry, entry.enabled === false ? 'enable' : 'disable')}
+                    >
+                      <span className="max-w-40 truncate">
+                        {entry.enabled === false ? '启用' : '禁用'} {entry.name}
+                      </span>
+                    </Button>
+                  )}
+                  {entry.installed && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => confirm(entry, 'uninstall')}
+                    >
+                      <span className="max-w-40 truncate">卸载 {entry.name}</span>
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-          {kind === 'mcp' && (
+            ))}
+          {!local && kind === 'mcp' && (
             <div className="space-y-2 border-t pt-3">
               <h4 className="text-sm font-medium">官方 MCP Registry</h4>
               <p className="text-xs text-muted-foreground">
                 仅发现公开目录；仅可预览无需认证的 HTTPS Streamable HTTP 候选，不启动 stdio
                 包、不执行命令。确认后暂存，重启才会连接。
               </p>
-              <div className="flex gap-2">
-                <input
-                  className="min-w-0 flex-1 rounded border px-2"
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  className="min-w-0 flex-1 max-sm:h-11"
                   aria-label="搜索官方 MCP Registry"
                   maxLength={120}
                   value={registryQuery}
-                  onChange={(e) => setRegistryQuery(e.target.value)}
+                  disabled={loading}
+                  onChange={(e) => {
+                    setRegistryQuery(e.target.value)
+                    setRegistryPage(undefined)
+                    setRegistrySearched(false)
+                    setRegistryStale(false)
+                    setError('')
+                  }}
                 />
                 <Button variant="outline" disabled={loading} onClick={() => void discoverMcp()}>
                   查询 Registry
@@ -766,14 +893,19 @@ export function ToolInstallations({
               </div>
               {session && (
                 <label className="flex gap-2 items-center text-xs">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={registryProject}
-                    onChange={(e) => setRegistryProject(e.target.checked)}
+                    onCheckedChange={(value) => setRegistryProject(value === true)}
                   />
                   仅当前受信项目（普通聊天不可安装）
                 </label>
               )}
+              {registrySearched && !registryPage?.servers.length && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  没有找到匹配的公开 MCP 服务。
+                </p>
+              )}
+              {registryStale && <Badge variant="outline">上次成功页面 · 安装暂停</Badge>}
               {registryPage?.servers.map((candidate) => (
                 <div key={candidate.id} className="rounded border p-2 space-y-1 text-xs">
                   <strong className="break-all">
@@ -786,7 +918,7 @@ export function ToolInstallations({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={loading || !candidate.installable}
+                    disabled={loading || registryStale || !candidate.installable}
                     onClick={() => void previewMcp(candidate)}
                   >
                     {candidate.installable ? '预览安装' : '此传输需手动可信配置'}
@@ -799,7 +931,7 @@ export function ToolInstallations({
                   disabled={loading}
                   onClick={() => void discoverMcp(registryPage.cursor)}
                 >
-                  下一页
+                  {registryStale ? '重试下一页' : '下一页'}
                 </Button>
               )}
               <h4 className="text-sm font-medium">可信安装清单</h4>
@@ -837,7 +969,7 @@ export function ToolInstallations({
       >
         {confirmation && (
           <DialogContent
-            className="max-h-[82dvh] overflow-auto sm:max-w-lg"
+            className="max-h-[88dvh] overflow-x-hidden overflow-y-auto max-sm:[&_button[data-slot=button]]:min-h-11 sm:max-w-lg"
             showCloseButton={!loading}
           >
             <DialogTitle>确认{labels[confirmation.action]}受管工具</DialogTitle>
