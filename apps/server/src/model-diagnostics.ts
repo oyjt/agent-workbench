@@ -8,6 +8,8 @@ import {
   modelReasoning,
 } from '@agent-workbench/core/providers/index'
 import { type ModelProfile } from '@agent-workbench/core/config/index'
+import { normalizeUsage } from '@agent-workbench/core/agent/metrics'
+import { recoveryCause } from '@agent-workbench/core/agent/recovery'
 import {
   diagnosticProbeSchema,
   type DiagnosticProbe,
@@ -65,18 +67,29 @@ export async function diagnoseModel(
     status: 'not-run',
     detail: '未选择或未执行',
   }))
-  const observations: LanguageModelUsage[] = []
+  const observations: ReturnType<typeof normalizeUsage>[] = []
+  const validCount = (v: number | null): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+  let stopped: string | undefined
   let requests = 0,
     consumed = 0
-  const observe = (usage: LanguageModelUsage) => {
-    observations.push(usage)
-    consumed += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
+  const observe = (usage: LanguageModelUsage, provider: string) => {
+    const metric = normalizeUsage(usage, undefined, null, undefined, provider)
+    observations.push(metric)
+    // SDK 的 total 可能只包含已报告的一侧；未知消耗不得视为零。
+    if (
+      validCount(metric.inputTokens) &&
+      validCount(metric.outputTokens) &&
+      validCount(metric.totalTokens)
+    )
+      consumed += metric.totalTokens
+    else stopped = '供应商用量未完整报告，无法安全继续诊断'
   }
   for (const row of rows) {
     const probe = row.probe
     if (probe === 'usage' || !probes.includes(probe)) continue
-    if (overall.aborted || consumed >= options.tokens) {
-      row.detail = '诊断已取消、超时或达到已报告 Token 预算'
+    if (stopped || overall.aborted || consumed >= options.tokens) {
+      row.detail = stopped ?? '诊断已取消、超时或达到已报告 Token 预算'
       continue
     }
     if (probe === 'native-search' && (!options.nativeAllowed || (!searchTool && !relaySearch))) {
@@ -91,13 +104,14 @@ export async function diagnoseModel(
       model,
       maxRetries: 0,
       stopWhen: isStepCount(1),
-      maxOutputTokens: Math.min(options.output, 512),
+      maxOutputTokens: Math.min(options.output, 512, options.tokens - consumed),
       abortSignal: AbortSignal.any([
         overall,
         AbortSignal.timeout(Math.min(options.timeout, 15_000)),
       ]),
       onWarning: () => {},
-      onLanguageModelCallEnd: (event: { usage: LanguageModelUsage }) => observe(event.usage),
+      onLanguageModelCallEnd: (event: { usage: LanguageModelUsage; provider: string }) =>
+        observe(event.usage, event.provider),
     }
     let verified = false
     try {
@@ -116,11 +130,15 @@ export async function diagnoseModel(
           })
           let text = false,
             failed = false
+          let streamError: unknown
           for await (const part of result.stream) {
             if (part.type === 'text-delta' && part.text.trim()) text = true
-            if (part.type === 'error' || part.type === 'abort') failed = true
+            if (part.type === 'error') {
+              streamError = part.error
+              failed = true
+            } else if (part.type === 'abort') failed = true
           }
-          if (failed || common.abortSignal.aborted) throw Error('stream')
+          if (failed || common.abortSignal.aborted) throw streamError ?? Error('stream')
           verified = text && ['stop', 'length'].includes(await result.finishReason)
           break
         }
@@ -212,15 +230,27 @@ export async function diagnoseModel(
       }
       row.status = verified ? 'verified' : 'unknown'
       row.detail = verified ? '本次请求取得所需协议证据' : '本次请求未取得足够证据，不代表不支持'
-    } catch {
-      // SDK / provider 的错误、响应正文和元数据可能包含凭据或任意外部文本。
+    } catch (error) {
+      // 固定分类；供应商错误原文、响应正文及凭据仍不返回。
       row.status = 'error'
-      row.detail = common.abortSignal.aborted ? '请求已取消或超时' : '请求失败或返回协议无效'
+      const cause = recoveryCause(error)
+      const denied =
+        cause === 'provider_auth'
+          ? '供应商认证或访问权限失败'
+          : cause === 'provider_quota'
+            ? '供应商余额或配额不足'
+            : cause === 'provider_rate_limit'
+              ? '供应商请求限流'
+              : undefined
+      row.detail = common.abortSignal.aborted
+        ? '请求已取消或超时'
+        : (denied ?? '请求失败或返回协议无效')
+      if (denied || common.abortSignal.aborted) stopped = row.detail + '，停止其余诊断'
     }
+    if (!stopped && observations.length !== requests)
+      stopped = '供应商用量未完整报告，无法安全继续诊断'
     row.elapsedMs = Math.round(performance.now() - then)
   }
-  const validCount = (v: number | undefined): v is number =>
-    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
   const sum = (key: 'inputTokens' | 'outputTokens' | 'totalTokens') =>
     observations.length &&
     observations.every((v) => validCount(v[key])) &&
@@ -233,7 +263,7 @@ export async function diagnoseModel(
   rows.push({
     probe: 'usage',
     declaration: 'undeclared',
-    status: reportedCalls ? 'verified' : requests ? 'unknown' : 'not-run',
+    status: requests && sum('totalTokens') !== null ? 'verified' : requests ? 'unknown' : 'not-run',
     detail: reportedCalls
       ? `${reportedCalls} / ${requests} 次请求提供用量（缺失项不计为 0）`
       : requests

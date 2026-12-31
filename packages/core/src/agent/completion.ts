@@ -26,9 +26,24 @@ export function deliveryRequirement(text: string, agent: boolean): DeliveryRequi
     )
   )
     return
-  const action = request
+  const instruction = request
     .replace(/^(?:请帮我|请你|麻烦帮我|帮我|请|please\s+|can you\s+)/i, '')
     .trim()
+  // 只对明确以受支持格式的真实文件为目标的指令收紧；不把仅展示源码、方案或模糊对象当作交付。
+  const explicitFile = /(?:HTML|PDF|Word|DOCX|Excel|XLSX|Markdown)\s*文件[。！!?]?$/i.test(
+    instruction
+  )
+  const action = explicitFile
+    ? instruction.replace(
+        /^(?:只需要|仅需要|只需|仅需|只|仅)\s*(?=生成|制作|创建|导出|编写|写)/,
+        ''
+      )
+    : instruction
+  const writeFile =
+    explicitFile &&
+    /^写(?:一份|一个|一本|一张)?\s*(?:HTML|PDF|Word|DOCX|Excel|XLSX|Markdown)\s*文件[。！!?]?$/i.test(
+      action
+    )
   if (
     /(?:Markdown|HTML)\s*(?:文本|正文|源码|代码)/i.test(action) &&
     !/(?:文件|落盘|保存到|写入|导出)/.test(action)
@@ -40,13 +55,17 @@ export function deliveryRequirement(text: string, agent: boolean): DeliveryRequi
   )
     return
   if (
-    /^(?:实现|制作|创建|生成|搭建|开发|构建|build\b|create\b|develop\b|implement\b|generate\b)/i.test(
+    (/^(?:实现|制作|创建|生成|搭建|开发|构建|build\b|create\b|develop\b|implement\b|generate\b)/i.test(
       action
-    ) &&
+    ) ||
+      writeFile) &&
     /(?:网页|网站|web\s?page|website|HTML\s*(?:页面|文件)|\.html\b)/i.test(action)
   )
     return { category: 'webpage' }
-  if (/^(?:生成|制作|导出|创建|编写|generate\b|create\b|export\b|write\b)/i.test(action)) {
+  if (
+    /^(?:生成|制作|导出|创建|编写|generate\b|create\b|export\b|write\b)/i.test(action) ||
+    writeFile
+  ) {
     const format = action.match(/(?:\bPDF\b|\.pdf\b)/i)
       ? 'pdf'
       : action.match(/(?:\bWord\b|\bDOCX\b|\.docx\b)/i)

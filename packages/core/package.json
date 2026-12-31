@@ -41,6 +41,7 @@
     "./agent/index": "./src/agent/index.ts",
     "./agent/limits": "./src/agent/limits.ts",
     "./agent/metrics": "./src/agent/metrics.ts",
+    "./agent/recovery": "./src/agent/recovery.ts",
     "./agent/prompt": "./src/agent/prompt.ts",
     "./config/index": "./src/config/index.ts",
     "./config/search": "./src/config/search.ts",
