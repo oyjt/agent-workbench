@@ -137,14 +137,22 @@ function sessionMetadata(row: Record<string, unknown>): SessionMeta & { scope: s
 function decodeMessages(value: unknown): ModelMessage[] {
   return messageSchema.parse(JSON.parse(String(value)))
 }
-function decode(row: Record<string, unknown>): ChatRun {
+function decode(row: Record<string, unknown>, messages = decodeMessages(row.messages)): ChatRun {
   return {
     id: String(row.id),
     session: String(row.session),
     status: z.enum(statuses).parse(row.status),
-    messages: decodeMessages(row.messages),
+    messages,
     attempts: Number(row.attempts),
   }
+}
+/** 完整已验证 JSON 前缀必须与实际写入字节一致，且有数组元素边界。 */
+function appendedJsonSuffix(serialized: string, prefix: string): string | undefined {
+  if (!serialized.startsWith('[') || !serialized.endsWith(']')) return
+  if (prefix === '[]') return serialized
+  const end = prefix.length - 1
+  if (serialized[end] === ',' && serialized.startsWith(prefix.slice(0, end)))
+    return '[' + serialized.slice(end + 1)
 }
 export function isProcessAlive(pid: unknown) {
   if (typeof pid !== 'number' || pid <= 0) return false
@@ -857,11 +865,13 @@ export class AppStore {
           ...(delta?.message ? [delta.message] : []),
           { role: 'user' as const, content: input },
         ]
+      const serialized = JSON.stringify(messages)
+      const canonicalHistory = JSON.stringify(history)
       this.db
         .prepare(
           "INSERT INTO chat_runs(id,session,status,messages,owner,pid,created,updated) VALUES (?,?,'running',?,?,?,?,?)"
         )
-        .run(id, session, JSON.stringify(messages), this.owner, process.pid, Date.now(), Date.now())
+        .run(id, session, serialized, this.owner, process.pid, Date.now(), Date.now())
       // 仅实际 start 新增的可见用户原文才具有当前会话发送来源；导入和分支复制没有此事件。
       const userMessageIndex = messages.length - 1
       const userText =
@@ -878,12 +888,28 @@ export class AppStore {
           run: id,
           count: history.length,
           raw: historyDigest(rawHistory),
-          canonical: historyDigest(JSON.stringify(history)),
+          canonical: historyDigest(canonicalHistory),
         },
       })
       if (delta)
         this.db.prepare('INSERT INTO run_context(run,hash) VALUES(?,?)').run(id, delta.hash)
       this.updateHistoryView(session, id, messages, id, history.length)
+      // 前缀已用 SDK schema 完整验证；仅在规范 JSON 字节与本次实际持久化
+      // 前缀精确相等时，复用该规范结果并校验真实新增字节。原始历史非规范
+      // 时重新 JSON 解码，保持持久化后的数值形态（例如 -0 变为 0）。
+      const suffix = appendedJsonSuffix(serialized, canonicalHistory)
+      if (suffix !== undefined) {
+        const row = this.db
+          .prepare('SELECT id,session,status,attempts,messages=? AS same FROM chat_runs WHERE id=?')
+          .get(serialized, id)!
+        if (row.same === 1) {
+          const prefix =
+            rawHistory === canonicalHistory
+              ? history
+              : (JSON.parse(canonicalHistory) as ModelMessage[])
+          return decode(row, [...prefix, ...decodeMessages(suffix)])
+        }
+      }
       return decode(this.db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id)!)
     })
   }
@@ -1551,17 +1577,18 @@ export class AppStore {
             'INSERT INTO session_context(session,hash) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET hash=excluded.hash'
           )
           .run(run.session, String(delta.hash))
+      const serialized = JSON.stringify(messages)
       this.db
         .prepare(
           "UPDATE chat_runs SET messages=?,status='completed',owner=NULL,pid=NULL WHERE id=?"
         )
-        .run(JSON.stringify(messages), run.id)
+        .run(serialized, run.id)
       this.db.prepare("UPDATE run_git_reviews SET status='completed' WHERE run=?").run(run.id)
       this.event(run.id, 'run.completed', {})
       this.updateHistoryView(run.session, committedView, messages, run.id)
       this.db
         .prepare('UPDATE sessions SET messages=?,updated=? WHERE id=?')
-        .run(JSON.stringify(messages), Date.now(), run.session)
+        .run(serialized, Date.now(), run.session)
       deleteHistoryView(this.db, run.session, run.id)
     })
   }

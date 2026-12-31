@@ -1,5 +1,10 @@
 import type { Usage } from '../lib/api.ts'
-import { contextPressure } from '@agent-workbench/protocol/context'
+import {
+  contextPressure,
+  contextProjectionDescription,
+  contextNextStep,
+  type ContextProjection,
+} from '@agent-workbench/protocol/context'
 import { Button } from './ui/button.tsx'
 const n = (x: number | null | undefined) => (x == null ? '未知' : x.toLocaleString())
 export function ContextRing({ usage, onOpen }: { usage?: Usage; onOpen: () => void }) {
@@ -122,6 +127,63 @@ export function ContextOverview({ usage }: { usage?: Usage }) {
               </div>
             ))}
           </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+export function ContextProjectionOverview({
+  projection,
+  unavailable,
+}: {
+  projection?: ContextProjection
+  unavailable: boolean
+}) {
+  return (
+    <section className="space-y-2 rounded-lg border p-3 text-xs" aria-label="已提交历史投影">
+      <h3 className="font-medium text-sm">已提交历史 · 当前投影</h3>
+      {!projection ? (
+        <p className="text-muted-foreground">
+          {unavailable ? '当前无法读取投影检查，请核实会话状态后重试。' : '正在检查已提交历史…'}
+        </p>
+      ) : (
+        <>
+          <dl className="space-y-2">
+            {(
+              [
+                [
+                  '投影字符 / 本地字符预算',
+                  n(projection.projectedChars) + ' / ' + n(projection.charBudget),
+                ],
+                ['已提交消息条数', n(projection.committedMessages)],
+                ['消息估算 Token', n(projection.estimatedMessageTokens)],
+                ['配置模型窗口 Token', n(projection.windowTokens)],
+              ] as const
+            ).map(([label, value]) => (
+              <div className="flex justify-between gap-2" key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {projection.projectedChars > projection.charBudget && (
+            <p className="text-warning font-medium">已提交投影超过本地字符预算</p>
+          )}
+          <p className="text-muted-foreground">
+            不包含下一轮消息、动态指令及工具定义；不是完整 SDK 请求或供应商实际用量。普通
+            Chat、续接与子任务不使用归档投影。
+          </p>
+          <p role="status">{contextProjectionDescription(projection)}</p>
+          {projection.compaction !== 'no-reduction' && (
+            <p className="text-muted-foreground">
+              现有压缩仅归档符合条件的长工具输出，纯文本对话不压缩。
+            </p>
+          )}
+          {(projection.compaction !== 'candidate' ||
+            projection.projectedChars > projection.charBudget) && (
+            <p className="text-muted-foreground">{contextNextStep}</p>
+          )}
         </>
       )}
     </section>

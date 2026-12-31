@@ -12,7 +12,7 @@ export const contextBudget = (value?: string) =>
 export class ContextLimitError extends Error {
   constructor() {
     super(
-      '无法在不丢失用户约束或当前工具/审批链的情况下压缩，请缩短任务或调整 AGENT_CONTEXT_CHARS。'
+      '本地上下文字符预算不足，未执行无法安全完成的压缩；纯文本对话不会被现有工具归档压缩。请缩短任务或调整 AGENT_CONTEXT_CHARS。'
     )
   }
 }

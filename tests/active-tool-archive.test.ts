@@ -339,73 +339,76 @@ it('真实 SDK 审批恢复后的大输出归档：副作用只执行一次，�
   }
 })
 
-it('实际公网读取工具经本地 HTTP 响应 fixture 获得大型正文，归档投影不改变交付和来源证据', async () => {
-  const env = await openEnvironment({})
-  const store = new AppStore()
-  const url = 'https://8.8.8.8/archive-fixture'
-  const body = '合成原文'.repeat(3900) + '真实尾部'
-  let requests = 0,
-    calls = 0
-  const originalFetch = globalThis.fetch
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === url) {
-      requests++
-      return new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } })
-    }
-    return originalFetch(input, init)
-  })
-  try {
-    store.ensureSession('s', 'scope')
-    const run = store.start('s', '请阅读 ' + url + ' 并总结', undefined, 'auto', {
-      chatMode: 'agent',
+it.each(['请阅读 https://8.8.8.8/archive-fixture 并总结', '联网核实原文事实'])(
+  '实际公网读取工具获得大型正文，归档投影保留正文证据：%s',
+  async (question) => {
+    const env = await openEnvironment({})
+    const store = new AppStore()
+    const url = 'https://8.8.8.8/archive-fixture'
+    const body = '合成原文'.repeat(3900) + '真实尾部'
+    let requests = 0,
+      calls = 0
+    const originalFetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === url) {
+        requests++
+        return new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      }
+      return originalFetch(input, init)
     })
-    const model = new MockLanguageModelV4({
-      doStream: async (options) => {
-        if (++calls === 1)
+    try {
+      store.ensureSession('s', 'scope')
+      const run = store.start('s', question, undefined, 'auto', {
+        chatMode: 'agent',
+      })
+      const model = new MockLanguageModelV4({
+        doStream: async (options) => {
+          if (++calls === 1)
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'fetch',
+                    toolName: 'web_fetch',
+                    input: JSON.stringify({ url }),
+                  },
+                  finish('tool-calls'),
+                ],
+              }),
+            }
+          const input = JSON.stringify(options.prompt)
+          expect(input).toContain('已归档工具返回值 ID=')
+          expect(input).toContain(url)
+          expect(input).not.toContain(body)
           return {
             stream: simulateReadableStream({
               chunks: [
-                {
-                  type: 'tool-call',
-                  toolCallId: 'fetch',
-                  toolName: 'web_fetch',
-                  input: JSON.stringify({ url }),
-                },
-                finish('tool-calls'),
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: '阅读完成' },
+                { type: 'text-end', id: 't' },
+                finish('stop'),
               ],
             }),
           }
-        const input = JSON.stringify(options.prompt)
-        expect(input).toContain('已归档工具返回值 ID=')
-        expect(input).toContain(url)
-        expect(input).not.toContain(body)
-        return {
-          stream: simulateReadableStream({
-            chunks: [
-              { type: 'text-start', id: 't' },
-              { type: 'text-delta', id: 't', delta: '阅读完成' },
-              { type: 'text-end', id: 't' },
-              finish('stop'),
-            ],
-          }),
-        }
-      },
-    })
-    const completed = await streamChat(store, run, model, env, 64000, () => {})
-    expect(completed.status, completed.message).toBe('completed')
-    expect(requests).toBe(1)
-    expect(calls).toBe(2)
-    expect(store.webRunSources(run.id).map((source) => source.url)).toContain(url)
-    expect(
-      store.events('s', run.id).find((event) => event.type === 'context.archived')?.data
-    ).toMatchObject({ tool: 'web_fetch', upstreamTruncated: 'no' })
-    expect(
-      store.events('s', run.id).find((event) => event.type === 'run.delivery_checked')?.data
-    ).toMatchObject({ category: 'online', outcome: 'verified' })
-    expect(JSON.stringify(store.history('s'))).toContain(body)
-  } finally {
-    vi.unstubAllGlobals()
-    store.close()
-    await env.close()
+        },
+      })
+      const completed = await streamChat(store, run, model, env, 64000, () => {})
+      expect(completed.status, completed.message).toBe('completed')
+      expect(requests).toBe(1)
+      expect(calls).toBe(2)
+      expect(store.webRunSources(run.id).map((source) => source.url)).toContain(url)
+      expect(
+        store.events('s', run.id).find((event) => event.type === 'context.archived')?.data
+      ).toMatchObject({ tool: 'web_fetch', upstreamTruncated: 'no' })
+      expect(
+        store.events('s', run.id).find((event) => event.type === 'run.delivery_checked')?.data
+      ).toMatchObject({ category: 'online', outcome: 'verified', sourceEvidence: 'body' })
+      expect(JSON.stringify(store.history('s'))).toContain(body)
+    } finally {
+      vi.unstubAllGlobals()
+      store.close()
+      await env.close()
+    }
   }
-})
+)

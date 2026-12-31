@@ -1,4 +1,14 @@
-import { compactSession, canReadContext } from '@agent-workbench/core/agent/context-snapshot'
+import { metricConfig } from '@agent-workbench/core/agent/metrics'
+import {
+  contextNoReduction,
+  contextNextStep,
+  contextProjectionDescription,
+} from '@agent-workbench/protocol/context'
+import {
+  compactSession,
+  canReadContext,
+  inspectContextProjection,
+} from '@agent-workbench/core/agent/context-snapshot'
 import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
@@ -20,6 +30,7 @@ import {
 } from '@agent-workbench/core/presets/index'
 import { ManagedInstallations } from '@agent-workbench/core/config/managed-tools'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { McpStartup } from '@agent-workbench/core/mcp/index'
 import { streamChat, contextForTurn } from '@agent-workbench/core/agent/chat'
 import { runLimits } from '@agent-workbench/core/agent/limits'
 import { contextBudget } from '@agent-workbench/core/agent/context'
@@ -87,25 +98,58 @@ async function main() {
     model = createModel(config),
     budget = contextBudget(runtimeEnv.AGENT_CONTEXT_CHARS)
   const installations = await ManagedInstallations.open(runtimeEnv)
+  const mcpStartup = new McpStartup(runtimeEnv.AGENT_MCP_CONFIG)
+  const createEnvironment = () =>
+    openEnvironment(runtimeEnv, installations.active, {
+      open: (managed) => mcpStartup.runtime(managed),
+    })
   let environment: Awaited<ReturnType<typeof openEnvironment>>
   try {
-    environment = await openEnvironment(runtimeEnv, installations.active)
+    environment = await createEnvironment()
   } catch (error) {
     if (!installations.disableActive()) throw error
-    environment = await openEnvironment(runtimeEnv, installations.active)
+    environment = await createEnvironment()
   }
   if (installations.activationIssue) console.warn(installations.activationIssue)
-  const store = openStore()
+  for (const node of environment.harness.management.mcp)
+    if (node.status === 'unavailable')
+      console.warn('MCP ' + node.name + ' 启动不可用，未注册工具；修正后请重启。')
+  let store: ReturnType<typeof openStore>
+  try {
+    store = openStore()
+  } catch (error) {
+    await environment.close()
+    throw error
+  }
   let session = values.session || process.env.AGENT_SESSION || 'default'
-  let scope = await sessionScope(config, environment.tools, runtimeEnv, environment.harness?.scope)
-  store.ensureSession(
-    session,
-    scope,
-    profile.id,
-    workspace.id,
-    await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope),
-    resolvePreset(runtimeEnv.AGENT_PRESET).id
-  )
+  let scope: string
+  try {
+    scope = await sessionScope(config, environment.tools, runtimeEnv, environment.harness?.scope)
+    store.ensureSession(
+      session,
+      scope,
+      profile.id,
+      workspace.id,
+      await modelBinding(config, environment.tools, runtimeEnv, environment.harness?.scope),
+      resolvePreset(runtimeEnv.AGENT_PRESET).id
+    )
+  } catch (error) {
+    await environment.close()
+    store.close()
+    throw error
+  }
+  const assertScope = async () => {
+    try {
+      if (
+        (await sessionScope(config, environment.tools, runtimeEnv, environment.harness?.scope)) ===
+        scope
+      )
+        return
+    } catch {
+      /* 不暴露配置的读取错误。 */
+    }
+    throw Error('执行环境配置已变化，请重启并重新确认')
+  }
   let active: AbortController | undefined
   async function drive(input: string | undefined, ask?: Decision) {
     if (input !== undefined && (!input.trim() || input.length > 32_000)) {
@@ -119,6 +163,7 @@ async function main() {
     ])
     stdout.write('助手：')
     try {
+      await assertScope()
       let run =
         input === undefined
           ? store.claim(session)
@@ -142,6 +187,7 @@ async function main() {
         }
         if (result.status !== 'awaiting') {
           stdout.write('\n' + result.message + '\n')
+          if (store.state(session).budgetReason === 'budget-context') console.log(contextNextStep)
           return false
         }
         const pending = store.pending(run.id)
@@ -149,6 +195,7 @@ async function main() {
           if (item.decision !== undefined) continue
           const decision = ask ? await ask(item, signal) : false
           signal.throwIfAborted()
+          await assertScope()
           store.decide(
             session,
             item.id,
@@ -157,6 +204,7 @@ async function main() {
           )
         }
         signal.throwIfAborted()
+        await assertScope()
         run = store.claim(session)
       }
     } catch (error) {
@@ -277,7 +325,23 @@ async function main() {
         } else if (input === '/runs') {
           console.log(JSON.stringify(store.listRuns(session), null, 2))
         } else if (input === '/usage') {
-          console.log(JSON.stringify(store.usage(session), null, 2))
+          const projection = inspectContextProjection(
+            store,
+            session,
+            budget,
+            metricConfig(runtimeEnv).window,
+            canReadContext(environment.policy, environment.harness?.env)
+          )
+          console.log(JSON.stringify({ ...store.usage(session), projection }, null, 2))
+          console.log(
+            'projection 为已提交历史本地估算，不是供应商实际 Token；不包含下一轮消息、指令和工具定义。仅允许读取归档的 Agent 路径使用归档投影。'
+          )
+          console.log(contextProjectionDescription(projection))
+          if (
+            projection.compaction !== 'candidate' ||
+            projection.projectedChars > projection.charBudget
+          )
+            console.log(contextNextStep)
         } else if (input === '/compact') {
           try {
             console.log(
@@ -289,7 +353,7 @@ async function main() {
                   'manual',
                   canReadContext(environment.policy, environment.harness?.env)
                 ) ?? {
-                  message: '没有可安全压缩的历史',
+                  message: contextNoReduction + contextNextStep,
                 },
                 null,
                 2
@@ -310,8 +374,9 @@ async function main() {
             console.log('请先恢复或放弃未完成任务。')
             continue
           }
+          await assertScope()
           await environment.close()
-          environment = await openEnvironment(runtimeEnv, installations.active)
+          environment = await createEnvironment()
           scope = await sessionScope(
             config,
             environment.tools,

@@ -3,9 +3,14 @@ import { describe, it, expect } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream, type ModelMessage, type LanguageModelUsage } from 'ai'
 import { AppStore } from '@agent-workbench/core/storage/index'
+import { contextChars } from '@agent-workbench/core/agent/context'
 import { stableHash } from '@agent-workbench/core/agent/prompt'
 import { normalizeUsage, summarizeUsage } from '@agent-workbench/core/agent/metrics'
-import { compactSession, restoreContext } from '@agent-workbench/core/agent/context-snapshot'
+import {
+  compactSession,
+  restoreContext,
+  inspectContextProjection,
+} from '@agent-workbench/core/agent/context-snapshot'
 import { streamChat, type Environment } from '@agent-workbench/core/agent/chat'
 import { builtinTools } from '@agent-workbench/core/tools/builtin'
 
@@ -33,22 +38,51 @@ describe('缓存感知核心', () => {
     const store = new AppStore()
     try {
       store.ensureSession('safe', 'scope')
-      const first = store.start('safe', '原始约束')
-      const raw: ModelMessage[] = [
-        ...first.messages,
-        { role: 'assistant', content: '关键决定'.repeat(2000) },
-      ]
-      store.complete(first, raw)
-      expect(compactSession(store, 'safe', 1024, 'manual')).toBeNull()
+      for (let i = 0; i < 8; i++) {
+        const run = store.start('safe', '原始约束' + String(i))
+        const assistant = { role: 'assistant' as const, content: '关'.repeat(2300) }
+        if (i === 7) {
+          assistant.content += '定'.repeat(19801 - contextChars([...run.messages, assistant]))
+        }
+        store.complete(run, [...run.messages, assistant])
+      }
+      const raw = store.history('safe')
+      expect(raw).toHaveLength(16)
+      expect(contextChars(raw)).toBe(19801)
+      const runs = store.listRuns('safe')
+      const before = inspectContextProjection(store, 'safe', 4096, null, true)
+      expect(before).toMatchObject({
+        committedMessages: 16,
+        projectedChars: 19801,
+        charBudget: 4096,
+        windowTokens: null,
+        compaction: 'no-reduction',
+      })
+      expect(inspectContextProjection(store, 'safe', 4096, null, false)).toMatchObject({
+        compaction: 'blocked',
+        blockedReason: expect.stringContaining('权限'),
+      })
+      expect(compactSession(store, 'safe', 4096, 'manual')).toBeNull()
       expect(store.contextSnapshot('safe')).toBeNull()
+      expect(store.listRuns('safe')).toEqual(runs)
+      expect(store.history('safe')).toEqual(raw)
       const next = store.start('safe', '继续')
+      expect(inspectContextProjection(store, 'safe', 4096, null, true)).toMatchObject({
+        compaction: 'blocked',
+        blockedReason: expect.stringContaining('当前任务'),
+      })
       const model = streamModel()
-      expect((await streamChat(store, next, model, env, 1024, () => {}, undefined)).status).toBe(
+      expect((await streamChat(store, next, model, env, 4096, () => {}, undefined)).status).toBe(
         'paused'
       )
+      expect(store.state('safe')).toMatchObject({
+        status: 'paused',
+        budgetReason: 'budget-context',
+      })
       expect(model.doStreamCalls).toHaveLength(0)
       expect(store.history('safe')).toEqual(raw)
       expect(store.usage('safe').compactions).toHaveLength(0)
+      expect(store.contextSnapshot('safe')).toBeNull()
     } finally {
       store.close()
     }
@@ -165,7 +199,14 @@ describe('缓存感知核心', () => {
         { role: 'assistant', content: '关键决策：先验证，再实施。' },
       ]
       store.complete(first, raw)
+      const candidate = inspectContextProjection(store, 's', 4000, 128000, true)
+      expect(candidate.compaction).toBe('candidate')
+      expect(store.contextSnapshot('s')).toBeNull()
       const result = compactSession(store, 's', 4000, 'manual')
+      expect(candidate.candidateChars).toBe(result?.afterChars)
+      expect(inspectContextProjection(store, 's', 4000, 128000, true).compaction).toBe(
+        'no-reduction'
+      )
       expect(result?.afterChars).toBeLessThan(result!.beforeChars)
       expect(store.history('s')).toEqual(raw)
       const snapshot = store.contextSnapshot('s')!

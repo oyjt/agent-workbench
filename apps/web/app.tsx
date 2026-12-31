@@ -1,3 +1,4 @@
+import { contextNoReduction, contextNextStep } from '@agent-workbench/protocol/context'
 import { Textarea } from './components/ui/textarea.tsx'
 import { SelectField, SelectOption } from './components/ui/select-field.tsx'
 import type { PresetId } from '@agent-workbench/protocol/api'
@@ -166,7 +167,7 @@ function runNotice(state: Session['state']) {
     case 'model_output':
       return '模型输出为空或异常，未确认完成；请核实后恢复或放弃。'
     case 'budget-context':
-      return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
+      return '上下文空间不足，已安全暂停。' + contextNextStep
     case 'continuation-review':
       return '执行计划仍有未完成事项；请查看任务计划，核实后放弃并开启新任务。'
     case 'delivery-missing':
@@ -1893,6 +1894,17 @@ function App() {
             <UsagePanel
               key={current.id}
               usage={usage}
+              sessionId={current.id}
+              sessionStatus={current.state.status}
+              projectionKey={
+                disabled
+                  ? undefined
+                  : [
+                      current.updated,
+                      current.model?.id,
+                      current.jobs?.some((job) => ['running', 'interrupted'].includes(job.status)),
+                    ].join(':')
+              }
               section={panel === 'context' ? 'context' : 'usage'}
               disabled={disabled}
               compactRequest={
@@ -1910,7 +1922,9 @@ function App() {
                   if (currentRef.current?.id === id) {
                     update(result)
                     setNotice(
-                      result.change ? '上下文压缩成功，原始历史保留' : '暂无可安全压缩的历史'
+                      result.change
+                        ? '上下文压缩成功，原始历史保留'
+                        : contextNoReduction + contextNextStep
                     )
                   }
                   return !!result.change

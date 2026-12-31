@@ -22,7 +22,11 @@ import { globalRules } from '../workspace/rules.ts'
 
 export async function openEnvironment(
   env: NodeJS.ProcessEnv = process.env,
-  active?: ManagedRuntime
+  active?: ManagedRuntime,
+  mcpSource?: {
+    open: (managed: ManagedRuntime['mcp']) => ReturnType<typeof openMcp>
+    metadataOnly?: boolean
+  }
 ) {
   active ??= (await ManagedInstallations.open(env)).active
   env = { ...env, AGENT_PRESETS_JSON: JSON.stringify(loadPresetSettings(env)) }
@@ -106,7 +110,9 @@ export async function openEnvironment(
       preset.tools !== 'no-external' &&
       (!customization.tools || customization.tools.some((n) => n.startsWith('mcp_')))
     ) {
-      mcp = await openMcp(env.AGENT_MCP_CONFIG, active.mcp)
+      mcp = await (mcpSource
+        ? mcpSource.open(active.mcp)
+        : openMcp(env.AGENT_MCP_CONFIG, active.mcp))
       Object.assign(tools, mcp.tools)
     }
     for (const [name, definition] of Object.entries(extensions.tools)) {
@@ -192,7 +198,13 @@ export async function openEnvironment(
         ...server,
         tools: server.tools.filter((t) => Object.hasOwn(tools, t.name)),
       }))
-      .filter((server) => !customization.tools || server.tools.length)
+      .filter(
+        (server) =>
+          !customization.tools ||
+          server.tools.length ||
+          (server.status === 'unavailable' &&
+            customization.tools.some((name) => name.startsWith('mcp_' + server.name + '_')))
+      )
     const skillFingerprints = Object.hasOwn(tools, 'load_skill')
       ? discovered
           .flatMap((s) => s.fingerprints)
@@ -213,6 +225,16 @@ export async function openEnvironment(
         ...(Object.keys(customization).length ? [customization] : []),
         ...(active.fingerprint ? ['managed:' + active.fingerprint] : []),
         ...(skillFingerprints.length ? [skillFingerprints] : []),
+        ...(mcp?.servers.some((server) => server.status === 'unavailable')
+          ? [
+              [
+                'mcp-unavailable',
+                ...mcp.servers
+                  .filter((server) => server.status === 'unavailable')
+                  .map((server) => server.name),
+              ],
+            ]
+          : []),
       ]),
       env,
       workspaceBrowser: workspace
@@ -338,23 +360,26 @@ export async function openEnvironment(
         },
       },
     }
+    let closePromise: Promise<void> | undefined
     return {
       tools,
       policy,
       harness,
+      ...(mcp && mcpSource?.metadataOnly ? { metadataOnly: true as const } : {}),
       jobs,
       verificationWorkspace: workspace,
       workspace: workspace
         ? { root: workspace.root, mode: workspace.mode, isolation: workspace.isolation }
         : undefined,
-      close: async () => {
-        try {
-          await jobs?.close()
-          await extensions.emit('close', {})
-        } finally {
-          await mcp?.close()
-        }
-      },
+      close: () =>
+        (closePromise ??= (async () => {
+          try {
+            await jobs?.close()
+            await extensions.emit('close', {})
+          } finally {
+            await mcp?.close()
+          }
+        })()),
     }
   } catch (error) {
     await mcp?.close()

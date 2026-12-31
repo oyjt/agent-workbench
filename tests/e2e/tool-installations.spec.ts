@@ -76,7 +76,12 @@ test('MCP 可信清单核对指纹、明确确认与卸载：不热启动、不�
   await expect(managed.getByRole('button', { name: '安装 managed-fixture' })).toBeVisible()
   expect((await state(page)).mcp).toEqual(initial.mcp)
   expect((await state(page)).restartRequired).toBe(initial.restartRequired)
-  await expect(page.getByRole('button', { name: '测试连接' })).toHaveCount(1)
+  await expect(
+    page
+      .locator('section')
+      .filter({ has: page.getByText('fixture', { exact: true }) })
+      .getByRole('button', { name: '测试连接' })
+  ).toHaveCount(1)
   // 同一服务的另一个管理请求先更新清单；旧确认必须被真实服务器拒绝且不能自动重试。
   await managed.getByRole('button', { name: '安装 managed-fixture' }).click()
   const external = await page.request.post(endpoint + '/change', { data: requests[0] })

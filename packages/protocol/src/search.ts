@@ -35,10 +35,18 @@ export type ToolInfo = {
   deferred: boolean
 }
 
-/** 启动时真实发现的 MCP 工具结构快照，不含连接地址、命令或认证参数。 */
+/** 启动时 MCP 的真实可用状态及工具结构快照，不含连接地址、命令或认证参数。 */
 export type McpServerInfo = {
   name: string
   transport: 'stdio' | 'http'
+  status: 'available' | 'unavailable'
+  reason?:
+    | 'timeout'
+    | 'limit'
+    | 'invalid-tools'
+    | 'discovery-failed'
+    | 'connection-failed'
+    | 'cleanup-failed'
   tools: { name: string; schema?: string }[]
 }
 export type McpTestResult = {

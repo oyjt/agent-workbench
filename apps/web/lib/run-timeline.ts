@@ -120,6 +120,25 @@ const categories: Record<DeliveryCheck['category'], string> = {
 }
 const kinds = { artifact: '实际产物', workspace: '工作区文件', source: '实际公开来源' } as const
 export function deliveryDetail(delivery: DeliveryCheck): string {
+  if (delivery.category === 'online') {
+    const evidence =
+      delivery.sourceEvidence === 'body'
+        ? '已记录实际正文读取'
+        : delivery.sourceEvidence === 'citation'
+          ? '已记录供应商引用关联；原文未核实'
+          : delivery.sourceEvidence === 'source'
+            ? '已记录实际来源；原文未核实'
+            : '原文证据未确认'
+    return (
+      '公开来源 · ' +
+      evidence +
+      (delivery.outcome === 'verified'
+        ? '（不证明事实真值）'
+        : delivery.outcome === 'blocked'
+          ? ' · 交付受阻，检查工具与权限'
+          : ' · 未满足实际交付要求')
+    )
+  }
   return (
     categories[delivery.category] +
     ' · ' +

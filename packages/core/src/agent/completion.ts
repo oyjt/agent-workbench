@@ -11,6 +11,7 @@ import { readDocument } from './document-reader.ts'
 import { projectTests } from '../storage/project-tests.ts'
 import { evaluateCondition } from './verification.ts'
 import { suppliedUrlGroups } from '../tools/web-turn.ts'
+import { isPublicWebRead } from '../tools/public-web-read.ts'
 
 /** 仅高置信的明确执行指令；普通问答、示例、方案及不明确的用户目标不强制工具。 */
 export function deliveryRequirement(text: string, agent: boolean): DeliveryRequirement | undefined {
@@ -118,7 +119,14 @@ export function deliveryRequirement(text: string, agent: boolean): DeliveryRequi
     ) &&
     /(?:联网|网络|网页|链接|https?:\/\/|web\b|online\b)/i.test(action)
   )
-    return { category: 'online' }
+    return {
+      category: 'online',
+      ...(/(?:(?:^|联网|并|再)\s*(?:核实|核查|查证|验证)|(?:读取|阅读|查阅|核对)\s*(?:网页|原文|正文)|(?:原文|正文)\s*(?:证据|核实|核对)|\b(?:verify|fact[ -]check|read the (?:original|page))\b)/i.test(
+        action
+      )
+        ? { originalRequired: true }
+        : {}),
+    }
 }
 
 const metadata = z.object({
@@ -225,40 +233,77 @@ export async function checkDelivery(
     const groups = suppliedUrlGroups(run)
     const sources = store.webRunSources(run.id)
     if (!sources.length) return missing
-    if (!groups.length) return passed('source')
-    // 每条明确链接必须有实际正文；同一原始链接的规范化/尾标点候选作为一组。
+    const cited = store.db
+      .prepare("SELECT data FROM run_events WHERE run=? AND type='web.citation'")
+      .all(run.id)
+      .some((row) => {
+        const data = z.object({ urls: z.array(z.string()) }).safeParse(JSON.parse(String(row.data)))
+        return (
+          data.success && data.data.urls.some((url) => sources.some((source) => source.url === url))
+        )
+      })
+    const sourceEvidence = cited ? 'citation' : 'source'
+    const sourceResult = (verified: boolean, body: boolean): DeliveryCheck => ({
+      ...(verified ? passed('source') : missing),
+      sourceEvidence: body ? 'body' : sourceEvidence,
+    })
+    // 只把真实内置读取执行、当前 Run 的合法调用结果和本轮来源匹配视为正文。
+    // 原生检索/citation、任意同名插件、Provider 隐藏阅读都不证明本地见过正文。
+    const trusted =
+      permits('web_fetch') &&
+      isPublicWebRead('web_fetch', env.tools.web_fetch) &&
+      permission('web_fetch', env.tools, env.policy) !== 'deny'
     const calls = new Map<string, number[]>(),
-      matched = new Set<number>(),
-      current = messages.slice(store.deliveryUserIndex(run.id))
-    for (const m of current)
-      if (Array.isArray(m.content))
-        for (const part of m.content) {
-          if (part.type === 'tool-call' && part.toolName === 'web_fetch') {
-            const input = z.object({ url: z.string() }).safeParse(part.input)
-            if (input.success)
-              try {
-                const u = new URL(input.data.url)
-                u.hash = ''
+      matched = new Set<number>()
+    let body = false
+    const current = messages.slice(store.deliveryUserIndex(run.id))
+    for (const m of current) {
+      if (!trusted || !Array.isArray(m.content)) continue
+      for (const part of m.content) {
+        signal.throwIfAborted()
+        if (part.type === 'tool-call' && part.toolName === 'web_fetch') {
+          const input = z.object({ url: z.string() }).safeParse(part.input)
+          if (input.success) {
+            try {
+              const u = new URL(input.data.url)
+              u.hash = ''
+              const timings = store.db
+                .prepare('SELECT tool,status FROM tool_timings WHERE run=? AND call_id=?')
+                .all(run.id, part.toolCallId)
+              if (
+                timings.length === 1 &&
+                timings[0].tool === 'web_fetch' &&
+                timings[0].status === 'completed'
+              ) {
                 const indices = groups.flatMap((group, i) => (group.has(u.href) ? [i] : []))
-                if (indices.length) calls.set(part.toolCallId, indices)
-              } catch {
-                /* 非法 URL */
+                calls.set(part.toolCallId, indices)
               }
-          }
-          if (
-            part.type === 'tool-result' &&
-            calls.has(part.toolCallId) &&
-            part.output.type === 'json'
-          ) {
-            const parsed = z
-              .object({ url: z.string(), content: z.string().min(1) })
-              .safeParse(part.output.value)
-            if (parsed.success && sources.some((s) => s.url === parsed.data.url))
-              for (const i of calls.get(part.toolCallId) ?? []) matched.add(i)
+            } catch {
+              /* 非法 URL 或不可核实调用 */
+            }
           }
         }
-    if (matched.size === groups.length) return passed('source')
-    return missing
+        if (
+          part.type === 'tool-result' &&
+          part.toolName === 'web_fetch' &&
+          calls.has(part.toolCallId) &&
+          part.output.type === 'json'
+        ) {
+          const parsed = z
+            .object({ url: z.string(), content: z.string().trim().min(1) })
+            .safeParse(part.output.value)
+          if (parsed.success && sources.some((s) => s.url === parsed.data.url)) {
+            body = true
+            for (const i of calls.get(part.toolCallId) ?? []) matched.add(i)
+          }
+        }
+      }
+    }
+    // 关闭联网时，上游偶然提供的引用仍可展示，但不能代替用户未授权的联网交付。
+    if (store.searchMode(run.id) === 'off') return sourceResult(false, body)
+    if (groups.length) return sourceResult(matched.size === groups.length, body)
+    if (requirement.originalRequired && !body) return sourceResult(false, false)
+    return sourceResult(true, body)
   }
   if (
     requirement.category !== 'code' &&
