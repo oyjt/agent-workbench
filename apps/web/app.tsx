@@ -164,7 +164,7 @@ function runNotice(state: Session['state']) {
     case 'cancelled':
       return '运行已停止，可核实后恢复或放弃。'
     case 'model_output':
-      return '模型输出格式异常，未确认完成；请核实后恢复或放弃。'
+      return '模型输出为空或异常，未确认完成；请核实后恢复或放弃。'
     case 'budget-context':
       return '上下文空间不足；请调整可用窗口后恢复，或放弃后缩短请求/安全压缩上下文，再开启新 Run。'
     case 'continuation-review':

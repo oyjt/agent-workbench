@@ -269,7 +269,8 @@ it('官方 native 搜索供给实际 SDK，ask/deny 不注册 provider 工具，
             modelConfig: config,
           })
         ).status
-      ).toBe('completed')
+      ).toBe(mode === 'allow' ? 'paused' : 'completed')
+      if (mode === 'allow') expect(store.state('s').reason).toBe('model_output')
       expect(JSON.stringify(model.doStreamCalls[0].tools).includes('web_search')).toBe(
         mode === 'allow'
       )
