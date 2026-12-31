@@ -51,6 +51,7 @@
     "./config/workspaces": "./src/config/workspaces.ts",
     "./extensions/index": "./src/extensions/index.ts",
     "./mcp/index": "./src/mcp/index.ts",
+    "./mcp/registry": "./src/mcp/registry.ts",
     "./policy/index": "./src/policy/index.ts",
     "./presets/index": "./src/presets/index.ts",
     "./providers/index": "./src/providers/index.ts",

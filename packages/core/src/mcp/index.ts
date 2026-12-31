@@ -4,6 +4,10 @@ import { createMCPClient, type MCPClient, type ListToolsResult } from '@ai-sdk/m
 import { McpCleanupError, OwnedStdioTransport } from './stdio.ts'
 import { type ToolSet } from 'ai'
 import { toolSchemaSummary } from '../tools/catalog.ts'
+import { isOAuthServer, readMcpOAuthToken, McpOAuth } from './oauth.ts'
+import { pinnedMcpFetch, publicMcpUrl } from './network.ts'
+import { discoverReferences } from './references.ts'
+import type { McpReference, McpReferenceSnapshot } from '@agent-workbench/protocol/search'
 import type { McpServerInfo } from '@agent-workbench/protocol/search'
 import { z } from 'zod'
 
@@ -29,6 +33,10 @@ const configSchema = z
           z
             .object({
               name: identifier,
+              workspace: z
+                .string()
+                .regex(/^[a-z][a-z0-9_-]{0,63}$/)
+                .optional(),
               transport: z.literal('stdio'),
               command: z.string().min(1),
               args: z.array(z.string()).max(32).default([]),
@@ -38,9 +46,22 @@ const configSchema = z
           z
             .object({
               name: identifier,
+              workspace: z
+                .string()
+                .regex(/^[a-z][a-z0-9_-]{0,63}$/)
+                .optional(),
               transport: z.literal('http'),
               url: urlSchema,
               headers: z.record(z.string(), z.string()).default({}),
+              trust: z.literal('public').optional(),
+              oauth: z
+                .object({
+                  issuer: urlSchema,
+                  clientId: z.string().trim().min(1).max(256),
+                  scope: z.string().trim().min(1).max(512).optional(),
+                })
+                .strict()
+                .optional(),
             })
             .strict(),
         ])
@@ -51,6 +72,23 @@ const configSchema = z
 
 export function parseMcpConfig(value: unknown) {
   const config = configSchema.parse(value)
+  for (const server of config.servers)
+    if (isOAuthServer(server)) {
+      const issuer = new URL(server.oauth.issuer),
+        resource = new URL(server.url)
+      if (
+        issuer.search ||
+        resource.search ||
+        Object.keys(server.headers).length ||
+        server.trust === 'public'
+      )
+        throw Error('OAuth 仅支持明确配置的资源、issuer、public client，不接受混合认证')
+    }
+  for (const server of config.servers)
+    if (server.transport === 'http' && server.trust === 'public') {
+      publicMcpUrl(server.url)
+      if (Object.keys(server.headers).length) throw Error('公开 Registry MCP 不接受认证头')
+    }
   if (new Set(config.servers.map((s) => s.name)).size !== config.servers.length)
     throw Error('MCP 服务名称重复')
   return config
@@ -71,7 +109,12 @@ const closeMs = 1_000
 const maxPages = 8
 const maxTools = 64
 
-async function connect(server: Server, signal: AbortSignal) {
+async function connect(
+  server: Server,
+  signal: AbortSignal,
+  bearer?: string,
+  env: NodeJS.ProcessEnv = process.env
+) {
   // 不接受客户端命令、URL、环境变量或头部；仅采用用户可信的服务端配置。
   const stdio = server.transport === 'stdio' ? new OwnedStdioTransport(server) : undefined
   try {
@@ -80,12 +123,23 @@ async function connect(server: Server, signal: AbortSignal) {
         type: 'http',
         // 类型收窄由 stdio 分支保证。
         url: server.transport === 'http' ? server.url : '',
-        headers: server.transport === 'http' ? server.headers : {},
+        headers:
+          server.transport === 'http'
+            ? { ...server.headers, ...(bearer ? { authorization: 'Bearer ' + bearer } : {}) }
+            : {},
         redirect: 'error',
         // SDK HTTP close() 的 DELETE 未提供 deadline；保留真实关闭，且只访问已配置 URL。
         fetch: async (input, init) => {
-          const response = await fetch(input, {
+          if (
+            server.transport !== 'http' ||
+            new URL(String(input)).href !== new URL(server.url).href
+          )
+            throw Error('MCP 请求目标已变化')
+          if (isOAuthServer(server) && (await readMcpOAuthToken(server, env))?.token !== bearer)
+            throw Error('MCP OAuth 授权已变更或过期')
+          const request = {
             ...init,
+            redirect: 'error' as const,
             signal:
               init?.method === 'DELETE'
                 ? AbortSignal.any([
@@ -93,7 +147,16 @@ async function connect(server: Server, signal: AbortSignal) {
                     ...(init.signal ? [init.signal] : []),
                   ])
                 : init?.signal,
-          })
+          }
+          const response =
+            server.trust === 'public' ||
+            (isOAuthServer(server) && new URL(server.url).protocol === 'https:')
+              ? await pinnedMcpFetch(
+                  String(input),
+                  request,
+                  (url) => url.href === new URL(server.url).href
+                )
+              : await fetch(input, request)
           if (init?.method === 'DELETE') await response.body?.cancel().catch(() => {})
           return response
         },
@@ -154,6 +217,8 @@ type NodeDiscovery = {
   info: McpServerInfo
   tools: ToolSet
   close: () => Promise<void>
+  authFingerprint?: string
+  snapshot?: (reference: McpReference, signal?: AbortSignal) => Promise<McpReferenceSnapshot>
 }
 const unavailable = (
   server: Server,
@@ -165,16 +230,25 @@ const unavailable = (
     status: 'unavailable',
     reason,
     tools: [],
+    ...(isOAuthServer(server) ? { oauth: true } : {}),
+    ...(server.workspace ? { workspace: server.workspace } : {}),
   },
   tools: Object.create(null),
   close: async () => {},
 })
-async function discoverNode(server: Server, metadataOnly = false): Promise<NodeDiscovery> {
+async function discoverNode(
+  server: Server,
+  metadataOnly = false,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<NodeDiscovery> {
   const signal = AbortSignal.timeout(discoveryMs)
   let connection: Awaited<ReturnType<typeof connect>> | undefined
   try {
-    connection = await connect(server, signal)
-    const discovered = await discover(connection.client, signal)
+    const auth = isOAuthServer(server) ? await readMcpOAuthToken(server, env) : undefined
+    if (isOAuthServer(server) && !auth) return unavailable(server, 'authorization-required')
+    connection = await connect(server, signal, auth?.token, env)
+    const refs = await discoverReferences(connection.client, server.name, signal, metadataOnly)
+    const discovered = refs.capabilities.tools ? await discover(connection.client, signal) : {}
     const tools: ToolSet = Object.create(null)
     const registered: McpServerInfo['tools'] = []
     for (const [name, definition] of Object.entries(discovered)) {
@@ -186,6 +260,11 @@ async function discoverNode(server: Server, metadataOnly = false): Promise<NodeD
       tools[key] = metadataOnly ? { ...definition, execute: undefined } : definition
       registered.push({ name: key, schema })
     }
+    for (const [name, definition] of Object.entries(refs.tools)) {
+      if (Object.hasOwn(tools, name)) throw new InvalidToolName()
+      tools[name] = definition
+      registered.push({ name, schema: await toolSchemaSummary(definition) })
+    }
     if (metadataOnly) await connection.close()
     return {
       info: {
@@ -193,9 +272,15 @@ async function discoverNode(server: Server, metadataOnly = false): Promise<NodeD
         transport: server.transport,
         status: 'available',
         tools: registered,
+        capabilities: refs.capabilities,
+        ...(isOAuthServer(server) ? { oauth: true } : {}),
+        references: refs.references,
+        ...(server.workspace ? { workspace: server.workspace } : {}),
       },
       tools,
       close: metadataOnly ? async () => {} : connection.close,
+      snapshot: metadataOnly ? undefined : refs.snapshot,
+      authFingerprint: auth?.fingerprint,
     }
   } catch (error) {
     try {
@@ -224,7 +309,9 @@ async function discoverNode(server: Server, metadataOnly = false): Promise<NodeD
 type McpOpen = {
   tools: ToolSet
   servers: McpServerInfo[]
+  authBindings: Record<string, string>
   close: () => Promise<void>
+  snapshot: (reference: McpReference, signal?: AbortSignal) => Promise<McpReferenceSnapshot>
   test: (name: string) => Promise<import('@agent-workbench/protocol/search').McpTestResult>
 }
 type Original = Awaited<ReturnType<typeof readMcpConfig>> | undefined
@@ -232,9 +319,12 @@ async function assemble(
   path: string | undefined,
   original: Original,
   managed: readonly McpDefinition[],
-  getNode: (server: Server) => Promise<NodeDiscovery>
+  getNode: (server: Server) => Promise<NodeDiscovery>,
+  workspace?: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<McpOpen> {
-  const config = parseMcpConfig({ servers: [...(original?.config.servers ?? []), ...managed] })
+  const all = parseMcpConfig({ servers: [...(original?.config.servers ?? []), ...managed] })
+  const config = { servers: all.servers.filter((s) => !s.workspace || s.workspace === workspace) }
   const managedNames = new Set(managed.map((server) => server.name))
   // 最多八个节点并行、每个共享单一发现期限，目录不会随 workspace/preset 数量累加。
   const discovered = await Promise.all(config.servers.map(getNode))
@@ -276,7 +366,25 @@ async function assemble(
     return {
       tools,
       servers,
+      authBindings: Object.fromEntries(
+        discovered
+          .filter(
+            (n) =>
+              n.authFingerprint &&
+              servers.some((s) => s.name === n.info.name && s.status === 'available')
+          )
+          .map((n) => [n.info.name, n.authFingerprint!])
+      ),
       close,
+      snapshot: async (reference, signal) => {
+        const node = discovered.find((n) => n.info.name === reference.server)
+        if (
+          !node?.snapshot ||
+          !servers.some((s) => s.name === reference.server && s.status === 'available')
+        )
+          throw Error('MCP 引用不可用')
+        return node.snapshot(reference, signal)
+      },
       // 显式诊断仍仅测试同一可信启动定义，永不激活工具。
       test: async (name) => {
         const started = performance.now()
@@ -287,9 +395,15 @@ async function assemble(
             return { status: 'changed', durationMs: durationMs() }
           const configured = config.servers.find((server) => server.name === name)
           if (!configured) return { status: 'unavailable', durationMs: durationMs() }
-          const node = await discoverNode(configured, true)
+          const node = await discoverNode(configured, true, env)
           return node.info.status === 'available'
-            ? { status: 'connected', durationMs: durationMs(), toolCount: node.info.tools.length }
+            ? {
+                status: 'connected',
+                durationMs: durationMs(),
+                toolCount: node.info.tools.length,
+                resourceCount: node.info.references?.filter((r) => r.kind === 'resource').length,
+                promptCount: node.info.references?.filter((r) => r.kind === 'prompt').length,
+              }
             : { status: 'failed', durationMs: durationMs() }
         } catch {
           return { status: 'failed', durationMs: durationMs() }
@@ -302,9 +416,21 @@ async function assemble(
   }
 }
 
-export async function openMcp(path?: string, managed: readonly McpDefinition[] = []) {
+export async function openMcp(
+  path?: string,
+  managed: readonly McpDefinition[] = [],
+  workspace?: string,
+  env: NodeJS.ProcessEnv = process.env
+) {
   const original = path ? await readMcpConfig(path) : undefined
-  return assemble(path, original, managed, (server) => discoverNode(server))
+  return assemble(
+    path,
+    original,
+    managed,
+    (server) => discoverNode(server, false, env),
+    workspace,
+    env
+  )
 }
 
 /** Hono 生命周期内仅缓存已关闭探测的工具元数据和失败节点；实际 Run 不共享连接。 */
@@ -312,8 +438,20 @@ export class McpStartup {
   private original?: Promise<Original>
   private readonly nodes = new Map<string, Promise<NodeDiscovery>>()
   private readonly path?: string
-  constructor(path?: string) {
+  private readonly env: NodeJS.ProcessEnv
+  readonly oauth: McpOAuth
+  constructor(path?: string, env: NodeJS.ProcessEnv = process.env) {
     this.path = path
+    this.env = { ...env }
+    this.oauth = new McpOAuth(env)
+  }
+  async oauthServer(name: string, workspace?: string) {
+    const original = await this.config()
+    const server = original?.config.servers.find(
+      (s) => s.name === name && (!s.workspace || s.workspace === workspace)
+    )
+    if (!server || !isOAuthServer(server)) throw Error('OAuth 服务未明确配置')
+    return server
   }
 
   private async config() {
@@ -324,27 +462,41 @@ export class McpStartup {
     return original
   }
 
-  async catalog(managed: readonly McpDefinition[]) {
-    return assemble(this.path, await this.config(), managed, (server) => {
-      // 启动配置（含受管定义）固定，不缓存或接受浏览器提交的节点。
-      const key = createHash('sha256').update(JSON.stringify(server)).digest('hex')
-      let node = this.nodes.get(key)
-      if (!node) {
-        node = discoverNode(server, true)
-        this.nodes.set(key, node)
-      }
-      return node
-    })
+  async catalog(managed: readonly McpDefinition[], workspace?: string) {
+    return assemble(
+      this.path,
+      await this.config(),
+      managed,
+      (server) => {
+        // 启动配置（含受管定义）固定，不缓存或接受浏览器提交的节点。
+        const key = createHash('sha256').update(JSON.stringify(server)).digest('hex')
+        let node = this.nodes.get(key)
+        if (!node) {
+          node = discoverNode(server, true, this.env)
+          this.nodes.set(key, node)
+        }
+        return node
+      },
+      workspace,
+      this.env
+    )
   }
 
-  async runtime(managed: readonly McpDefinition[]) {
+  async runtime(managed: readonly McpDefinition[], workspace?: string) {
     const original = await this.config()
-    const frozen = await this.catalog(managed)
-    return assemble(this.path, original, managed, async (server) => {
-      const info = frozen.servers.find((node) => node.name === server.name)
-      // 启动失败的节点直到明确重启均不加入运行工具，也不自动重试。
-      if (info?.status === 'unavailable') return unavailable(server, info.reason!)
-      return discoverNode(server)
-    })
+    const frozen = await this.catalog(managed, workspace)
+    return assemble(
+      this.path,
+      original,
+      managed,
+      async (server) => {
+        const info = frozen.servers.find((node) => node.name === server.name)
+        // 启动失败的节点直到明确重启均不加入运行工具，也不自动重试。
+        if (info?.status === 'unavailable') return unavailable(server, info.reason!)
+        return discoverNode(server, false, this.env)
+      },
+      workspace,
+      this.env
+    )
   }
 }

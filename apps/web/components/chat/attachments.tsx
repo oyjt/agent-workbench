@@ -24,7 +24,7 @@ import {
   type AttachmentView,
   type WorkspaceReference,
 } from '@agent-workbench/protocol/attachments'
-import type { SkillReference } from '@agent-workbench/protocol/search'
+import type { McpReference, SkillReference } from '@agent-workbench/protocol/search'
 import type { ArtifactReference } from '@agent-workbench/protocol/artifacts'
 import { Button } from '../ui/button.tsx'
 
@@ -34,24 +34,35 @@ export type DraftAttachment = { preview: AttachmentView } & (
       reference?: never
       artifactReference?: never
       skillReference?: never
+      mcpReference?: never
     }
   | {
       reference: WorkspaceReference
       payload?: never
       artifactReference?: never
       skillReference?: never
+      mcpReference?: never
     }
   | {
       artifactReference: ArtifactReference
       payload?: never
       reference?: never
       skillReference?: never
+      mcpReference?: never
     }
   | {
       skillReference: SkillReference
+      mcpReference?: never
       payload?: never
       reference?: never
       artifactReference?: never
+    }
+  | {
+      mcpReference: McpReference
+      payload?: never
+      reference?: never
+      artifactReference?: never
+      skillReference?: never
     }
 )
 const payloadBytes = (file: DraftAttachment) =>
@@ -219,17 +230,20 @@ export function DraftAttachments({
                 ? '工作区引用 · 版本 ' + f.reference.sha256.slice(0, 12)
                 : f.skillReference
                   ? '技能 · ' + f.skillReference.digest.slice(0, 12)
-                  : f.artifactReference
-                    ? '产物引用 · 版本 v' + f.artifactReference.version
-                    : f.preview.workspaceReference ||
-                        f.preview.artifactReference ||
-                        f.preview.skillReference
-                      ? '历史引用快照 · 不重新读取'
-                      : f.preview.extracted
-                        ? '已提取文字'
-                        : documentMediaTypeForName(f.preview.name)
-                          ? '待发送后解析'
-                          : '已就绪'}
+                  : f.mcpReference
+                    ? 'MCP ' + f.mcpReference.kind + ' · 发送时读取'
+                    : f.artifactReference
+                      ? '产物引用 · 版本 v' + f.artifactReference.version
+                      : f.preview.workspaceReference ||
+                          f.preview.artifactReference ||
+                          f.preview.skillReference ||
+                          f.preview.mcpReference
+                        ? '历史引用快照 · 不重新读取'
+                        : f.preview.extracted
+                          ? '已提取文字'
+                          : documentMediaTypeForName(f.preview.name)
+                            ? '待发送后解析'
+                            : '已就绪'}
             </span>
           </span>
           <button

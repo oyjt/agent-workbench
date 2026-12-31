@@ -99,7 +99,7 @@ export class ExecutionCatalog {
     models = loadProfiles(env),
     workspaces = loadWorkspaces(env),
     active?: ManagedRuntime,
-    mcpStartup = new McpStartup(env.AGENT_MCP_CONFIG)
+    mcpStartup = new McpStartup(env.AGENT_MCP_CONFIG, env)
   ) {
     const catalog = new ExecutionCatalog(models, workspaces, env)
     try {
@@ -113,7 +113,7 @@ export class ExecutionCatalog {
             workspace
           )
           const initial = await openEnvironment(profileEnvironment(base, defaultModel), active, {
-            open: (managed) => mcpStartup.catalog(managed),
+            open: (managed) => mcpStartup.catalog(managed, workspace.id),
             metadataOnly: true,
           })
           catalog.prototypes.set(key(defaultModel.id, workspace.id, preset), initial)

@@ -96,6 +96,13 @@ await writeFile(
         args: [fileURLToPath(new URL('./management-mcp.ts', import.meta.url))],
         env: {},
       },
+      {
+        name: 'reference-fixture',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./reference-mcp.ts', import.meta.url))],
+        env: {},
+      },
       // 真实缺失的可信外部命令：浏览器应显示不可用，不得阻塞服务。
       { name: 'broken-fixture', transport: 'stdio', command: join(dir, 'missing-mcp'), env: {} },
     ],

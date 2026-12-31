@@ -1,4 +1,4 @@
-import type { SkillInfo } from '@agent-workbench/protocol/search'
+import type { McpReference, McpReferenceItem, SkillInfo } from '@agent-workbench/protocol/search'
 import { contextNoReduction, contextNextStep } from '@agent-workbench/protocol/context'
 import { Textarea } from './components/ui/textarea.tsx'
 import { SelectField, SelectOption } from './components/ui/select-field.tsx'
@@ -871,6 +871,7 @@ function App() {
                 text,
                 attachments: files.flatMap((f) => (f.payload ? [f.payload] : [])),
                 workspaceReferences: files.flatMap((f) => (f.reference ? [f.reference] : [])),
+                mcpReferences: files.flatMap((f) => (f.mcpReference ? [f.mcpReference] : [])),
                 skillReferences: files.flatMap((f) => (f.skillReference ? [f.skillReference] : [])),
                 artifactReferences: files.flatMap((f) =>
                   f.artifactReference ? [f.artifactReference] : []
@@ -951,7 +952,9 @@ function App() {
       transferFailed = true
       setNotice(
         rejectedResponse &&
-          files.some((f) => f.reference || f.artifactReference || f.skillReference)
+          files.some(
+            (f) => f.reference || f.artifactReference || f.skillReference || f.mcpReference
+          )
           ? '文件引用或会话状态已变化，已暂停发送；请重新选择引用后再发送'
           : '传输中断或会话状态已变更，正在同步；请核实后再发送'
       )
@@ -983,7 +986,9 @@ function App() {
             uncertain: !rejectedResponse,
             referenceRejected:
               rejectedResponse &&
-              files.some((f) => !!(f.reference || f.artifactReference || f.skillReference)),
+              files.some(
+                (f) => !!(f.reference || f.artifactReference || f.skillReference || f.mcpReference)
+              ),
           },
           ...items,
         ])
@@ -1114,7 +1119,8 @@ function App() {
           (file) =>
             file.preview.workspaceReference ||
             file.preview.artifactReference ||
-            file.preview.skillReference
+            file.preview.skillReference ||
+            file.preview.mcpReference
         )
           ? '已创建独立分支；历史引用转为已保存文本附件，不重新读取工作区或产物'
           : '已创建独立分支；历史工具不会被自动重放'
@@ -1272,6 +1278,7 @@ function App() {
             item.reference ||
             item.artifactReference ||
             item.skillReference ||
+            item.mcpReference ||
             (!!item.payload && isTextAttachmentName(item.payload.name))
         )
         .reduce((n, item) => n + item.preview.size, 0) +
@@ -1332,6 +1339,7 @@ function App() {
             item.reference ||
             item.artifactReference ||
             item.skillReference ||
+            item.mcpReference ||
             (!!item.payload && isTextAttachmentName(item.payload.name))
         )
         .reduce((n, item) => n + item.preview.size, 0) +
@@ -1391,6 +1399,59 @@ function App() {
       {
         skillReference,
         preview: { name: skill.name, size: skill.size, mediaType: 'text/plain', skillReference },
+      },
+    ]
+    draftRef.current = { ...draftRef.current, files: next }
+    setAttachments(next)
+    requestAnimationFrame(() => promptRef.current?.focus())
+    return true
+  }
+  function addMcpReference(
+    session: string | undefined,
+    reference: McpReference,
+    item: McpReferenceItem
+  ) {
+    if (
+      !session ||
+      currentRef.current?.id !== session ||
+      inputDisabled ||
+      attachmentBusy ||
+      !item.manualAllowed
+    )
+      return false
+    const files = draftRef.current.files
+    if (
+      files.some(
+        (f) => f.mcpReference?.server === reference.server && f.mcpReference.id === reference.id
+      )
+    ) {
+      setNotice('MCP 引用已添加')
+      return false
+    }
+    const reservedSize = maxTextAttachmentBytes
+    if (
+      files.length >= maxAttachments ||
+      files.reduce((n, f) => n + f.preview.size, 0) + reservedSize > maxTotalAttachmentBytes ||
+      files
+        .filter((f) => !f.payload || isTextAttachmentName(f.payload.name))
+        .reduce((n, f) => n + f.preview.size, 0) +
+        reservedSize >
+        maxTotalTextAttachmentBytes
+    ) {
+      setNotice('MCP 引用需预留 32 KiB；请移除其他大文本引用')
+      return false
+    }
+    const { server, kind, id } = reference
+    const next: DraftAttachment[] = [
+      ...files,
+      {
+        mcpReference: reference,
+        preview: {
+          name: item.name,
+          size: reservedSize,
+          mediaType: 'text/plain',
+          mcpReference: { server, kind, id },
+        },
       },
     ]
     draftRef.current = { ...draftRef.current, files: next }
@@ -2223,6 +2284,7 @@ function App() {
         }
         initialTab={extension?.kind === 'skills' ? 'skills' : undefined}
         onSkill={addSkillReference}
+        onMcp={addMcpReference}
       />
       <SessionLineageDialog
         session={lineageSession}
@@ -2642,7 +2704,10 @@ function App() {
                           {item.files
                             .filter(
                               (file) =>
-                                file.reference || file.artifactReference || file.skillReference
+                                file.reference ||
+                                file.artifactReference ||
+                                file.skillReference ||
+                                file.mcpReference
                             )
                             .map((file, index) => (
                               <span key={index} className="block break-all">
@@ -2655,9 +2720,11 @@ function App() {
                                       file.skillReference.name +
                                       ' ' +
                                       file.skillReference.digest.slice(0, 12)
-                                    : file.preview.name +
-                                      ' · 产物版本 v' +
-                                      file.artifactReference!.version}
+                                    : file.mcpReference
+                                      ? 'MCP ' + file.preview.name
+                                      : file.preview.name +
+                                        ' · 产物版本 v' +
+                                        file.artifactReference!.version}
                               </span>
                             ))}
                         </p>

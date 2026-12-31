@@ -1,5 +1,6 @@
 import { loadExtensions } from '../extensions/index.ts'
-import type { SkillReference, ToolSource } from '@agent-workbench/protocol/search'
+import { referenceToolName } from '../mcp/references.ts'
+import type { McpReference, SkillReference, ToolSource } from '@agent-workbench/protocol/search'
 import { addTools, toolInfo, toolSchemaSummary } from '../tools/catalog.ts'
 import {
   resolvePreset,
@@ -187,7 +188,7 @@ export async function openEnvironment(
     ) {
       mcp = await (mcpSource
         ? mcpSource.open(active.mcp)
-        : openMcp(env.AGENT_MCP_CONFIG, active.mcp))
+        : openMcp(env.AGENT_MCP_CONFIG, active.mcp, env.AGENT_WORKSPACE_SCOPE, env))
       for (const server of mcp.servers)
         for (const { name } of server.tools) {
           if (!Object.hasOwn(mcp.tools, name)) throw Error('MCP 工具元数据不一致')
@@ -281,6 +282,13 @@ export async function openEnvironment(
       .map((server) => ({
         ...server,
         tools: server.tools.filter((t) => Object.hasOwn(tools, t.name)),
+        references: server.references
+          ?.filter((r) => Object.hasOwn(tools, referenceToolName(server.name, r.kind)))
+          .map((r) => ({
+            ...r,
+            manualAllowed:
+              permission(referenceToolName(server.name, r.kind), tools, policy) !== 'deny',
+          })),
       }))
       .filter(
         (server) =>
@@ -331,6 +339,7 @@ export async function openEnvironment(
           ? [
               [
                 'mcp-bindings',
+                mcp.authBindings,
                 Object.entries(toolSources)
                   .filter(
                     ([name, source]) => source.sourceKind === 'mcp' && Object.hasOwn(tools, name)
@@ -448,6 +457,19 @@ export async function openEnvironment(
         : undefined,
       management: {
         mcp: mcpServers,
+        mcpSnapshot: async (reference: McpReference, signal?: AbortSignal) => {
+          const selected = mcpServers
+            .find((s) => s.name === reference.server)
+            ?.references?.find((r) => r.id === reference.id && r.kind === reference.kind)
+          if (
+            !selected?.manualAllowed ||
+            !mcp ||
+            permission(referenceToolName(reference.server, reference.kind), tools, policy) ===
+              'deny'
+          )
+            throw Error('MCP 引用未获权限')
+          return mcp.snapshot(reference, signal)
+        },
         skills: discovered
           .flatMap((item) => item.validation)
           .filter(

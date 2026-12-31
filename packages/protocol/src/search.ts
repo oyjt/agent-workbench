@@ -48,6 +48,34 @@ export type ToolInfo = ToolSource & {
   deferred: boolean
 }
 
+export const mcpReferenceSchema = z
+  .object({
+    server: z.string().regex(/^[a-z][a-z0-9_-]{0,19}$/),
+    kind: z.enum(['resource', 'prompt']),
+    id: z.string().regex(/^[a-f0-9]{64}$/),
+    arguments: z.record(z.string().min(1).max(100), z.string().max(2000)).optional(),
+    confirmed: z.literal(true).optional(),
+  })
+  .strict()
+  .refine(
+    (v) => !v.arguments || (v.kind === 'prompt' && Object.keys(v.arguments).length <= 12),
+    'MCP 引用参数无效'
+  )
+export type McpReference = z.infer<typeof mcpReferenceSchema>
+export type McpReferenceItem = {
+  id: string
+  kind: 'resource' | 'prompt'
+  name: string
+  arguments?: Array<{ name: string; required: boolean }>
+  manualAllowed?: boolean
+}
+export type McpReferenceSnapshot = {
+  reference: Omit<McpReference, 'arguments'>
+  name: string
+  text: string
+  size: number
+}
+
 /** 启动时 MCP 的真实可用状态及工具结构快照，不含连接地址、命令或认证参数。 */
 export type McpServerInfo = {
   name: string
@@ -60,12 +88,19 @@ export type McpServerInfo = {
     | 'discovery-failed'
     | 'connection-failed'
     | 'cleanup-failed'
+    | 'authorization-required'
   tools: { name: string; schema?: string }[]
+  capabilities?: { tools: boolean; resources: boolean; prompts: boolean }
+  references?: McpReferenceItem[]
+  workspace?: string
+  oauth?: boolean
 }
 export type McpTestResult = {
   status: 'connected' | 'failed' | 'changed' | 'unavailable'
   durationMs: number
   toolCount?: number
+  resourceCount?: number
+  promptCount?: number
   hasMore?: boolean
 }
 export const skillReferenceSchema = z
@@ -164,6 +199,8 @@ export type InstallationEntry = {
   endpoint?: string
   enabled?: boolean
   skillSource?: SkillSource
+  workspace?: string
+  mcpRegistry?: { name: string; version: string }
   files?: SkillFileInfo[]
 }
 export type InstallationState = {
@@ -189,9 +226,31 @@ const installBase = {
   revision: installDigest,
   confirmed: z.literal(true),
 }
+export type McpRegistryCandidate = {
+  id: string
+  name: string
+  version: string
+  description: string
+  endpoint?: string
+  installable: boolean
+}
+export type McpRegistryPage = { servers: McpRegistryCandidate[]; cursor?: string }
+export type McpInstallPreview = InstallationEntry & { token: string }
 export const installationChangeSchema = z.union([
   z
-    .object({ ...installBase, kind: z.literal('mcp'), action: z.enum(['install', 'uninstall']) })
+    .object({
+      ...installBase,
+      kind: z.literal('mcp'),
+      action: z.literal('install'),
+      token: z.uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      ...installBase,
+      kind: z.literal('mcp'),
+      action: z.enum(['install', 'uninstall', 'enable', 'disable']),
+    })
     .strict(),
   z
     .object({

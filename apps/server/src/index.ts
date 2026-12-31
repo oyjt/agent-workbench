@@ -20,10 +20,12 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/api/')) c.header('cache-control', 'no-store')
   const host = c.req.header('host'),
     origin = c.req.header('origin')
+  // OAuth 回调仅允许精确 GET 路径跨站导航；state 单次绑定阻止 CSRF，其余跨源规则完全保留。
+  const oauthCallback = c.req.method === 'GET' && c.req.path === '/api/tools/mcp/oauth/callback'
   if (
     !['127.0.0.1:' + port, 'localhost:' + port].includes(host ?? '') ||
     (origin && origin !== 'http://' + host) ||
-    c.req.header('sec-fetch-site') === 'cross-site'
+    (!oauthCallback && c.req.header('sec-fetch-site') === 'cross-site')
   )
     return c.text('禁止跨源请求', 403)
   if (

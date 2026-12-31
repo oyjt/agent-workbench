@@ -21,15 +21,46 @@ import type {
   InstallationEntry,
   InstallationState,
   SkillInstallPreview,
+  McpInstallPreview,
 } from '@agent-workbench/protocol/search'
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
 const base = { name, digest: hash }
+const registryDefinition = z
+  .object({
+    name: z.string().regex(/^registry-[a-f0-9]{11}$/),
+    transport: z.literal('http'),
+    url: z.string().url().max(2048),
+    headers: z.object({}).strict(),
+    trust: z.literal('public'),
+    workspace: z
+      .string()
+      .regex(/^[a-z][a-z0-9_-]{0,63}$/)
+      .optional(),
+  })
+  .strict()
+const registrySource = z
+  .object({ name: z.string().min(1).max(250), version: z.string().min(1).max(120) })
+  .strict()
+
 const record = z
   .object({
     version: z.literal(1),
-    mcp: z.array(z.object(base).strict()).max(8),
+    mcp: z
+      .array(
+        z
+          .object({
+            ...base,
+            enabled: z.boolean().optional(),
+            registry: z
+              .object({ definition: registryDefinition, source: registrySource })
+              .strict()
+              .optional(),
+          })
+          .strict()
+      )
+      .max(8),
     skills: z
       .array(
         z.union([
@@ -84,6 +115,12 @@ function validateSkill(content: string, existing = false) {
 }
 function validateCatalog(value: unknown) {
   const result = record.parse(value)
+  for (const item of result.mcp)
+    if (item.registry) {
+      const checked = parseMcpConfig({ servers: [item.registry.definition] }).servers[0]
+      if (checked.name !== item.name || stableHash([checked, item.registry.source]) !== item.digest)
+        throw Error('Registry MCP 版本指纹无效')
+    }
   for (const skill of result.skills) {
     const parsed =
       'content' in skill
@@ -102,6 +139,8 @@ async function loadManifest(env: NodeJS.ProcessEnv): Promise<McpDefinition[]> {
   const path = join(root, basename(requested))
   const definitions = parseMcpConfig(JSON.parse(await readBoundedText(root, path, 64_000))).servers
   for (const item of definitions) {
+    if (item.transport === 'http' && item.oauth)
+      throw Error('OAuth 当前只允许 AGENT_MCP_CONFIG 直接可信配置')
     if (
       item.transport === 'stdio' &&
       (!isAbsolute(item.command) ||
@@ -137,6 +176,16 @@ export class ManagedInstallations {
   private runtime: ManagedRuntime
   private activeCatalog: Catalog
   private activationError?: string
+  private mcpPreviews = new Map<
+    string,
+    {
+      definition: z.infer<typeof registryDefinition>
+      source: z.infer<typeof registrySource>
+      digest: string
+      revision: string
+      expires: number
+    }
+  >()
   private previews = new Map<
     string,
     { pkg: SkillPackage; expires: number; revision: string; previousDigest?: string }
@@ -176,15 +225,26 @@ export class ManagedInstallations {
       activationError: string | undefined
     try {
       if (initial.mcp.length || initial.skills.length) {
-        const manifest = initial.mcp.length ? await loadManifest(env) : []
+        const manifest = initial.mcp.some((m) => !m.registry && m.enabled !== false)
+          ? await loadManifest(env)
+          : []
         const extMcp = initial.mcp.length ? await externalMcpNames(env) : [],
           extSkill = initial.skills.length ? await externalSkillNames(env) : []
-        const definitions = initial.mcp.map((item) => {
-          const def = manifest.find((x) => x.name === item.name)
-          if (!def || mcpDigest(def) !== item.digest || extMcp.includes(item.name))
-            throw Error('受管 MCP 来源已变化或名称冲突')
-          return def
-        })
+        const definitions = initial.mcp
+          .filter((m) => m.enabled !== false)
+          .map((item) => {
+            const def = item.registry
+              ? parseMcpConfig({ servers: [item.registry.definition] }).servers[0]
+              : manifest.find((x) => x.name === item.name)
+            if (
+              !def ||
+              (item.registry ? stableHash([def, item.registry.source]) : mcpDigest(def)) !==
+                item.digest ||
+              extMcp.includes(item.name)
+            )
+              throw Error('受管 MCP 来源已变化或名称冲突')
+            return def
+          })
         if (
           definitions.length + extMcp.length > 8 ||
           initial.skills.some((item) => item.enabled !== false && extSkill.includes(item.name))
@@ -272,6 +332,42 @@ export class ManagedInstallations {
       previousDigest: existing?.digest,
     }
   }
+  async previewMcp(server: McpDefinition, candidateSource: unknown): Promise<McpInstallPreview> {
+    const source = registrySource.parse(candidateSource)
+    const definition = registryDefinition.parse(server)
+    const checked = parseMcpConfig({ servers: [definition] }).servers[0]
+    const digest = stableHash([checked, source]),
+      pending = await ManagedInstallations.read(this.root)
+    if (
+      pending.mcp.some((m) => m.name === definition.name) ||
+      (await externalMcpNames(this.env)).includes(definition.name)
+    )
+      throw Error('MCP 名称冲突，请先确认卸载旧版本')
+    const token = randomUUID()
+    for (const [key, value] of this.mcpPreviews)
+      if (value.expires < Date.now()) this.mcpPreviews.delete(key)
+    if (this.mcpPreviews.size >= 8) this.mcpPreviews.delete(this.mcpPreviews.keys().next().value!)
+    this.mcpPreviews.set(token, {
+      definition,
+      source,
+      digest,
+      revision: stableHash(pending),
+      expires: Date.now() + 300_000,
+    })
+    return {
+      kind: 'mcp',
+      name: definition.name,
+      digest,
+      source: '官方 MCP Registry',
+      transport: 'http',
+      endpoint: definition.url,
+      workspace: definition.workspace,
+      mcpRegistry: source,
+      token,
+      active: false,
+      installed: false,
+    }
+  }
   async state(): Promise<InstallationState> {
     const pending = await ManagedInstallations.read(this.root)
     let manifest: McpDefinition[] = [],
@@ -287,10 +383,17 @@ export class ManagedInstallations {
       installed: boolean,
       active: boolean
     ): InstallationEntry => {
-      const def =
+      const mcp =
         kind === 'mcp'
-          ? manifest.find((s) => s.name === item.name && mcpDigest(s) === item.digest)
+          ? [...pending.mcp, ...this.activeCatalog.mcp].find(
+              (m) => m.name === item.name && m.digest === item.digest
+            )
           : undefined
+      const def =
+        mcp?.registry?.definition ??
+        (kind === 'mcp'
+          ? manifest.find((s) => s.name === item.name && mcpDigest(s) === item.digest)
+          : undefined)
       const skill =
         kind === 'skill'
           ? [...pending.skills, ...this.activeCatalog.skills].find(
@@ -302,13 +405,30 @@ export class ManagedInstallations {
         name: item.name,
         digest: item.digest,
         source:
-          kind === 'mcp' ? mcSource : skill && 'source' in skill ? skill.source.kind : 'SKILL.md',
+          kind === 'mcp'
+            ? mcp?.registry
+              ? '官方 MCP Registry'
+              : mcSource
+            : skill && 'source' in skill
+              ? skill.source.kind
+              : 'SKILL.md',
         active,
         installed,
         ...(def
           ? {
               transport: def.transport,
-              ...(def.transport === 'http' ? { endpoint: new URL(def.url).hostname } : {}),
+              ...(def.workspace ? { workspace: def.workspace } : {}),
+              ...(mcp?.registry ? { mcpRegistry: mcp.registry.source } : {}),
+              ...(mcp
+                ? {
+                    enabled:
+                      pending.mcp.find((m) => m.name === mcp.name && m.digest === mcp.digest)
+                        ?.enabled !== false,
+                  }
+                : {}),
+              ...(def.transport === 'http'
+                ? { endpoint: mcp?.registry ? def.url : new URL(def.url).hostname }
+                : {}),
             }
           : {}),
         ...(skill
@@ -390,6 +510,34 @@ export class ManagedInstallations {
           throw Error('只可卸载已确认的受管条目')
         if (input.kind === 'mcp') pending.mcp = pending.mcp.filter((v) => v.name !== input.name)
         else pending.skills = pending.skills.filter((v) => v.name !== input.name)
+      } else if (
+        input.kind === 'mcp' &&
+        (input.action === 'enable' || input.action === 'disable')
+      ) {
+        const existing = pending.mcp.find((m) => m.name === input.name && m.digest === input.digest)
+        if (!existing) throw Error('MCP 版本已变化')
+        if (input.action === 'enable' && (await externalMcpNames(this.env)).includes(input.name))
+          throw Error('MCP 名称冲突')
+        existing.enabled = input.action === 'enable'
+      } else if (input.kind === 'mcp' && 'token' in input) {
+        const preview = this.mcpPreviews.get(input.token)
+        if (
+          !preview ||
+          preview.expires < Date.now() ||
+          preview.revision !== input.revision ||
+          preview.definition.name !== input.name ||
+          preview.digest !== input.digest ||
+          pending.mcp.some((m) => m.name === input.name) ||
+          (await externalMcpNames(this.env)).includes(input.name) ||
+          pending.mcp.length + (await externalMcpNames(this.env)).length >= 8
+        )
+          throw Error('Registry MCP 预览已失效')
+        pending.mcp.push({
+          name: input.name,
+          digest: input.digest,
+          registry: { definition: preview.definition, source: preview.source },
+        })
+        this.mcpPreviews.delete(input.token)
       } else if (
         input.kind === 'skill' &&
         (input.action === 'enable' || input.action === 'disable')

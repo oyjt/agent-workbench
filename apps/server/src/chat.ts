@@ -26,10 +26,12 @@ import {
   skillFileSchema,
   skillRemoteSchema,
   skillReferenceSchema,
+  mcpReferenceSchema,
 } from '@agent-workbench/protocol/search'
 import { SkillSources } from '@agent-workbench/core/skills/sources'
 import { preparePackage } from '@agent-workbench/core/skills/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { McpRegistry } from '@agent-workbench/core/mcp/registry'
 import { McpStartup } from '@agent-workbench/core/mcp/index'
 import { streamChat, contextForTurn, type Environment } from '@agent-workbench/core/agent/chat'
 import { parseProfiles, publicProfile, saveModelSettings } from '@agent-workbench/core/config/index'
@@ -94,6 +96,15 @@ const inputSchema = z.discriminatedUnion('action', [
       workspaceReferences: z.array(workspaceReferenceSchema).max(maxAttachments).optional(),
       artifactReferences: z.array(artifactReferenceSchema).max(maxAttachments).optional(),
       skillReferences: z.array(skillReferenceSchema).max(maxAttachments).optional(),
+      mcpReferences: z
+        .array(
+          mcpReferenceSchema.refine(
+            (reference) => reference.confirmed === true,
+            '请明确确认 MCP 引用'
+          )
+        )
+        .max(maxAttachments)
+        .optional(),
       searchMode: searchModeSchema.optional(),
       chatMode: chatModeSchema.default('agent'),
       reasoning: reasoningEffortSchema.optional(),
@@ -106,7 +117,8 @@ const inputSchema = z.discriminatedUnion('action', [
         !!v.attachments?.length ||
         !!v.workspaceReferences?.length ||
         !!v.artifactReferences?.length ||
-        !!v.skillReferences?.length,
+        !!v.skillReferences?.length ||
+        !!v.mcpReferences?.length,
       '至少输入消息、附件或文件引用'
     )
     .refine(
@@ -114,7 +126,8 @@ const inputSchema = z.discriminatedUnion('action', [
         (v.attachments?.length ?? 0) +
           (v.workspaceReferences?.length ?? 0) +
           (v.artifactReferences?.length ?? 0) +
-          (v.skillReferences?.length ?? 0) <=
+          (v.skillReferences?.length ?? 0) +
+          (v.mcpReferences?.length ?? 0) <=
         maxAttachments,
       '附件及文件引用合计最多 3 项'
     ),
@@ -225,7 +238,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           : openEnvironment(profile.env, installations.active, {
               open: async (managed) => {
                 try {
-                  return await mcpStartup.runtime(managed)
+                  return await mcpStartup.runtime(managed, profile.workspace.id)
                 } catch (error) {
                   invalidRuntimeSessions.add(id)
                   throw error
@@ -449,6 +462,47 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
       .parse(await c.req.json())
     return c.json(installations.previewSkill(content))
   })
+  const mcpRegistry = new McpRegistry()
+  let registryRequests = 0
+  app.get('/api/tools/installations/mcp/discover', async (c) => {
+    const query = z
+      .string()
+      .trim()
+      .max(120)
+      .parse(c.req.query('q') ?? '')
+    const cursor = z.string().max(512).optional().parse(c.req.query('cursor'))
+    if (registryRequests >= 2) return c.json({ error: 'MCP Registry 请求繁忙' }, 429)
+    registryRequests++
+    try {
+      return c.json(await mcpRegistry.discover(query, cursor, c.req.raw.signal))
+    } catch {
+      return c.json({ error: '官方 MCP Registry 暂不可达或安全校验失败' }, 502)
+    } finally {
+      registryRequests--
+    }
+  })
+  app.post('/api/tools/installations/mcp/preview', async (c) => {
+    const input = z
+      .object({ id: z.uuid(), session: idSchema.optional(), project: z.boolean() })
+      .strict()
+      .parse(await c.req.json())
+    if (closing || configuring || diagnostic) return c.json({ error: '当前操作不可用' }, 409)
+    try {
+      const profile = input.session ? profileFor(input.session) : undefined
+      if (
+        input.project &&
+        (!profile || profile.workspace.mode === 'off' || !profile.workspace.root)
+      )
+        throw Error('只允许已信任工作区')
+      const { server, source } = mcpRegistry.selected(
+        input.id,
+        input.project ? profile!.workspace.id : undefined
+      )
+      return c.json(await installations.previewMcp(server, source))
+    } catch {
+      return c.json({ error: 'MCP 候选已失效、名称冲突或作用域无效' }, 409)
+    }
+  })
   const skillSources = new SkillSources()
   let skillRequests = 0
   app.get('/api/tools/installations/skills/discover', async (c) => {
@@ -528,6 +582,92 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.get('/api/tools/management', (c) => {
     const details = managementSelection(c.req.query('session'))
     return c.json({ mcp: details?.mcp ?? [], skills: details?.skills ?? [] })
+  })
+  app.post('/api/tools/mcp/oauth/begin', async (c) => {
+    const input = z
+      .object({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,19}$/),
+        session: idSchema.optional(),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(await c.req.json())
+    if (
+      closing ||
+      configuring ||
+      diagnostic ||
+      running.size ||
+      starting.size ||
+      !managementSelection(input.session)?.mcp.some((s) => s.name === input.name && s.oauth)
+    )
+      return c.json({ error: 'OAuth 当前不可用' }, 409)
+    configuring = true
+    try {
+      const profile = input.session ? profileFor(input.session) : catalog.select()
+      const server = await mcpStartup.oauthServer(input.name, profile?.workspace.id)
+      return c.json({ authorizationUrl: await mcpStartup.oauth.begin(server) })
+    } catch {
+      return c.json({ error: 'OAuth 发现或安全校验失败；请核对管理员配置' }, 400)
+    } finally {
+      configuring = false
+    }
+  })
+  app.get('/api/tools/mcp/oauth/callback', async (c) => {
+    c.header('referrer-policy', 'no-referrer')
+    c.header('content-security-policy', "default-src 'none'")
+    try {
+      if (closing || configuring || running.size || starting.size) throw Error('执行环境忙')
+      const input = z
+        .object({
+          state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+          code: z.string().min(1).max(2048),
+          iss: z.string().max(2048).optional(),
+        })
+        .strict()
+        .parse({ state: c.req.query('state'), code: c.req.query('code'), iss: c.req.query('iss') })
+      configuring = true
+      try {
+        await mcpStartup.oauth.complete(input.state, input.code, input.iss)
+      } finally {
+        configuring = false
+      }
+      return c.text('MCP OAuth 授权已保存到本地服务端。关闭此页并重启服务，重新确认执行配置。')
+    } catch {
+      return c.text('OAuth 授权未确认或已失效。请返回工作台重新发起；不会自动重试。', 400)
+    }
+  })
+  app.post('/api/tools/mcp/oauth/forget', async (c) => {
+    const input = z
+      .object({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,19}$/),
+        session: idSchema.optional(),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(await c.req.json())
+    if (
+      closing ||
+      configuring ||
+      diagnostic ||
+      running.size ||
+      starting.size ||
+      !managementSelection(input.session)?.mcp.some((s) => s.name === input.name && s.oauth)
+    )
+      return c.json({ error: 'OAuth 当前不可用' }, 409)
+    try {
+      const profile = input.session ? profileFor(input.session) : catalog.select()
+      configuring = true
+      try {
+        await mcpStartup.oauth.forget(
+          await mcpStartup.oauthServer(input.name, profile?.workspace.id)
+        )
+      } finally {
+        configuring = false
+      }
+      return c.json({ restartRequired: true })
+    } catch {
+      return c.json({ error: '凭据删除未确认' }, 400)
+    }
   })
   let mcpTesting = false
   app.post('/api/tools/mcp/test', async (c) => {
@@ -1137,6 +1277,24 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           return c.json({ error: '技能引用已变化、禁用或未取得读取权限；请重新选择' }, 409)
         }
       }
+      const mcpSnapshots = []
+      if (body.action === 'send' && body.mcpReferences?.length) {
+        const seen = new Set<string>()
+        try {
+          for (const reference of body.mcpReferences) {
+            const key = reference.server + ':' + reference.id
+            if (seen.has(key) || !env.harness) throw Error('重复或不可用')
+            seen.add(key)
+            // 只执行用户本轮明确选择的引用，不由模型或任意 URL 触发；失败不重试。
+            mcpSnapshots.push(await env.harness.management.mcpSnapshot(reference, c.req.raw.signal))
+          }
+        } catch {
+          return c.json(
+            { error: 'MCP 引用无效、被拒绝或获取失败；未创建本轮 Run，请核实后重新选择' },
+            409
+          )
+        }
+      }
       let prepared
       if (body.action === 'send') {
         let content
@@ -1147,10 +1305,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
             profile.profile.supportsImages === true,
             references,
             artifactSnapshots,
-            skillSnapshots
+            skillSnapshots,
+            mcpSnapshots
           )
         } catch (error) {
-          if (artifactSnapshots.length || skillSnapshots.length)
+          if (artifactSnapshots.length || skillSnapshots.length || mcpSnapshots.length)
             return c.json({ error: '产物版本引用或附件超过安全限制，请重新选择' }, 409)
           throw error
         }
@@ -1296,6 +1455,7 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   return {
     async close() {
       closing = true
+      mcpStartup.oauth.close()
       await configurationSettled
       if (diagnostic) {
         diagnostic.controller.abort()
