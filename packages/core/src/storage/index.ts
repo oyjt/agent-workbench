@@ -2239,10 +2239,9 @@ export class AppStore {
       // 明确 HTTP 429 拒绝单独计请求，不推测其计费；除此之外未知用量不能继续。
       if (call.status === 'rejected') continue
       const usage = call.usage ? metricSchema.parse(JSON.parse(String(call.usage))) : null
+      // 归一化后的 total=null 表示无法确认完整用量，即使分项已知也不能重算。
       const total =
-        usage?.inputTokens != null && usage.outputTokens != null
-          ? (usage.totalTokens ?? usage.inputTokens + usage.outputTokens)
-          : null
+        usage?.inputTokens != null && usage.outputTokens != null ? usage.totalTokens : null
       if (total === null) unknown = true
       else tokens += total
     }

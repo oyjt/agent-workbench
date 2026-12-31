@@ -130,6 +130,10 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
   for (const kind of [
     'google',
     'google-partial',
+    'google-contradictory',
+    'google-contradictory-length',
+    'google-contradictory-resume',
+    'google-zero',
     'google-total-proven',
     'responses',
     'responses-failed',
@@ -155,12 +159,23 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
                     ? {}
                     : kind === 'google-total-proven'
                       ? { thoughtsTokenCount: 1, totalTokenCount: 9 }
-                      : { candidatesTokenCount: 3, thoughtsTokenCount: 1, totalTokenCount: 12 }),
+                      : kind === 'google-zero'
+                        ? { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 }
+                        : {
+                            candidatesTokenCount: 3,
+                            thoughtsTokenCount: 1,
+                            totalTokenCount: kind.startsWith('google-contradictory') ? 100000 : 12,
+                          }),
                 },
               }
             : {}),
         })
-        if (first) {
+        if (
+          first &&
+          (kind === 'google-contradictory-length' || kind === 'google-contradictory-resume')
+        ) {
+          event(candidate([{ text: '前半部分' }], 'MAX_TOKENS'))
+        } else if (first) {
           event(candidate([{ text: '核对工具输入', thought: true }]))
           event(
             candidate(
@@ -257,35 +272,77 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
       }
       store.ensureSession('wire', 'scope')
       const run = store.start('wire', '检查实际工具', undefined, 'off')
+      const env = {
+        tools: {
+          current_time: tool({
+            description: '只读合成工具',
+            inputSchema: z.object({ value: z.literal('fixture') }).strict(),
+            execute: ({ value }) => {
+              executions++
+              return value + '-result'
+            },
+          }),
+        },
+        policy: {},
+        close: async () => {},
+      }
+      const limits = {
+        steps: kind === 'google-contradictory-resume' ? 1 : 8,
+        tokens: 50000,
+        timeout: 180000,
+        output: 32768,
+      }
       const result = await streamChat(
         store,
         run,
         createModel(config),
-        {
-          tools: {
-            current_time: tool({
-              description: '只读合成工具',
-              inputSchema: z.object({ value: z.literal('fixture') }).strict(),
-              execute: ({ value }) => {
-                executions++
-                return value + '-result'
-              },
-            }),
-          },
-          policy: {},
-          close: async () => {},
-        },
+        env,
         64000,
         () => {},
         undefined,
-        { modelConfig: config }
+        { modelConfig: config, limits }
       )
-      if (kind === 'responses-failed' || kind === 'google-partial') {
+      if (
+        kind === 'responses-failed' ||
+        kind === 'google-partial' ||
+        kind.startsWith('google-contradictory')
+      ) {
         expect(result.status).toBe('paused')
         expect(requests).toHaveLength(1)
         expect(executions).toBe(0)
         expect(store.events('wire', run.id).some((e) => e.type === 'run.completed')).toBe(false)
         expect(JSON.stringify(store.events('wire', run.id))).not.toContain('FIXTURE_PRIVATE_ERROR')
+        if (kind.startsWith('google-contradictory')) {
+          expect(store.modelCalls('wire')[0].usage).toMatchObject({
+            inputTokens: 8,
+            outputTokens: 4,
+            totalTokens: null,
+          })
+          expect(store.state('wire').budgetReason).toBe(
+            kind === 'google-contradictory-resume' ? 'budget-steps' : 'budget-unknown'
+          )
+          expect(store.autoContinuationCount(run.id)).toBe(0)
+          if (kind === 'google-contradictory-resume') {
+            const resumed = store.claim('wire')
+            expect(
+              (
+                await streamChat(
+                  store,
+                  resumed,
+                  createModel(config),
+                  env,
+                  64000,
+                  () => {},
+                  undefined,
+                  { modelConfig: config, limits: { ...limits, steps: 4 } }
+                )
+              ).status
+            ).toBe('paused')
+            expect(requests).toHaveLength(1)
+            expect(executions).toBe(0)
+            expect(store.state('wire').budgetReason).toBe('budget-unknown')
+          }
+        }
         if (kind === 'google-partial') {
           expect(store.modelCalls('wire')[0].usage).toMatchObject({
             inputTokens: 8,
@@ -300,7 +357,7 @@ it('实际 Google 与 Responses SSE：工具身份和推理保留，截断参数
         expect(executions).toBe(1)
         expect(store.modelCalls('wire')).toHaveLength(2)
         expect(store.usage('wire').turn.totals.totalTokens).toBe(
-          kind === 'google-total-proven' ? 18 : 24
+          kind === 'google-total-proven' ? 18 : kind === 'google-zero' ? 0 : 24
         )
         expect(JSON.stringify(requests[1])).toContain('fixture-result')
         expect(JSON.stringify(requests[1])).toContain(callId)
