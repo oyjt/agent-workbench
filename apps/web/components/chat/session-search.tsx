@@ -1,5 +1,5 @@
 import { Input } from '../ui/input.tsx'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { SearchRange } from '@agent-workbench/protocol/api'
 import { Search } from 'lucide-react'
 import { api, type Listing } from '../../lib/api.ts'
@@ -47,6 +47,10 @@ export function SessionSearch({
     [loading, setLoading] = useState(false),
     [error, setError] = useState('')
   const resultsRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const listId = useId()
+  const optionId = (id: string) => listId + '-' + id
+  const selected = results[index]
   useEffect(() => {
     if (open) {
       setArchived(initialArchived)
@@ -83,7 +87,7 @@ export function SessionSearch({
     resultsRef.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: 'nearest' })
-  }, [index])
+  }, [index, results])
   const select = (row: Listing['sessions'][number]) => {
     if (loading || busy) return
     onOpen(false)
@@ -94,7 +98,7 @@ export function SessionSearch({
       <DialogContent
         className="sm:max-w-[680px]"
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
+          if (e.nativeEvent.isComposing || e.target !== inputRef.current) return
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()
             setIndex((v) =>
@@ -119,6 +123,12 @@ export function SessionSearch({
           <Search size={17} />
           <Input
             autoFocus
+            ref={inputRef}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-activedescendant={selected && !loading ? optionId(selected.id) : undefined}
             aria-label="搜索会话"
             placeholder="搜索会话标题或正文…"
 
@@ -128,74 +138,111 @@ export function SessionSearch({
           />
         </div>
         <div className="flex gap-2">
-          <Button variant={archived ? 'ghost' : 'outline'} onClick={() => setArchived(false)}>
+          <Button
+            variant={archived ? 'ghost' : 'outline'}
+            aria-pressed={!archived}
+            onClick={() => {
+              setArchived(false)
+              inputRef.current?.focus()
+            }}
+          >
             全部会话
           </Button>
-          <Button variant={archived ? 'outline' : 'ghost'} onClick={() => setArchived(true)}>
+          <Button
+            variant={archived ? 'outline' : 'ghost'}
+            aria-pressed={archived}
+            onClick={() => {
+              setArchived(true)
+              inputRef.current?.focus()
+            }}
+          >
             已归档
           </Button>
         </div>
         <div
+          id={listId}
           ref={resultsRef}
           className="max-h-80 overflow-y-auto"
           role="listbox"
           aria-label="搜索结果"
+          aria-busy={loading}
         >
-          {loading ? (
-            <p className="text-sm text-muted-foreground">搜索中…</p>
-          ) : error ? (
-            <p role="alert">{error}</p>
-          ) : !results.length ? (
-            <p className="p-4 text-center text-sm text-muted-foreground">没有匹配的会话</p>
-          ) : (
-            results.map((s, i) => (
-              <div
-                key={s.id}
-                className={'flex items-center rounded-md ' + (index === i ? 'bg-accent' : '')}
+          {results.map((s, i) => (
+            <div
+              key={s.id}
+              className={'flex items-center rounded-md ' + (index === i ? 'bg-accent' : '')}
+            >
+              <button
+                id={optionId(s.id)}
+                role="option"
+                tabIndex={-1}
+                onMouseEnter={() => setIndex(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                aria-label={s.title}
+                aria-selected={index === i}
+                disabled={busy}
+                className="min-w-0 flex-1 truncate p-3 text-left text-sm"
+                onClick={() => select(s)}
               >
-                <button
-                  role="option"
-                  aria-label={s.title}
-                  aria-selected={index === i}
-                  disabled={busy}
-                  className="min-w-0 flex-1 truncate p-3 text-left text-sm"
-                  onClick={() => select(s)}
-                >
-                  <span className="block truncate">
-                    <Highlighted text={s.title} ranges={s.searchMatch?.titleRanges} />
-                  </span>
-                  {s.searchMatch?.message && (
-                    <span className="block whitespace-normal break-words text-xs text-muted-foreground">
-                      <span className="font-medium">
-                        {s.searchMatch.message.role === 'user' ? '你：' : '助手：'}
-                      </span>
-                      {s.searchMatch.message.leading && '…'}
-                      <Highlighted
-                        text={s.searchMatch.message.text}
-                        ranges={s.searchMatch.message.ranges}
-                      />
-                      {s.searchMatch.message.trailing && '…'}
+                <span className="block truncate">
+                  <Highlighted text={s.title} ranges={s.searchMatch?.titleRanges} />
+                </span>
+                {s.searchMatch?.message && (
+                  <span className="block whitespace-normal break-words text-xs text-muted-foreground">
+                    <span className="font-medium">
+                      {s.searchMatch.message.role === 'user' ? '你：' : '助手：'}
                     </span>
-                  )}
-                </button>
-                {archived && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => {
-                      void onRestore(s)
-                        .then(() => setResults((v) => v.filter((x) => x.id !== s.id)))
-                        .catch((e) => setError(String(e)))
-                    }}
-                  >
-                    恢复
-                  </Button>
+                    {s.searchMatch.message.leading && '…'}
+                    <Highlighted
+                      text={s.searchMatch.message.text}
+                      ranges={s.searchMatch.message.ranges}
+                    />
+                    {s.searchMatch.message.trailing && '…'}
+                  </span>
                 )}
-              </div>
-            ))
-          )}
+              </button>
+            </div>
+          ))}
         </div>
+        {loading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            搜索中…
+          </p>
+        ) : error ? (
+          <p role="alert">{error}</p>
+        ) : !results.length ? (
+          <p role="status" className="p-4 text-center text-sm text-muted-foreground">
+            没有匹配的会话
+          </p>
+        ) : null}
+        {archived && selected && (
+          <div className="flex items-center justify-end gap-2">
+            <span
+              id={listId + '-restore-target'}
+              className="min-w-0 truncate text-xs text-muted-foreground"
+            >
+              {selected.title}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-describedby={listId + '-restore-target'}
+              disabled={busy || loading}
+              onClick={() => {
+                const target = selected
+                void onRestore(target)
+                  .then(() => {
+                    setResults((v) => v.filter((x) => x.id !== target.id))
+                    setIndex(0)
+                    inputRef.current?.focus()
+                  })
+                  .catch((e) => setError(String(e)))
+              }}
+            >
+              恢复
+            </Button>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">↑ ↓ 选择 · Enter 打开 · Esc 关闭</p>
       </DialogContent>
     </Dialog>

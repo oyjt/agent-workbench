@@ -1043,6 +1043,7 @@ export async function streamChat(
           return { status: 'paused', message: '任务验收尚未全部通过，请查看运行详情并恢复或放弃。' }
         }
       }
+      let verifiedDelivery = false
       if (!plain && !options.child) {
         const requirement = store.deliveryRequirement(run)
         const unfinished = store
@@ -1081,6 +1082,7 @@ export async function streamChat(
         if (delivery && delivery.outcome !== 'verified' && !available)
           delivery = { ...delivery, outcome: 'blocked' }
         if (delivery) store.recordDelivery(run, delivery)
+        verifiedDelivery = delivery?.outcome === 'verified' && delivery.kind !== 'source'
         if (unfinished || (delivery && delivery.outcome !== 'verified')) {
           finalCheckpoint = messages
           active.throwIfAborted()
@@ -1151,6 +1153,31 @@ export async function streamChat(
       )
         throw Error('仍有未完成的工具或无法核实的消息链')
       finalCheckpoint = messages
+      // 同一 Run 的有效回答可跨工具循环、恢复与续写；不能用以前的用户轮次、
+      // 推理、空白文字或模型自述之外的未核实副作用假装实际交付。
+      const hasAnswer = messages
+        .slice(store.deliveryUserIndex(run.id) + 1)
+        .some(
+          (message) =>
+            message.role === 'assistant' &&
+            (typeof message.content === 'string'
+              ? !!message.content.trim()
+              : message.content.some((part) => part.type === 'text' && !!part.text.trim()))
+        )
+      if (!hasAnswer && !verifiedDelivery) {
+        await settleGit()
+        active.throwIfAborted()
+        store.pause(run, 'model_output', messages, {
+          cause: 'model_output',
+          strategy: 'escalate',
+          outcome: 'blocked',
+        })
+        notifyFinish(emittedFinish)
+        return {
+          status: 'paused',
+          message: '模型没有返回可见回答或已验证的实际交付；请核实后恢复或放弃。',
+        }
+      }
       await settleGit()
       active.throwIfAborted()
       // 同步工作后定时器可能尚未回调；完成前再核实原累计时钟，不重置预算。

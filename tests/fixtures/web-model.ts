@@ -515,8 +515,12 @@ export async function startWebModel() {
       )
     const text = deliveryOriginal
       ? last?.role === 'tool'
-        ? '已交付展示网页。'
-        : '我将为您制作一个小米汽车展示网页。'
+        ? String(deliveryOriginal.content).includes('无文字交付')
+          ? ''
+          : '已交付展示网页。'
+        : String(deliveryOriginal.content).includes('无文字交付')
+          ? ''
+          : '我将为您制作一个小米汽车展示网页。'
       : triple
         ? '正文片段 ' + (continuationMarkers + 1)
         : failedFetch
@@ -565,102 +569,118 @@ export async function startWebModel() {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const fragmented = last?.role === 'user' && String(last.content).includes('参数分片验证')
       const reasoningOnly = last?.role === 'user' && String(last.content).includes('仅推理验证')
-      const rounds = deliver
-        ? [
-            [{ role: 'assistant' }, null],
-            [{ tool_calls: [deliveryCall] }, null],
-            [{}, 'tool_calls'],
-          ]
-        : deliveryOriginal
+      const emptyOutput = last?.role === 'user' && String(last.content).includes('空输出验证')
+      const whitespaceOutput =
+        last?.role === 'user' && String(last.content).includes('空白输出验证')
+      const rounds =
+        emptyOutput || whitespaceOutput
           ? [
               [{ role: 'assistant' }, null],
-              [{ content: text }, null],
+              ...(whitespaceOutput ? [[{ content: '  \n' }, null]] : []),
               [{}, 'stop'],
             ]
-          : stagedFlow
+          : deliver
             ? [
                 [{ role: 'assistant' }, null],
-                [{ reasoning_content: '实际阶段推理' }, null],
-                [{ content: '首段正文已到达' }, null],
-                [
-                  {
-                    tool_calls: [
-                      {
-                        index: 0,
-                        id: 'progress_' + requests,
-                        type: 'function',
-                        function: { name: 'project_command', arguments: '{"name":"progress_' },
-                      },
-                    ],
-                  },
-                  null,
-                ],
-                [{ tool_calls: [{ index: 0, function: { arguments: 'probe"}' } }] }, null],
+                [{ tool_calls: [deliveryCall] }, null],
                 [{}, 'tool_calls'],
               ]
-            : fragmented
+            : deliveryOriginal
               ? [
                   [{ role: 'assistant' }, null],
-                  [
-                    {
-                      tool_calls: [
-                        {
-                          index: 0,
-                          id: 'fragment_' + requests,
-                          type: 'function',
-                          function: { name: 'current_time', arguments: '{"label":' },
-                        },
-                      ],
-                    },
-                    null,
-                  ],
-                  [
-                    { tool_calls: [{ index: 0, function: { arguments: '"fixture-fragment"}' } }] },
-                    null,
-                  ],
-                  [{}, 'tool_calls'],
+                  [{ content: text }, null],
+                  [{}, 'stop'],
                 ]
-              : reasoningOnly
+              : stagedFlow
                 ? [
                     [{ role: 'assistant' }, null],
-                    [{ reasoning_content: '实际可见推理' }, null],
-                    [{}, 'stop'],
+                    [{ reasoning_content: '实际阶段推理' }, null],
+                    [{ content: '首段正文已到达' }, null],
+                    [
+                      {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'progress_' + requests,
+                            type: 'function',
+                            function: { name: 'project_command', arguments: '{"name":"progress_' },
+                          },
+                        ],
+                      },
+                      null,
+                    ],
+                    [{ tool_calls: [{ index: 0, function: { arguments: 'probe"}' } }] }, null],
+                    [{}, 'tool_calls'],
                   ]
-                : partialTool
+                : fragmented
                   ? [
                       [{ role: 'assistant' }, null],
-                      [{ tool_calls: [partialCall] }, null],
-                      [{}, continuationMarkers ? 'tool_calls' : 'length'],
+                      [
+                        {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: 'fragment_' + requests,
+                              type: 'function',
+                              function: { name: 'current_time', arguments: '{"label":' },
+                            },
+                          ],
+                        },
+                        null,
+                      ],
+                      [
+                        {
+                          tool_calls: [
+                            { index: 0, function: { arguments: '"fixture-fragment"}' } },
+                          ],
+                        },
+                        null,
+                      ],
+                      [{}, 'tool_calls'],
                     ]
-                  : wantsProjectTest ||
-                      wantsDocumentSkill ||
-                      wantsDocument ||
-                      wantsHistoryRead ||
-                      wantsFetch ||
-                      wantsTool ||
-                      wantsPlan ||
-                      wantsJob ||
-                      wantsQuestion ||
-                      wantsArtifact ||
-                      wantsArtifactReadForUpdate ||
-                      wantsArtifactUpdate ||
-                      wantsCreateFile
+                  : reasoningOnly
                     ? [
                         [{ role: 'assistant' }, null],
-                        [{ tool_calls: [call] }, null],
-                        [{}, 'tool_calls'],
+                        [{ reasoning_content: '实际可见推理' }, null],
+                        [{}, 'stop'],
                       ]
-                    : [
-                        [{ role: 'assistant' }, null],
-                        ...(wantsReasoning && body.thinking?.type === 'enabled'
-                          ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
-                          : []),
-                        ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
-                        [
-                          {},
-                          wantsTruncated || (triple && continuationMarkers < 3) ? 'length' : 'stop',
-                        ],
-                      ]
+                    : partialTool
+                      ? [
+                          [{ role: 'assistant' }, null],
+                          [{ tool_calls: [partialCall] }, null],
+                          [{}, continuationMarkers ? 'tool_calls' : 'length'],
+                        ]
+                      : wantsProjectTest ||
+                          wantsDocumentSkill ||
+                          wantsDocument ||
+                          wantsHistoryRead ||
+                          wantsFetch ||
+                          wantsTool ||
+                          wantsPlan ||
+                          wantsJob ||
+                          wantsQuestion ||
+                          wantsArtifact ||
+                          wantsArtifactReadForUpdate ||
+                          wantsArtifactUpdate ||
+                          wantsCreateFile
+                        ? [
+                            [{ role: 'assistant' }, null],
+                            [{ tool_calls: [call] }, null],
+                            [{}, 'tool_calls'],
+                          ]
+                        : [
+                            [{ role: 'assistant' }, null],
+                            ...(wantsReasoning && body.thinking?.type === 'enabled'
+                              ? [[{ reasoning_content: '实际 SDK 推理输出' }, null]]
+                              : []),
+                            ...text.split(/(?<=\n)/).map((content) => [{ content }, null]),
+                            [
+                              {},
+                              wantsTruncated || (triple && continuationMarkers < 3)
+                                ? 'length'
+                                : 'stop',
+                            ],
+                          ]
       for (const [delta, finish] of rounds) {
         if (stagedFlow) await delay(900)
         else if (fragmented || reasoningOnly) await delay(35)

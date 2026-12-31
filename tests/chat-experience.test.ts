@@ -542,7 +542,7 @@ it('真实 HTTP 慢首包、工具参数分片及仅推理：诊断不混淆声�
     const parts: string[] = []
     expect(
       (await streamChat(store, second, model, env, 64000, (p) => parts.push(p.type))).status
-    ).toBe('completed')
+    ).toBe('paused')
     expect(parts).toContain('reasoning-delta')
     expect(parts).not.toContain('text-delta')
     const finished = store
@@ -563,14 +563,49 @@ it('真实 HTTP 慢首包、工具参数分片及仅推理：诊断不混淆声�
   }
 })
 
-it('明确网页任务仅承诺不完成，同一 Run 补救一次并实际审批交付 HTML', async () => {
+it('真实 HTTP 空/空白/仅推理 stop 不能使 Chat 或 Agent 完成，也不自动补发请求', async () => {
+  const provider = await startWebModel(),
+    store = new AppStore()
+  try {
+    const config = {
+      provider: 'compatible' as const,
+      model: 'mock',
+      baseURL: provider.url,
+      apiKey: 'fixture-only',
+    }
+    const env = { tools: {}, policy: {}, close: async () => {} }
+    for (const mode of ['chat', 'agent'] as const) {
+      for (const [index, text] of ['空输出验证', '空白输出验证', '仅推理验证'].entries()) {
+        const session = mode + index
+        store.ensureSession(session, 'scope')
+        const prior = store.start(session, '正常回答', undefined, 'off', { chatMode: mode })
+        expect(
+          (await streamChat(store, prior, createModel(config), env, 64000, () => {})).status
+        ).toBe('completed')
+        const count = provider.requestCount()
+        const run = store.start(session, text, undefined, 'off', { chatMode: mode })
+        expect(
+          (await streamChat(store, run, createModel(config), env, 64000, () => {})).status
+        ).toBe('paused')
+        expect(provider.requestCount()).toBe(count + 1)
+        expect(store.state(session)).toMatchObject({ status: 'paused', reason: 'model_output' })
+        expect(store.events(session, run.id).some((e) => e.type === 'run.completed')).toBe(false)
+      }
+    }
+  } finally {
+    store.close()
+    await provider.close()
+  }
+})
+
+it.each(['', ' 无文字交付'])('明确网页任务实际审批交付 HTML：%s', async (suffix) => {
   const dir = await mkdtemp(join(tmpdir(), 'aw-delivery-')),
     path = join(dir, 'run.sqlite')
   const provider = await startWebModel()
   let store = new AppStore(path)
   try {
     store.ensureSession('delivery', 'scope')
-    const run = store.start('delivery', '实现一个小米汽车展示网页', undefined, 'off')
+    const run = store.start('delivery', '实现一个小米汽车展示网页' + suffix, undefined, 'off')
     const config = {
       provider: 'compatible' as const,
       model: 'mock',
@@ -615,6 +650,10 @@ it('明确网页任务仅承诺不完成，同一 Run 补救一次并实际审�
     expect(resumed.id).toBe(run.id)
     const complete = await streamChat(store, resumed, createModel(config), env, 64000, () => {})
     expect(complete.status, complete.message).toBe('completed')
+    if (suffix)
+      expect(
+        visibleHistory(store.history('delivery')).filter((entry) => entry.role === 'assistant')
+      ).toHaveLength(0)
     expect(store.listRuns('delivery')[0]).toMatchObject({
       id: run.id,
       status: 'completed',

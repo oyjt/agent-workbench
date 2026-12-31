@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@agent-workbench/core": "workspace:*",
+    "@agent-workbench/protocol": "workspace:*",
     "ai": "7.1.20"
   }
 }

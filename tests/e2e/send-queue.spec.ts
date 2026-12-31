@@ -159,3 +159,40 @@ test('编辑弹窗跨过完成边界不发送旧文本；断线无 Run ID 只保
   await page.unroute('**/api/sessions/*/chat')
   await queue.getByRole('button', { name: '取消' }).click()
 })
+
+test('仅推理结束不完成，待发不自动消费，刷新保留权威暂停', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  const prompt = page.getByRole('textbox', { name: '输入消息' })
+  const queue = page.getByRole('region', { name: '待发送队列' })
+  let requests = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/chat') && request.method() === 'POST') requests++
+  })
+  await prompt.fill('队列慢请求 仅推理验证')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('停止')
+  await prompt.fill('不能自动发送的补充')
+  await page.getByRole('button', { name: '发送补充消息', exact: true }).click()
+  await expect(queue).toContainText('已暂停自动发送', { timeout: 30000 })
+  await expect(page.getByText('模型输出为空或异常，未确认完成；请核实后恢复或放弃。')).toBeVisible()
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  const id = await page.evaluate(() => localStorage.getItem('aw-session'))
+  const state = async () =>
+    (await (await page.request.get('/api/sessions/' + id)).json()) as Session
+  expect((await state()).runs).toHaveLength(1)
+  expect((await state()).state).toMatchObject({ status: 'paused', reason: 'model_output' })
+  expect(requests).toBe(1)
+  await capture(page, 'empty-output-paused')
+  await page.reload()
+  await expect(page.locator('#send')).toHaveAccessibleName('恢复')
+  expect((await state()).state).toMatchObject({ status: 'paused', reason: 'model_output' })
+  expect((await state()).runs).toHaveLength(1)
+  expect(requests).toBe(1)
+  // 真实验证完成后显式放弃合成未完成 Run，避免随后全局配置测试受安全锁影响。
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: '放弃', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  expect((await state()).runs?.[0].status).toBe('abandoned')
+  expect(requests).toBe(1)
+})

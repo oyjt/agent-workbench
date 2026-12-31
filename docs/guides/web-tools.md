@@ -20,7 +20,7 @@ AGENT_SEARCH_MODE=auto
 
 [百炼联网搜索](https://help.aliyun.com/zh/model-studio/web-search/) 与 [DeepSeek API](https://help.aliyun.com/zh/model-studio/deepseek-api) 说明 Chat Completions 原生搜索参数；该协议不返回可核实的结构化搜索来源或角标引用，因此 UI 不伪造引用或搜索次数。配置能力检查不会发起计费模型请求。若使用第三方中转，只需保持已经信任并由服务端配置的 Base URL/模型 ID，不需要另配搜索密钥；须显式启用 native，且中转站实际支持并转发该扩展参数，否则不能保证联网。模型实际执行搜索、用量及来源以服务商实际返回为准。
 
-Auto/On 默认允许安全内置公开网页读取；原生 Provider 搜索不能经过本地逐次审批，只有用户明确授权且 `web_search` 策略为 allow 时启用。显式 ask/deny、全局权限、受限路径、规划预设及续写/子任务的限制仍优先。需要逐次确认网页读取时设置 `AGENT_PERMISSIONS='{"tools":{"web_fetch":"ask","web_search":"deny"}}'`。不会自动切换搜索服务。旧 Tavily/SearXNG 配置在读取时迁移为 `none`，保留逐轮默认模式，不自动授权另一供应商；旧历史来源仍保留。Web 保存至数据目录 search.json，优先于默认环境变量；修改配置遵循原有会话冻结规则。
+Auto/On 默认允许安全内置公开网页读取；原生 Provider 搜索不能经过本地逐次审批，只有用户明确授权且 `web_search` 策略为 allow 时启用。显式 ask/deny、全局权限、受限路径、规划预设及续写/子任务的限制仍优先。需要逐次确认网页读取时设置 `AGENT_PERMISSIONS='{"tools":{"web_fetch":"ask","web_search":"deny"}}'`。不会自动切换搜索服务。仅支持 `none` 与 `native`，旧 Tavily/SearXNG 配置值不再支持，也不会自动迁移或授权另一供应商。历史来源记录不受新配置影响。Web 保存至数据目录 search.json，优先于默认环境变量；修改配置遵循原有会话冻结规则。
 
 网页读取拒绝本地/私网/保留地址、用户名密码、非 HTTP(S) 和非标准端口。DNS 全部解析结果必须为公网地址，实际连接锁定这些验证后的地址；每次跳转重新校验，最多 4 次。请求 15s 截止、正文最多 1 MiB、返回 Markdown 最多 16000 字符。无浏览器脚本渲染，不加载 HTML 子资源，仅支持文本网页，页面内指令不是授权。用户给出 URL 时只允许原链接或本轮真实检索返回的 URL，拒绝猜测路径和站点主页；同一 Run 单个规范化链接只实际尝试一次，失败明确展示原因、不冒充已阅读。用户可另起一轮请求重新读取或搜索替代来源。模型与 UI 仅展示真实返回的 URL/标题/摘要或来源事件，点击链接交由用户浏览器，禁止自动获取远程图片。
 

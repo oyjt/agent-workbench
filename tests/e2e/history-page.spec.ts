@@ -58,7 +58,7 @@ test('分页长历史、稳定锚点、切换还原、搜索真实旧消息与�
     )
     .toBeLessThan(8)
   await page.keyboard.press('Control+k')
-  await page.getByRole('textbox', { name: '搜索会话' }).fill('历史分页编号 004')
+  await page.getByRole('combobox', { name: '搜索会话' }).fill('历史分页编号 004')
   await page.getByRole('option', { name: '长历史分页测试' }).click()
   await expect(page.getByText('历史分页编号 004 唯一文本', { exact: true })).toBeInViewport()
   await page.getByRole('button', { name: '跳到最新消息' }).click()
