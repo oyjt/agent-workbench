@@ -34,13 +34,19 @@ export function normalizeUsage(
     'responseTimeMs' | 'timeToFirstOutputMs'
   >,
   window: number | null = null,
-  prices?: TokenPrices
+  prices?: TokenPrices,
+  provider?: string
 ): UsageMetric {
-  const input = numeric(usage.inputTokens),
-    output = numeric(usage.outputTokens),
-    read = numeric(usage.inputTokenDetails?.cacheReadTokens),
-    write = numeric(usage.inputTokenDetails?.cacheWriteTokens),
-    uncached = numeric(usage.inputTokenDetails?.noCacheTokens)
+  // 两个官方 Chat Completions adapter 会把 raw 中缺失的一侧归一化为 0。
+  // 只对确切协议读取 SDK 公开的 raw 字段存在性；不持久化 raw，也不猜测其他协议。
+  const chat = provider === 'openai.chat' || provider === 'workbench-compatible.chat'
+  const reported = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  const input = chat && !reported(usage.raw?.prompt_tokens) ? null : numeric(usage.inputTokens),
+    output = chat && !reported(usage.raw?.completion_tokens) ? null : numeric(usage.outputTokens),
+    read = input === null ? null : numeric(usage.inputTokenDetails?.cacheReadTokens),
+    write = input === null ? null : numeric(usage.inputTokenDetails?.cacheWriteTokens),
+    uncached = input === null ? null : numeric(usage.inputTokenDetails?.noCacheTokens)
   // 缺失的 cache/read/write 不能擅自按 0 算费用。只有提供无缓存 token 总数且计数可核对时估算。
   let cost: number | null = null
   if (
@@ -68,7 +74,7 @@ export function normalizeUsage(
     cacheReadTokens: read,
     cacheWriteTokens: write,
     nonCachedInputTokens: uncached,
-    reasoningTokens: numeric(usage.outputTokenDetails?.reasoningTokens),
+    reasoningTokens: output === null ? null : numeric(usage.outputTokenDetails?.reasoningTokens),
     // SDK v7 addTokenCounts 将仅一侧报告的 Token 和当作 total；保留部分观测，不伪造完整消耗。
     totalTokens: input !== null && output !== null ? numeric(usage.totalTokens) : null,
     ttftMs: numeric(performance?.timeToFirstOutputMs),

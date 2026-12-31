@@ -22,7 +22,9 @@ async function fixture() {
   const requests: Record<string, unknown>[] = []
   let slow = false,
     omitUsage = false,
-    error = false
+    partialUsage = false,
+    zeroOutput = false,
+    error: { status: number; type: string } | undefined
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
     for await (const c of req) chunks.push(Buffer.from(c))
@@ -30,16 +32,24 @@ async function fixture() {
     requests.push(body)
     if (slow) await new Promise((r) => setTimeout(r, 250))
     if (error) {
-      res.writeHead(400, { 'content-type': 'application/json' }).end(
+      res.writeHead(error.status, { 'content-type': 'application/json' }).end(
         JSON.stringify({
-          error: { message: 'DO_NOT_LEAK_SECRET', type: 'invalid_request_error' },
+          error: { message: 'DO_NOT_LEAK_SECRET', type: error.type },
         })
       )
       return
     }
     const usage = omitUsage
       ? {}
-      : { usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } }
+      : {
+          usage: partialUsage
+            ? { prompt_tokens: 4 }
+            : {
+                prompt_tokens: 4,
+                completion_tokens: zeroOutput ? 0 : 2,
+                total_tokens: zeroOutput ? 4 : 6,
+              },
+        }
     const standard = { id: 'probe', object: 'chat.completion', created: 1, model: 'fixture' }
     const prompt = JSON.stringify(body.messages)
     if (body.stream) {
@@ -150,8 +160,14 @@ async function fixture() {
     noUsage: () => {
       omitUsage = true
     },
-    setError: () => {
-      error = true
+    partialUsage: () => {
+      partialUsage = true
+    },
+    zeroOutput: () => {
+      zeroOutput = true
+    },
+    setError: (status = 400, type = 'invalid_request_error') => {
+      error = { status, type }
     },
     close: async () => {
       server.closeAllConnections()
@@ -326,6 +342,117 @@ it('实际 Hono/HTTP/SDK：明确确认与版本校验、真实八类诊断、�
     await rm(dir, { recursive: true, force: true })
   }
 })
+it('真实诊断逐次预算：未知或部分用量、明确拒绝及预算耗尽停止余下探针', async () => {
+  const scenarios: {
+    setup: (server: Awaited<ReturnType<typeof fixture>>) => void
+    tokens: number
+    expected?: RegExp
+    total: number | null
+    input: number | null
+    provider?: 'openai' | 'compatible'
+    output?: number
+  }[] = [
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) => server.noUsage(),
+      tokens: 100,
+      expected: /用量.*无法/,
+      total: null,
+      input: null,
+    },
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) => server.partialUsage(),
+      tokens: 100,
+      expected: /用量.*无法/,
+      total: null,
+      input: 4,
+    },
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) =>
+        server.setError(401, 'invalid_api_key'),
+      tokens: 100,
+      expected: /认证/,
+      total: null,
+      input: null,
+    },
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) =>
+        server.setError(402, 'insufficient_balance'),
+      tokens: 100,
+      expected: /余额|配额/,
+      total: null,
+      input: null,
+    },
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) =>
+        server.setError(429, 'insufficient_quota'),
+      tokens: 100,
+      expected: /余额|配额/,
+      total: null,
+      input: null,
+    },
+    {
+      setup: (server: Awaited<ReturnType<typeof fixture>>) =>
+        server.setError(429, 'rate_limit_exceeded'),
+      tokens: 100,
+      expected: /限流/,
+      total: null,
+      input: null,
+    },
+    {
+      setup: (server) => server.partialUsage(),
+      provider: 'openai',
+      tokens: 100,
+      expected: /用量.*无法/,
+      total: null,
+      input: 4,
+    },
+    { setup: () => {}, tokens: 5, expected: /预算/, total: 6, input: 4 },
+    { setup: (server) => server.zeroOutput(), tokens: 100, total: 8, input: 8, output: 0 },
+  ]
+  for (const scenario of scenarios) {
+    const server = await fixture()
+    try {
+      scenario.setup(server)
+      const result = await diagnoseModel(
+        {
+          id: 'direct',
+          label: 'Direct',
+          available: true,
+          explicit: true,
+          config: {
+            provider: scenario.provider ?? 'compatible',
+            model: 'fixture',
+            baseURL: server.url,
+            apiKey: 'fixture',
+          },
+        },
+        ['connection', 'streaming'],
+        {
+          nativeAllowed: false,
+          timeout: 5000,
+          tokens: scenario.tokens,
+          output: 100,
+          signal: new AbortController().signal,
+        }
+      )
+      expect(server.requests, JSON.stringify(result)).toHaveLength(scenario.expected ? 1 : 2)
+      expect(result.requests).toBe(scenario.expected ? 1 : 2)
+      if (scenario.expected)
+        expect(result.rows[1]).toMatchObject({
+          status: 'not-run',
+          detail: expect.stringMatching(scenario.expected),
+        })
+      else expect(result.rows[1].status).toBe('verified')
+      if (scenario.output !== undefined) expect(result.usage.outputTokens).toBe(scenario.output)
+      expect(result.usage.inputTokens).toBe(scenario.input)
+      expect(result.usage.totalTokens).toBe(scenario.total)
+      expect(JSON.stringify(result)).not.toContain('DO_NOT_LEAK_SECRET')
+    } finally {
+      await server.close()
+    }
+  }
+})
+
 it('真实请求取消或超时，不继续剩余探针', async () => {
   const server = await fixture()
   const profile: ModelProfile = {

@@ -428,7 +428,7 @@ it.each([false, true])('回答续接正常 stop 仍核验未完成工作（客�
   }
 })
 
-it.each(['不返回流式用量', '拒绝流式用量参数'])(
+it.each(['不返回流式用量', '仅报告输入用量', '拒绝流式用量参数'])(
   '真实兼容 HTTP %s：请求用量但安全暂停且不降级重试',
   async (kind) => {
     const provider = await startWebModel(),
@@ -452,12 +452,19 @@ it.each(['不返回流式用量', '拒绝流式用量参数'])(
       expect(store.autoContinuationCount(run.id)).toBe(0)
       expect(store.modelCalls('usage-boundary')).toHaveLength(1)
       expect(store.usage('usage-boundary').turn.totals.totalTokens).toBeNull()
-      if (kind === '不返回流式用量') {
+      if (kind !== '拒绝流式用量参数') {
         expect(store.state('usage-boundary')).toMatchObject({
           reason: 'length',
           budgetReason: 'budget-unknown',
         })
         expect(JSON.stringify(store.sessionMessages('usage-boundary'))).toContain('前半部分')
+        if (kind === '仅报告输入用量') {
+          expect(store.modelCalls('usage-boundary')[0].usage).toMatchObject({
+            inputTokens: 100,
+            outputTokens: null,
+            totalTokens: null,
+          })
+        }
       }
     } finally {
       store.close()

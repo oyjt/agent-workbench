@@ -638,7 +638,8 @@ export async function streamChat(
               event.usage,
               event.performance,
               config.window,
-              config.prices
+              config.prices,
+              event.provider
             )
             if (!requestId) throw Error('缺少模型请求记录')
             const requests = event.content.filter((p) => p.type === 'tool-call')
