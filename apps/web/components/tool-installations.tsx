@@ -7,6 +7,9 @@ import type {
   SkillDiscovery,
   SkillRemote,
   SkillFile,
+  McpRegistryPage,
+  McpRegistryCandidate,
+  McpInstallPreview,
 } from '@agent-workbench/protocol/search'
 import { api } from '../lib/api.ts'
 import { Button } from './ui/button.tsx'
@@ -41,6 +44,12 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
         {entry.transport && ' · ' + entry.transport}
         {entry.endpoint && ' · ' + entry.endpoint}
       </p>
+      {entry.mcpRegistry && (
+        <p className="break-all text-xs">
+          Registry：{entry.mcpRegistry.name} · {entry.mcpRegistry.version} ·{' '}
+          {entry.workspace ? '项目 ' + entry.workspace : '全局'}
+        </p>
+      )}
       {entry.skillSource?.kind === 'github' && (
         <p className="break-all text-xs">
           GitHub：{entry.skillSource.repository} · {entry.skillSource.commit} /{' '}
@@ -74,7 +83,7 @@ function EntrySummary({ entry }: { entry: InstallationEntry }) {
 }
 
 /** 受管安装与实际会话工具目录分开；所有变更均经明确确认和服务端版本核对。 */
-export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
+export function ToolInstallations({ kind, session }: { kind: 'mcp' | 'skill'; session?: string }) {
   const [state, setState] = useState<InstallationState>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -82,6 +91,45 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const operation = useRef<AbortController>(undefined)
   const input = useRef<HTMLInputElement>(null)
+  const [registryQuery, setRegistryQuery] = useState('')
+  const [registryPage, setRegistryPage] = useState<McpRegistryPage>()
+  const [registryProject, setRegistryProject] = useState(false)
+  async function discoverMcp(cursor?: string) {
+    const controller = begin()
+    if (!controller) return
+    try {
+      const params = new URLSearchParams({ q: registryQuery })
+      if (cursor) params.set('cursor', cursor)
+      const next = await api<McpRegistryPage>(
+        endpoint + '/mcp/discover?' + params,
+        undefined,
+        controller.signal
+      )
+      if (!controller.signal.aborted) setRegistryPage(next)
+    } catch {
+      if (!controller.signal.aborted) setError('官方 MCP Registry 不可达或校验失败')
+    } finally {
+      finish(controller)
+    }
+  }
+  async function previewMcp(candidate: McpRegistryCandidate) {
+    if (!state) return
+    const controller = begin()
+    if (!controller) return
+    try {
+      const entry = await api<McpInstallPreview>(
+        endpoint + '/mcp/preview',
+        { id: candidate.id, session, project: registryProject },
+        controller.signal
+      )
+      if (!controller.signal.aborted)
+        setConfirmation({ entry, action: 'install', revision: state.revision, token: entry.token })
+    } catch {
+      if (!controller.signal.aborted) setError('候选已变化、名称冲突或作用域不可用')
+    } finally {
+      finish(controller)
+    }
+  }
   const [source, setSource] = useState<'skills.sh' | 'skillhub'>('skills.sh')
   const [query, setQuery] = useState('')
   const [discovered, setDiscovered] = useState<SkillDiscovery[]>([])
@@ -261,7 +309,9 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
     const base = { name: entry.name, digest: entry.digest, revision, confirmed: true as const }
     try {
       let request: InstallationChange
-      if (entry.kind === 'mcp' && (action === 'install' || action === 'uninstall'))
+      if (entry.kind === 'mcp' && action === 'install' && token)
+        request = { ...base, kind: 'mcp', action, token }
+      else if (entry.kind === 'mcp' && action !== 'update')
         request = { ...base, kind: 'mcp', action }
       else if (
         entry.kind === 'skill' &&
@@ -493,7 +543,7 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
               <EntrySummary entry={entry} />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">{status(entry)}</span>
-                {kind === 'skill' && entry.installed && (
+                {entry.installed && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -518,6 +568,61 @@ export function ToolInstallations({ kind }: { kind: 'mcp' | 'skill' }) {
           ))}
           {kind === 'mcp' && (
             <div className="space-y-2 border-t pt-3">
+              <h4 className="text-sm font-medium">官方 MCP Registry</h4>
+              <p className="text-xs text-muted-foreground">
+                仅发现公开目录；仅可预览无需认证的 HTTPS Streamable HTTP 候选，不启动 stdio
+                包、不执行命令。确认后暂存，重启才会连接。
+              </p>
+              <div className="flex gap-2">
+                <input
+                  className="min-w-0 flex-1 rounded border px-2"
+                  aria-label="搜索官方 MCP Registry"
+                  maxLength={120}
+                  value={registryQuery}
+                  onChange={(e) => setRegistryQuery(e.target.value)}
+                />
+                <Button variant="outline" disabled={loading} onClick={() => void discoverMcp()}>
+                  查询 Registry
+                </Button>
+              </div>
+              {session && (
+                <label className="flex gap-2 items-center text-xs">
+                  <input
+                    type="checkbox"
+                    checked={registryProject}
+                    onChange={(e) => setRegistryProject(e.target.checked)}
+                  />
+                  仅当前受信项目（普通聊天不可安装）
+                </label>
+              )}
+              {registryPage?.servers.map((candidate) => (
+                <div key={candidate.id} className="rounded border p-2 space-y-1 text-xs">
+                  <strong className="break-all">
+                    {candidate.name} · {candidate.version}
+                  </strong>
+                  <p className="break-words">{candidate.description}</p>
+                  {candidate.endpoint && (
+                    <p className="break-all text-muted-foreground">{candidate.endpoint}</p>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loading || !candidate.installable}
+                    onClick={() => void previewMcp(candidate)}
+                  >
+                    {candidate.installable ? '预览安装' : '此传输需手动可信配置'}
+                  </Button>
+                </div>
+              ))}
+              {registryPage?.cursor && (
+                <Button
+                  variant="outline"
+                  disabled={loading}
+                  onClick={() => void discoverMcp(registryPage.cursor)}
+                >
+                  下一页
+                </Button>
+              )}
               <h4 className="text-sm font-medium">可信安装清单</h4>
               {state.manifestError && (
                 <p className="text-xs text-destructive">{state.manifestError}</p>

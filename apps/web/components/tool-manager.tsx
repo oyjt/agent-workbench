@@ -1,4 +1,4 @@
-import type { SkillInfo } from '@agent-workbench/protocol/search'
+import type { McpReference, McpReferenceItem, SkillInfo } from '@agent-workbench/protocol/search'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs.tsx'
 import { useState, useEffect, useRef } from 'react'
 import type { ToolInfo, ManagementInfo, McpTestResult } from '@agent-workbench/protocol/search'
@@ -15,6 +15,7 @@ const unavailableLabels = {
   'discovery-failed': '工具发现失败',
   'connection-failed': '连接失败',
   'cleanup-failed': '连接关闭未确认',
+  'authorization-required': '需要用户授权后重启',
 }
 const sourceLabels = {
   builtin: '内置',
@@ -45,10 +46,12 @@ export function ToolManager({
   request,
   initialTab,
   onSkill,
+  onMcp,
 }: {
   session?: string
   request?: number
   initialTab?: 'skills'
+  onMcp?: (session: string | undefined, reference: McpReference, item: McpReferenceItem) => boolean
   onSkill?: (session: string | undefined, skill: SkillInfo) => boolean
 }) {
   const [open, setOpen] = useState(false),
@@ -60,8 +63,20 @@ export function ToolManager({
     [preview, setPreview] = useState<{ name: string; content: string }>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(false),
-    [skillQuery, setSkillQuery] = useState('')
+    [skillQuery, setSkillQuery] = useState(''),
+    [authorization, setAuthorization] = useState<string>(),
+    [oauthAction, setOauthAction] = useState(''),
+    [mcpChoice, setMcpChoice] = useState<{
+      server: string
+      item: McpReferenceItem
+      args: Record<string, string>
+    }>()
   const generation = useRef(0)
+  const confirmation = useRef<HTMLDivElement>(null)
+  const chosenId = mcpChoice?.item.id
+  useEffect(() => {
+    if (chosenId) confirmation.current?.scrollIntoView({ block: 'nearest' })
+  }, [chosenId])
   const query = session ? '?session=' + encodeURIComponent(session) : ''
   useEffect(() => {
     if (request) {
@@ -79,6 +94,9 @@ export function ToolManager({
     setSkillQuery('')
     setResults({})
     setPreview(undefined)
+    setMcpChoice(undefined)
+    setAuthorization(undefined)
+    setOauthAction('')
     setTesting('')
     setLoading(true)
     Promise.all([
@@ -112,6 +130,30 @@ export function ToolManager({
         setError('无法执行连接测试，请检查当前配置或等待其他测试完成')
     } finally {
       if (generation.current === current) setTesting('')
+    }
+  }
+  async function authorize(name: string, forget = false) {
+    if (oauthAction) return
+    const current = generation.current
+    setOauthAction(name)
+    setAuthorization(undefined)
+    setError('')
+    try {
+      if (forget) {
+        await api('/api/tools/mcp/oauth/forget', { name, session, confirmed: true })
+        if (generation.current === current) setError('本地凭据已删除；请重启服务以结束旧执行快照。')
+      } else {
+        const result = await api<{ authorizationUrl: string }>('/api/tools/mcp/oauth/begin', {
+          name,
+          session,
+          confirmed: true,
+        })
+        if (generation.current === current) setAuthorization(result.authorizationUrl)
+      }
+    } catch {
+      if (generation.current === current) setError('OAuth 操作未确认；请检查服务端可信配置。')
+    } finally {
+      if (generation.current === current) setOauthAction('')
     }
   }
   async function inspect(name: string) {
@@ -175,7 +217,7 @@ export function ToolManager({
             ))}
           </TabsContent>
           <TabsContent value="mcp" className="space-y-3 text-sm">
-            <ToolInstallations kind="mcp" />
+            <ToolInstallations kind="mcp" session={session} />
             <h3 className="font-medium">当前会话 · 已发现服务（外部配置只读）</h3>
             <p className="text-xs text-muted-foreground">
               以下为服务启动时真实发现的工具和不可用节点。测试会新建短连接（stdio
@@ -222,6 +264,52 @@ export function ToolManager({
                       : ''}
                   </p>
                 )}
+                {server.oauth && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!oauthAction}
+                      onClick={() => void authorize(server.name)}
+                    >
+                      发起 OAuth 授权
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!oauthAction}
+                      onClick={() => void authorize(server.name, true)}
+                    >
+                      清除本地凭据
+                    </Button>
+                  </div>
+                )}
+                {server.capabilities && (
+                  <p className="text-xs text-muted-foreground">
+                    协商能力：{server.capabilities.tools ? 'Tools ' : ''}
+                    {server.capabilities.resources ? 'Resources ' : ''}
+                    {server.capabilities.prompts ? 'Prompts' : ''}
+                    {server.workspace ? ' · 项目 ' + server.workspace : ' · 全局'}
+                  </p>
+                )}
+                {server.references?.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded border p-2"
+                  >
+                    <span className="break-all">
+                      {item.kind === 'resource' ? 'Resource' : 'Prompt'} · {item.name}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!session || !item.manualAllowed || !onMcp}
+                      onClick={() => setMcpChoice({ server: server.name, item, args: {} })}
+                    >
+                      引用 {item.name}
+                    </Button>
+                  </div>
+                ))}
                 {server.tools.map((tool) => (
                   <details key={tool.name} className="min-w-0 rounded border p-2">
                     <summary className="cursor-pointer break-all">{tool.name} · Schema</summary>
@@ -235,6 +323,86 @@ export function ToolManager({
                 ))}
               </section>
             ))}
+            {authorization && (
+              <div className="rounded border p-3 space-y-2 text-xs">
+                <p>
+                  授权请求已准备。请检查第三方授权页面，仅在同意所需权限时确认；随后重启工作台。
+                </p>
+                <a
+                  className="underline"
+                  href={authorization}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开授权页面
+                </a>
+                <Button size="sm" variant="ghost" onClick={() => setAuthorization(undefined)}>
+                  关闭
+                </Button>
+              </div>
+            )}
+            {mcpChoice && (
+              <div
+                className="rounded-md border p-3 space-y-2"
+                ref={confirmation}
+                role="group"
+                aria-label="确认 MCP 引用"
+              >
+                <h4 className="font-medium">确认引用 {mcpChoice.item.name}</h4>
+                <p className="text-xs text-muted-foreground">
+                  发送时向受信服务发起一次读取/Prompt
+                  获取，返回的原始文本仅作为不可信引用资料。不会调用其他工具，不授予权限。
+                </p>
+                {mcpChoice.item.arguments?.map((arg) => (
+                  <label key={arg.name} className="block text-xs">
+                    {arg.name}
+                    {arg.required ? ' *' : ''}
+                    <Input
+                      maxLength={2000}
+                      value={mcpChoice.args[arg.name] ?? ''}
+                      onChange={(e) =>
+                        setMcpChoice({
+                          ...mcpChoice,
+                          args: { ...mcpChoice.args, [arg.name]: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+                <div className="flex gap-2 justify-end">
+                  <Button variant="outline" onClick={() => setMcpChoice(undefined)}>
+                    取消
+                  </Button>
+                  <Button
+                    disabled={mcpChoice.item.arguments?.some(
+                      (a) => a.required && !mcpChoice.args[a.name]
+                    )}
+                    onClick={() => {
+                      if (
+                        onMcp?.(
+                          session,
+                          {
+                            server: mcpChoice.server,
+                            kind: mcpChoice.item.kind,
+                            id: mcpChoice.item.id,
+                            confirmed: true,
+                            ...(mcpChoice.item.kind === 'prompt'
+                              ? { arguments: mcpChoice.args }
+                              : {}),
+                          },
+                          mcpChoice.item
+                        )
+                      ) {
+                        setMcpChoice(undefined)
+                        setOpen(false)
+                      }
+                    }}
+                  >
+                    确认添加到输入框
+                  </Button>
+                </div>
+              </div>
+            )}
           </TabsContent>
           <TabsContent value="skills" className="space-y-3 text-sm">
             <ToolInstallations kind="skill" />

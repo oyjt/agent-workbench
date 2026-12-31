@@ -462,6 +462,7 @@ export const Message = memo(function Message({
                         {file.skillReference
                           ? ' · 技能引用快照 · ' + file.skillReference.digest.slice(0, 12)
                           : null}
+                        {file.mcpReference ? ' · MCP ' + file.mcpReference.kind + ' 引用快照' : ''}
                         {file.artifactReference
                           ? ' · 产物引用快照 · 版本 v' + file.artifactReference.version
                           : ''}
