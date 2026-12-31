@@ -1,4 +1,14 @@
-import { compactSession, canReadContext } from '@agent-workbench/core/agent/context-snapshot'
+import { metricConfig } from '@agent-workbench/core/agent/metrics'
+import {
+  contextNoReduction,
+  contextNextStep,
+  contextProjectionDescription,
+} from '@agent-workbench/protocol/context'
+import {
+  compactSession,
+  canReadContext,
+  inspectContextProjection,
+} from '@agent-workbench/core/agent/context-snapshot'
 import { createInterface } from 'node:readline'
 import { stdin, stdout } from 'node:process'
 import { parseArgs } from 'node:util'
@@ -177,6 +187,7 @@ async function main() {
         }
         if (result.status !== 'awaiting') {
           stdout.write('\n' + result.message + '\n')
+          if (store.state(session).budgetReason === 'budget-context') console.log(contextNextStep)
           return false
         }
         const pending = store.pending(run.id)
@@ -314,7 +325,23 @@ async function main() {
         } else if (input === '/runs') {
           console.log(JSON.stringify(store.listRuns(session), null, 2))
         } else if (input === '/usage') {
-          console.log(JSON.stringify(store.usage(session), null, 2))
+          const projection = inspectContextProjection(
+            store,
+            session,
+            budget,
+            metricConfig(runtimeEnv).window,
+            canReadContext(environment.policy, environment.harness?.env)
+          )
+          console.log(JSON.stringify({ ...store.usage(session), projection }, null, 2))
+          console.log(
+            'projection 为已提交历史本地估算，不是供应商实际 Token；不包含下一轮消息、指令和工具定义。仅允许读取归档的 Agent 路径使用归档投影。'
+          )
+          console.log(contextProjectionDescription(projection))
+          if (
+            projection.compaction !== 'candidate' ||
+            projection.projectedChars > projection.charBudget
+          )
+            console.log(contextNextStep)
         } else if (input === '/compact') {
           try {
             console.log(
@@ -326,7 +353,7 @@ async function main() {
                   'manual',
                   canReadContext(environment.policy, environment.harness?.env)
                 ) ?? {
-                  message: '没有可安全压缩的历史',
+                  message: contextNoReduction + contextNextStep,
                 },
                 null,
                 2

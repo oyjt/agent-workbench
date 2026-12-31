@@ -1,14 +1,17 @@
 import { useState, useEffect, useRef } from 'react'
 import { Activity, Database, ChevronDown } from 'lucide-react'
-import { ContextOverview } from './context-usage.tsx'
+import { ContextOverview, ContextProjectionOverview } from './context-usage.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/dialog.tsx'
 import { Button } from './ui/button.tsx'
-import { statusName } from '../lib/api.ts'
-import type { Usage } from '../lib/api.ts'
+import { statusName, api, path } from '../lib/api.ts'
+import type { Usage, Session } from '../lib/api.ts'
 const n = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString())
 const pct = (v: number | null | undefined) => (v == null ? '—' : (v * 100).toFixed(1) + '%')
 export function UsagePanel({
   usage,
+  sessionId,
+  sessionStatus,
+  projectionKey,
   onCompact,
   disabled,
   section,
@@ -16,6 +19,9 @@ export function UsagePanel({
   onCompactRequestHandled,
 }: {
   usage?: Usage
+  sessionId: string
+  sessionStatus: Session['state']['status']
+  projectionKey?: string
   onCompact: () => Promise<boolean>
   disabled: boolean
   section?: 'usage' | 'context'
@@ -31,12 +37,49 @@ export function UsagePanel({
     if (!disabled && section === 'context') setConfirmCompact(true)
   }, [compactRequest])
   const [compacting, setCompacting] = useState(false)
+  const [projection, setProjection] = useState<Usage['projection']>()
+  const [projectionUnavailable, setProjectionUnavailable] = useState(false)
+  const [revision, setRevision] = useState(0)
+  // 普通详情与活动轮询不解码完整历史。只在用户打开上下文面板或状态改变时检查。
+  const latestCall = disabled ? undefined : usage?.context?.callId
+  const lastCompaction = usage?.compactions[0]?.id
+  useEffect(() => {
+    if (section !== 'context') return
+    const controller = new AbortController()
+    setProjection(undefined)
+    setProjectionUnavailable(false)
+    void api<Usage>(path(sessionId) + '/usage?context=projection', undefined, controller.signal)
+      .then((v) => {
+        if (!controller.signal.aborted) {
+          setProjection(v.projection)
+          setProjectionUnavailable(!v.projection)
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setProjectionUnavailable(true)
+      })
+    return () => controller.abort()
+  }, [
+    section,
+    sessionId,
+    sessionStatus,
+    projectionKey,
+    disabled,
+    latestCall,
+    lastCompaction,
+    revision,
+  ])
   const [mode, setMode] = useState<'session' | 'turn'>('session')
   const stats = usage?.[mode],
     t = stats?.totals
   return (
     <div className="h-full overflow-auto p-4">
-      {section === 'context' && <ContextOverview usage={usage} />}
+      {section === 'context' && (
+        <div className="space-y-4">
+          <ContextProjectionOverview projection={projection} unavailable={projectionUnavailable} />
+          <ContextOverview usage={usage} />
+        </div>
+      )}
       <div className={section === 'context' ? 'hidden' : 'mb-4 flex items-center gap-2'}>
         <Activity className="size-4 text-primary" />
         <h2 className="font-semibold">Token 与缓存</h2>
@@ -114,13 +157,13 @@ export function UsagePanel({
         </Button>
       </div>
       <p className={section === 'usage' ? 'hidden' : 'mb-3 text-xs text-muted-foreground'}>
-        仅压缩未来请求的上下文投影。保留原始历史、用户约束、关键决策及执行记录；默认不自动压缩。
+        仅归档符合条件的长工具输出，纯文本对话不会压缩。原始历史、用户约束、关键决策及执行记录保持不变；不会自动摘要或发起模型请求。
       </p>
       <Dialog open={confirmCompact} onOpenChange={setConfirmCompact}>
         <DialogContent>
           <DialogTitle>压缩上下文？</DialogTitle>
           <DialogDescription>
-            只归档较长的已完成工具输出，不删除聊天记录或修改原始
+            只归档较长的已完成工具输出，不压缩纯文本对话，不删除聊天记录或修改原始
             Run、审批及副作用记录。无法安全压缩时保留原投影。下列压缩统计是本地估算，不代表已计费
             Token。
           </DialogDescription>
@@ -135,6 +178,7 @@ export function UsagePanel({
                 setCompacting(true)
                 try {
                   await onCompact()
+                  setRevision((v) => v + 1)
                 } finally {
                   setCompacting(false)
                 }

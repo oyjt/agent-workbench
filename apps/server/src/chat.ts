@@ -1,5 +1,9 @@
+import { metricConfig } from '@agent-workbench/core/agent/metrics'
 import { safeWebErrorText } from '@agent-workbench/core/tools/public-web-read'
-import { compactSession } from '@agent-workbench/core/agent/context-snapshot'
+import {
+  compactSession,
+  inspectContextProjection,
+} from '@agent-workbench/core/agent/context-snapshot'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -866,7 +870,30 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.get('/api/sessions/:id/file-changes', (c) =>
     c.json(store.fileChanges(idSchema.parse(c.req.param('id'))))
   )
-  app.get('/api/sessions/:id/usage', (c) => c.json(store.usage(check(c.req.param('id')))))
+  app.get('/api/sessions/:id/usage', (c) => {
+    const id = check(c.req.param('id'))
+    const usage = store.usage(id)
+    if (c.req.query('context') !== 'projection') return c.json(usage)
+    // check 已验证冻结配置；匹配的会话才可检查当前投影。
+    const profile = profileFor(id)!
+    const blocked =
+      starting.has(id) || running.has(id)
+        ? '当前会话正在执行'
+        : configuring || closing
+          ? '服务正在关闭或更新配置'
+          : undefined
+    return c.json({
+      ...usage,
+      projection: inspectContextProjection(
+        store,
+        id,
+        profile.budget,
+        metricConfig(profile.env).window,
+        profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow'),
+        blocked
+      ),
+    })
+  })
   app.post('/api/sessions/:id/compact', async (c) => {
     const id = check(c.req.param('id'))
     z.object({})

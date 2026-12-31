@@ -10,7 +10,11 @@ import { registeredPermission, type Policy } from '../policy/index.ts'
 import { configuredPreset } from '../presets/index.ts'
 import { stableHash } from './prompt.ts'
 import { webSourceSchema } from '@agent-workbench/protocol/search'
-import type { ContextChange, RequestContextEstimate } from '@agent-workbench/protocol/context'
+import type {
+  ContextChange,
+  RequestContextEstimate,
+  ContextProjection,
+} from '@agent-workbench/protocol/context'
 export type { ContextChange } from '@agent-workbench/protocol/context'
 export const archiveEntryBytes = 1_000_000
 export const archiveSessionBytes = 64 * 1024 * 1024
@@ -140,19 +144,8 @@ export function canReadContext(
   )
 }
 
-/** 手动投影只替换完整已提交的普通工具输出；用户/助手文本、工具调用和审批链逐字保留。 */
-export function compactSession(
-  store: AppStore,
-  session: string,
-  budget: number,
-  trigger: 'manual',
-  archiveAvailable = true
-) {
-  store.assertContextCompactable(session)
-  if (!archiveAvailable) throw Error('当前权限或预设不允许读取上下文归档，无法安全压缩')
-  const raw = store.history(session),
-    before = restoreContext(store, session, raw)
-  if (!before.length) return null
+/** 只计算候选，不写入归档、快照或执行记录。 */
+function manualCandidate(raw: ModelMessage[]) {
   const archives = new Map<string, unknown>()
   const after = mapToolResults(raw, ({ output, role, toolName }) => {
     if (
@@ -182,6 +175,61 @@ export function compactSession(
         utf8Prefix(body, 320),
     }
   })
+  return { after, archives }
+}
+
+/** 只读观察已提交历史；复用真实手动压缩候选规则，不发模型请求。 */
+export function inspectContextProjection(
+  store: AppStore,
+  session: string,
+  budget: number,
+  windowTokens: number | null,
+  archiveAvailable: boolean,
+  blockedReason?: string
+): ContextProjection {
+  const raw = store.history(session)
+  const before = restoreContext(store, session, raw, archiveAvailable)
+  const result = {
+    charBudget: budget,
+    windowTokens,
+    committedMessages: raw.length,
+    projectedChars: contextChars(before),
+    estimatedMessageTokens: estimatedContextTokens(before),
+  }
+  if (!blockedReason) {
+    try {
+      store.assertContextCompactable(session)
+    } catch (error) {
+      blockedReason = error instanceof Error ? error.message : '当前状态不能安全压缩'
+    }
+  }
+  if (!archiveAvailable) blockedReason ??= '当前权限或预设不允许读取上下文归档'
+  if (blockedReason) return { ...result, compaction: 'blocked', blockedReason }
+  const { after } = manualCandidate(raw)
+  const candidateChars = contextChars(after)
+  if (candidateChars >= result.projectedChars) return { ...result, compaction: 'no-reduction' }
+  if (
+    candidateChars > Math.max(1024, budget) ||
+    !validateModelMessages({ messages: after, previousMessages: raw }).valid
+  )
+    return { ...result, compaction: 'over-budget', candidateChars }
+  return { ...result, compaction: 'candidate', candidateChars }
+}
+
+/** 手动投影只替换完整已提交的普通工具输出；用户/助手文本、工具调用和审批链逐字保留。 */
+export function compactSession(
+  store: AppStore,
+  session: string,
+  budget: number,
+  trigger: 'manual',
+  archiveAvailable = true
+) {
+  store.assertContextCompactable(session)
+  if (!archiveAvailable) throw Error('当前权限或预设不允许读取上下文归档，无法安全压缩')
+  const raw = store.history(session),
+    before = restoreContext(store, session, raw)
+  if (!before.length) return null
+  const { after, archives } = manualCandidate(raw)
   if (contextChars(after) >= contextChars(before)) return null
   if (
     contextChars(after) > Math.max(1024, budget) ||
