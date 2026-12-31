@@ -1,4 +1,6 @@
 import { loadExtensions } from '../extensions/index.ts'
+import type { ToolSource } from '@agent-workbench/protocol/search'
+import { addTools, toolInfo, toolSchemaSummary } from '../tools/catalog.ts'
 import {
   resolvePreset,
   presetPolicy,
@@ -32,36 +34,48 @@ export async function openEnvironment(
   env = { ...env, AGENT_PRESETS_JSON: JSON.stringify(loadPresetSettings(env)) }
   runLimits(env)
   const customization = configuredPreset(env)
-  let tools: ToolSet = { ...builtinTools }
+  let tools: ToolSet = Object.create(null)
+  const toolSources: Record<string, ToolSource> = Object.create(null)
+  const register = (incoming: ToolSet, source: ToolSource) => {
+    addTools(tools, incoming)
+    for (const name of Object.keys(incoming)) toolSources[name] = { ...source }
+  }
+  register(builtinTools, { sourceKind: 'builtin', sourceId: 'core' })
   const search = loadSearchSettings(env)
   const preset = resolvePreset(env.AGENT_PRESET)
   const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
-  if (preset.tools !== 'no-external') tools.web_fetch = webFetchTool
+  if (preset.tools !== 'no-external')
+    register({ web_fetch: webFetchTool }, { sourceKind: 'builtin', sourceId: 'core' })
   const restrictedPaths = policy.paths?.some((rule) => rule.decision !== 'allow') === true
   const extensions = await loadExtensions(
     restrictedPaths ? { ...env, AGENT_EXTENSIONS: undefined } : env
   )
-  const workspaceOptions = workspaceConfig(env)
-  if (env.AGENT_WORKSPACE && workspaceOptions.mode === 'off')
-    throw Error('明确设置 AGENT_WORKSPACE_MODE')
-  const workspace =
-    workspaceOptions.mode === 'off'
-      ? undefined
-      : await Workspace.open(
-          env.AGENT_WORKSPACE!,
-          ['planning', 'research'].includes(preset.id) ? 'read-only' : workspaceOptions.mode,
-          ['planning', 'research'].includes(preset.id) ||
-            policy.paths?.some((rule) => rule.decision !== 'allow')
-            ? {}
-            : workspaceOptions.commands,
-          policy,
-          workspaceOptions.isolation,
-          customization.tools
-        )
-  if (workspace) Object.assign(tools, workspace.tools())
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined
   let discovered: Awaited<ReturnType<typeof discoverSkills>>[] = []
+  let jobs: JobManager | undefined
   try {
+    const workspaceOptions = workspaceConfig(env)
+    if (env.AGENT_WORKSPACE && workspaceOptions.mode === 'off')
+      throw Error('明确设置 AGENT_WORKSPACE_MODE')
+    const workspace =
+      workspaceOptions.mode === 'off'
+        ? undefined
+        : await Workspace.open(
+            env.AGENT_WORKSPACE!,
+            ['planning', 'research'].includes(preset.id) ? 'read-only' : workspaceOptions.mode,
+            ['planning', 'research'].includes(preset.id) ||
+              policy.paths?.some((rule) => rule.decision !== 'allow')
+              ? {}
+              : workspaceOptions.commands,
+            policy,
+            workspaceOptions.isolation,
+            customization.tools
+          )
+    if (workspace)
+      register(workspace.tools(), {
+        sourceKind: 'workspace',
+        sourceId: env.AGENT_WORKSPACE_SCOPE ?? 'default',
+      })
     const dirs = restrictedPaths
       ? []
       : [...(env.AGENT_SKILLS_DIR ? [env.AGENT_SKILLS_DIR] : []), ...extensions.skillDirectories]
@@ -77,17 +91,23 @@ export async function openEnvironment(
           throw Error('受管技能与外部目录名称冲突')
         discovered.push(installed)
       }
+      // 在 preset 过滤前核验全部来源，失效元数据也不能被另一个同名技能覆盖。
+      const names = discovered.flatMap((s) => s.validation.map((item) => item.name))
+      if (new Set(names).size !== names.length) throw Error('技能名称冲突')
       const skills = discovered
         .flatMap((s) => s.metadata)
         .filter((s) => !customization.skills || customization.skills.includes(s.name))
-      if (new Set(skills.map((s) => s.name)).size !== skills.length) throw Error('技能名称冲突')
       // 单个目录直接复用；多目录用 SDK tool 与同一安全 loader 组合。
       if (discovered.length === 1 && !customization.skills) {
-        if (skills.length) tools.load_skill = discovered[0].loadSkill
+        if (skills.length)
+          register(
+            { load_skill: discovered[0].loadSkill },
+            { sourceKind: 'skill', sourceId: 'skill-registry' }
+          )
       } else if (skills.length) {
         const { tool } = await import('ai'),
           { z } = await import('zod')
-        tools.load_skill = tool({
+        const loadSkill = tool({
           description:
             '按需加载技能：' +
             skills
@@ -102,6 +122,7 @@ export async function openEnvironment(
             return await source.loadSkill.execute(input, options)
           },
         })
+        register({ load_skill: loadSkill }, { sourceKind: 'skill', sourceId: 'skill-registry' })
       }
     }
     if (
@@ -113,13 +134,21 @@ export async function openEnvironment(
       mcp = await (mcpSource
         ? mcpSource.open(active.mcp)
         : openMcp(env.AGENT_MCP_CONFIG, active.mcp))
-      Object.assign(tools, mcp.tools)
+      for (const server of mcp.servers)
+        for (const { name } of server.tools) {
+          if (!Object.hasOwn(mcp.tools, name)) throw Error('MCP 工具元数据不一致')
+          register({ [name]: mcp.tools[name] }, { sourceKind: 'mcp', sourceId: server.name })
+        }
+      if (Object.keys(mcp.tools).some((name) => toolSources[name]?.sourceKind !== 'mcp'))
+        throw Error('MCP 工具来源不一致')
     }
     for (const [name, definition] of Object.entries(extensions.tools)) {
-      if (Object.hasOwn(tools, name) || ['web_search', 'web_fetch'].includes(name))
-        throw Error('工具名称冲突')
-      tools[name] = definition
+      register(
+        { [name]: definition },
+        { sourceKind: 'plugin', sourceId: extensions.toolOwner(name) }
+      )
     }
+    const registeredTools = { ...tools }
     if (preset.tools === 'no-external')
       for (const name of Object.keys(tools))
         if (
@@ -191,7 +220,7 @@ export async function openEnvironment(
           : []),
       ]
     }
-    const jobs =
+    jobs =
       workspace && Object.keys(workspace.commands).length ? new JobManager(workspace) : undefined
     const mcpServers = (mcp?.servers ?? [])
       .map((server) => ({
@@ -215,6 +244,23 @@ export async function openEnvironment(
       preset,
       search,
       extensions,
+      toolSources: Object.freeze(toolSources),
+      toolSchemas: Object.fromEntries(
+        await Promise.all(
+          Object.entries(tools).map(async ([name, definition]) => [
+            name,
+            await toolSchemaSummary(definition),
+          ])
+        )
+      ),
+      // 元数据仅用于诊断被预设过滤的工具，不进入运行 SDK ToolSet。
+      disabledTools: await Promise.all(
+        Object.entries(registeredTools)
+          .filter(([name]) => !Object.hasOwn(tools, name))
+          .map(async ([name, definition]) =>
+            toolInfo(name, definition, policy, toolSources[name], undefined, false)
+          )
+      ),
       sections,
       projectContext,
       scope: stableHash([
@@ -225,6 +271,20 @@ export async function openEnvironment(
         ...(Object.keys(customization).length ? [customization] : []),
         ...(active.fingerprint ? ['managed:' + active.fingerprint] : []),
         ...(skillFingerprints.length ? [skillFingerprints] : []),
+        // SDK schema 指纹未包含 MCP server 归属；相同合成名换源仍须拒绝旧审批。
+        ...(mcp
+          ? [
+              [
+                'mcp-bindings',
+                Object.entries(toolSources)
+                  .filter(
+                    ([name, source]) => source.sourceKind === 'mcp' && Object.hasOwn(tools, name)
+                  )
+                  .map(([name, source]) => [name, source.sourceId])
+                  .sort(([a], [b]) => a.localeCompare(b)),
+              ],
+            ]
+          : []),
         ...(mcp?.servers.some((server) => server.status === 'unavailable')
           ? [
               [
@@ -373,16 +433,19 @@ export async function openEnvironment(
         : undefined,
       close: () =>
         (closePromise ??= (async () => {
-          try {
-            await jobs?.close()
-            await extensions.emit('close', {})
-          } finally {
-            await mcp?.close()
-          }
+          const settled = await Promise.allSettled([
+            jobs?.close(),
+            extensions.close(),
+            mcp?.close(),
+          ])
+          if (settled.some((entry) => entry.status === 'rejected'))
+            console.warn('执行环境关闭未确认')
         })()),
     }
   } catch (error) {
-    await mcp?.close()
+    const settled = await Promise.allSettled([jobs?.close(), extensions.close(), mcp?.close()])
+    if (settled.some((entry) => entry.status === 'rejected'))
+      console.warn('启动失败后的执行环境关闭未确认')
     throw error
   }
 }

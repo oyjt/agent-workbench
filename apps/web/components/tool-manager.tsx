@@ -14,6 +14,24 @@ const unavailableLabels = {
   'connection-failed': '连接失败',
   'cleanup-failed': '连接关闭未确认',
 }
+const sourceLabels = {
+  builtin: '内置',
+  workspace: '工作区',
+  skill: '技能',
+  mcp: 'MCP',
+  plugin: '可信本地扩展',
+  provider: '模型供应商',
+  runtime: 'Run',
+} as const
+const availabilityLabels = {
+  registered: '已注册',
+  'probe-only': '启动时探测，运行时重新核对',
+  'run-bound': '运行时绑定',
+  'provider-native': '供应商执行',
+  'request-parameter': '请求参数，不是本地工具',
+  disabled: '未启用',
+} as const
+
 const testLabels = {
   connected: '握手与工具发现成功',
   failed: '连接或工具发现失败',
@@ -97,7 +115,7 @@ export function ToolManager({ session, request }: { session?: string; request?: 
       <DialogContent className="max-h-[82dvh] overflow-auto sm:max-w-xl">
         <DialogTitle>工具管理</DialogTitle>
         <DialogDescription>
-          当前执行配置中已注册的工具。权限由服务端策略管理，运行时还会检查搜索模式、工作区和审批。
+          当前执行配置的工具目录。探测与候选不表示已运行；权限仍由服务端策略、搜索模式、工作区和审批共同决定。
         </DialogDescription>
         <Tabs
           value={tab}
@@ -131,6 +149,10 @@ export function ToolManager({ session, request }: { session?: string; request?: 
                     {item.deferred ? ' · 按需' : ''}
                   </span>
                 </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {sourceLabels[item.sourceKind]} · {item.sourceId} ·{' '}
+                  {availabilityLabels[item.availability]}
+                </p>
                 <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
               </div>
             ))}

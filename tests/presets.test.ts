@@ -8,6 +8,7 @@ import { AppStore } from '@agent-workbench/core/storage/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
 import { runLimits } from '@agent-workbench/core/agent/limits'
 import { allowedPresets } from '@agent-workbench/core/presets/index'
+import type { ToolInfo } from '@agent-workbench/protocol/search'
 import type { Session, Listing } from '@agent-workbench/protocol/api'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream } from 'ai'
@@ -138,6 +139,33 @@ it('Hono + 真实 SDK 请求：冻结预设、首选模型、工具与提示、�
     expect(created.status).toBe(201)
     const session = (await created.json()) as Session
     expect(session).toMatchObject({ preset: 'research', profile: 'b' })
+    const catalog = (await (await request('/api/tools?session=' + session.id)).json()) as {
+      tools: ToolInfo[]
+    }
+    expect(catalog.tools.find((t) => t.name === 'current_time')).toMatchObject({
+      sourceKind: 'builtin',
+      sourceId: 'core',
+      availability: 'registered',
+      permission: 'deny',
+      enabled: false,
+      schema: expect.stringContaining('object'),
+    })
+    expect(catalog.tools.find((t) => t.name === 'web_fetch')).toMatchObject({
+      availability: 'disabled',
+      permission: 'deny',
+      enabled: false,
+    })
+    expect(catalog.tools.find((t) => t.name === 'update_plan')).toMatchObject({
+      sourceKind: 'runtime',
+      availability: 'run-bound',
+      enabled: true,
+      permission: 'allow',
+    })
+    expect(catalog.tools.find((t) => t.name === 'artifact_create')).toMatchObject({
+      availability: 'disabled',
+      enabled: false,
+      permission: 'deny',
+    })
     const chat = await request('/api/sessions/' + session.id + '/chat', {
       action: 'send',
       text: '预设执行',
@@ -152,6 +180,7 @@ it('Hono + 真实 SDK 请求：冻结预设、首选模型、工具与提示、�
     expect(body.max_tokens).toBe(128)
     const toolNames = (body.tools as { function?: { name: string } }[]).map((t) => t.function?.name)
     expect(toolNames).toEqual(['update_plan'])
+    expect(catalog.tools.filter((t) => t.enabled).map((t) => t.name)).toEqual(toolNames)
     const listing = (await (await request('/api/sessions')).json()) as Listing
     const confirmation = listing.profiles!.find((p) => p.id === 'native')!.switchKey
     const branchResponse = await request('/api/sessions/' + session.id + '/switch-model', {

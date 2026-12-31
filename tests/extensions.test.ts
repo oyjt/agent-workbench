@@ -3,7 +3,7 @@ import { tool, simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -336,6 +336,311 @@ it('真实一次性 CLI 挂起的可信 start hook 仍保持截止时间并持�
     } finally {
       store.close()
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('扩展 setup 整批提交；异常及已捕获的碰撞均关闭暂存资源且不注册任何贡献', async () => {
+  const registry = new ExtensionRegistry()
+  let closed = 0
+  const handler = () => {
+    closed++
+  }
+  const failed = {
+    id: 'atomic',
+    setup(api: import('@agent-workbench/core/extensions/index').ExtensionAPI) {
+      api.on('close', handler)
+      api.registerTool('real_echo', tool({ inputSchema: z.object({}), execute: async () => 'ok' }))
+      api.addContext('fact', () => 'not exposed')
+      api.addPromptSection({ id: 'hint', order: 1, text: 'not exposed' })
+      api.registerCommand('custom', () => 'not exposed')
+      api.registerUI('label', 'not exposed')
+      try {
+        // 跨 tool / command 名称、保留名与环境内建边界。
+        api.registerCommand('real_echo', () => 'unsafe')
+      } catch {
+        /* setup 错误不能吞掉后继续提交 */
+      }
+    },
+  }
+  await expect(registry.add(failed, 'partial')).rejects.toThrow('冲突')
+  expect(closed).toBe(1)
+  expect(registry.info()).toMatchObject({ ids: [], commands: [], ui: [] })
+  expect(registry.prompts).toEqual([])
+  expect(registry.fingerprints).toEqual([])
+  expect(Object.keys(registry.tools)).toEqual([])
+  expect(await registry.collectContext('s')).toEqual([])
+  // 同一 ID、工具名可重新验证注册，旧失败未留下隐藏状态。
+  let escaped!: import('@agent-workbench/core/extensions/index').ExtensionAPI
+  await registry.add(
+    {
+      id: 'atomic',
+      setup(api) {
+        escaped = api
+        api.registerTool('real_echo', builtinTools.current_time)
+        api.on('close', handler)
+      },
+    },
+    'ready'
+  )
+  expect(registry.toolOwner('real_echo')).toBe('atomic')
+  expect(() => escaped.registerCommand('late', () => 'late')).toThrow('关闭')
+  await expect(
+    registry.add(
+      {
+        id: 'another',
+        setup(api) {
+          api.registerCommand('models', () => 'bad')
+        },
+      },
+      'x'
+    )
+  ).rejects.toThrow('冲突')
+  await Promise.all([registry.close(), registry.close()])
+  expect(closed).toBe(2)
+})
+
+it('扩展 setup/close 超时边界是真实等待；晚到注册失败，其他 cleanup 不被跳过', async () => {
+  const registry = new ExtensionRegistry()
+  const release = Promise.withResolvers<void>()
+  let closed = 0,
+    delayedRejected = false,
+    aborted = false
+  const started = Date.now()
+  await expect(
+    registry.add(
+      {
+        id: 'hang',
+        async setup(api) {
+          api.on('close', () => {
+            closed++
+          })
+          api.signal.addEventListener('abort', () => {
+            aborted = true
+          })
+          await release.promise
+          try {
+            api.registerCommand('late', () => 'late')
+          } catch {
+            delayedRejected = true
+          }
+        },
+      },
+      'test'
+    )
+  ).rejects.toThrow('超时')
+  expect(Date.now() - started).toBeLessThan(6500)
+  expect(aborted).toBe(true)
+  expect(closed).toBe(1)
+  release.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(delayedRejected).toBe(true)
+  expect(registry.info().ids).toEqual([])
+  await registry.add(
+    {
+      id: 'cleanup',
+      setup(api) {
+        api.on('close', () => new Promise<void>(() => {}))
+        api.on('close', () => {
+          closed++
+        })
+      },
+    },
+    'x'
+  )
+  const closing = Date.now()
+  await registry.close()
+  expect(Date.now() - closing).toBeLessThan(1800)
+  expect(closed).toBe(2)
+}, 9000)
+
+it('真实一次性 CLI 上下文挂起，超时不退出假成功、不启动模型、不持久化部分 Run', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-cli-context-deadline-'))
+  try {
+    const ext = join(dir, 'trusted-context.mjs'),
+      data = join(dir, 'data')
+    await writeFile(
+      ext,
+      'export default {id:"gate",setup(api){api.addContext("first",()=>"not committed");api.addContext("hung",()=>new Promise(()=>{}))}}'
+    )
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('../apps/cli/src/index.ts', import.meta.url)),
+        '--session',
+        'deadline',
+        '--prompt',
+        '禁止发出模型请求',
+      ],
+      {
+        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          AGENT_DATA_DIR: data,
+          AGENT_PROVIDER: 'compatible',
+          AGENT_MODEL: 'local-fixture',
+          AGENT_BASE_URL: 'http://127.0.0.1:1/v1',
+          AGENT_API_KEY: 'fixture-only',
+          AGENT_WORKSPACE_MODE: 'off',
+          AGENT_RUN_TIMEOUT_MS: '1000',
+          AGENT_EXTENSIONS: JSON.stringify([ext]),
+          AGENT_TRUST_LOCAL_EXTENSIONS: '1',
+        },
+        encoding: 'utf8',
+        timeout: 8000,
+      }
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('未创建新的 Run')
+    const store = new AppStore(join(data, 'workbench.sqlite'))
+    try {
+      expect(store.listRuns('deadline')).toEqual([])
+      expect(store.db.prepare('SELECT count(*) AS n FROM model_calls').get()?.n).toBe(0)
+      expect(store.contextHash('deadline')).toBeUndefined()
+    } finally {
+      store.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('上下文和显式命令的共享截止时间可取消，不返回迟到结果', async () => {
+  const registry = new ExtensionRegistry()
+  const controller = new AbortController(),
+    commandController = new AbortController()
+  const entered = Promise.withResolvers<void>(),
+    commandEntered = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<string>()
+  let nextContext = 0
+  await registry.add(
+    {
+      id: 'callbacks',
+      setup(api) {
+        api.addContext('gate', () => {
+          entered.resolve()
+          return late.promise
+        })
+        api.addContext('later', () => {
+          nextContext++
+          return 'not yet'
+        })
+        api.registerCommand('local', () => {
+          commandEntered.resolve()
+          return late.promise
+        })
+      },
+    },
+    'x'
+  )
+  registry.seal()
+  const context = registry.collectContext('s', controller.signal)
+  await entered.promise
+  controller.abort()
+  await expect(context).rejects.toThrow('上下文收集失败')
+  const command = registry.commands.get('local')!('', {
+    session: 's',
+    signal: commandController.signal,
+  })
+  await commandEntered.promise
+  commandController.abort()
+  await expect(command).rejects.toThrow('命令失败')
+  late.resolve('too late')
+  expect(nextContext).toBe(0)
+  await registry.close()
+})
+
+it('目录真实来源、Provider 参数、注册与策略禁用状态；可信本地工具 schema 去除默认值', async () => {
+  const { ExecutionCatalog } = await import('../apps/server/src/execution-catalog.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'aw-catalog-tool-sources-'))
+  try {
+    // 使用带 SDK tool/schema 的真实 fixture，保留同名命令与工具案例之外的来源。
+    const base = {
+      AGENT_DATA_DIR: dir,
+      AGENT_WORKSPACE_MODE: 'off',
+      AGENT_EXTENSIONS: JSON.stringify([fixture]),
+      AGENT_TRUST_LOCAL_EXTENSIONS: '1',
+      AGENT_PROVIDER: 'compatible',
+      AGENT_MODEL: 'deepseek-v4.1-flash-1214',
+      AGENT_BASE_URL: 'http://127.0.0.1:1/v1',
+      AGENT_API_KEY: 'fixture-only',
+      AGENT_SEARCH_PROVIDER: 'native',
+    }
+    for (const provider of ['compatible', 'openai-responses'] as const) {
+      for (const policy of ['allow', 'ask'] as const) {
+        const catalog = await ExecutionCatalog.build({
+          ...base,
+          AGENT_PROVIDER: provider,
+          AGENT_MODEL: provider === 'compatible' ? base.AGENT_MODEL : 'gpt-5',
+          AGENT_PERMISSIONS: JSON.stringify({ tools: { web_search: policy } }),
+        })
+        try {
+          const items = catalog.select()!.tools
+          const search = items.find((t) => t.name === 'web_search')
+          expect(search).toMatchObject({
+            sourceKind: 'provider',
+            enabled: policy === 'allow',
+            permission: policy === 'allow' ? 'allow' : 'deny',
+            availability: provider === 'compatible' ? 'request-parameter' : 'provider-native',
+          })
+          if (provider === 'compatible') expect(search?.schema).toBeUndefined()
+          expect(items.find((t) => t.name === 'example_echo')).toMatchObject({
+            sourceKind: 'plugin',
+            sourceId: 'example',
+            availability: 'registered',
+            permission: 'ask',
+            deferred: true,
+            schema: expect.stringContaining('text'),
+          })
+          expect(items.find((t) => t.name === 'search_tools')).toMatchObject({
+            sourceKind: 'runtime',
+            availability: 'run-bound',
+          })
+          const env = catalog.take(catalog.select()!)
+          try {
+            expect(env?.tools.web_search).toBeUndefined()
+          } finally {
+            await env?.close()
+          }
+        } finally {
+          await catalog.close()
+        }
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('真实本地模块后续 setup 失败或工作区初始化失败，已获得的资源均关闭', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-extension-cleanup-'))
+  try {
+    const marker = join(dir, 'close.txt')
+    const first = join(dir, 'first.mjs'),
+      bad = join(dir, 'bad.mjs')
+    const module = (id: string, fail: boolean) =>
+      `import {appendFileSync} from 'node:fs';export default {id:${JSON.stringify(id)},setup(api){api.on('close',()=>appendFileSync(${JSON.stringify(marker)},${JSON.stringify(id + '\n')}));${fail ? "throw Error('setup failed')" : ''}}}`
+    await writeFile(first, module('first', false))
+    await writeFile(bad, module('bad', true))
+    const env = {
+      AGENT_EXTENSIONS: JSON.stringify([first, bad]),
+      AGENT_TRUST_LOCAL_EXTENSIONS: '1',
+      AGENT_DATA_DIR: dir,
+    }
+    await expect(loadExtensions(env)).rejects.toThrow('setup failed')
+    expect((await readFile(marker, 'utf8')).trim().split('\n')).toEqual(['bad', 'first'])
+    await expect(
+      openEnvironment({
+        ...env,
+        AGENT_EXTENSIONS: JSON.stringify([first]),
+        AGENT_WORKSPACE: join(dir, 'missing'),
+        AGENT_WORKSPACE_MODE: 'off',
+      })
+    ).rejects.toThrow('AGENT_WORKSPACE_MODE')
+    expect((await readFile(marker, 'utf8')).trim().split('\n')).toEqual(['bad', 'first', 'first'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

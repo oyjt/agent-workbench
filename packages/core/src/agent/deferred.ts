@@ -23,7 +23,10 @@ export function discoveryTools(
   const eligible = Object.entries(result).filter(
     ([n, t]) => t.deferLoading && permission(n, result, policy) !== 'deny'
   )
-  if (eligible.length) result.search_tools = toolSearch({ maxResults: 5 })
+  if (eligible.length) {
+    if (Object.hasOwn(result, 'search_tools')) throw Error('工具名称冲突：search_tools')
+    result.search_tools = toolSearch({ maxResults: 5 })
+  }
   const active = Object.keys(result)
     .filter((n) => permission(n, result, policy) !== 'deny')
     .sort()

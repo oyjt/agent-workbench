@@ -26,11 +26,17 @@ import type { Environment } from '@agent-workbench/core/agent/chat'
 import { contextBudget } from '@agent-workbench/core/agent/context'
 import { loadSearchSettings } from '@agent-workbench/core/config/search'
 import {
-  nativeSearchTool,
-  dashScopeNativeSearch,
+  nativeSearchRegistration,
   supportsNativeSearch,
 } from '@agent-workbench/core/providers/index'
-import { permission, registeredPermission } from '@agent-workbench/core/policy/index'
+import { permission } from '@agent-workbench/core/policy/index'
+import {
+  addTools,
+  runToolNames,
+  runToolInfo,
+  toolInfo,
+  toolSchemaSummary,
+} from '@agent-workbench/core/tools/catalog'
 import { discoveryTools } from '@agent-workbench/core/agent/deferred'
 import type { ToolInfo } from '@agent-workbench/protocol/search'
 import {
@@ -131,14 +137,18 @@ export class ExecutionCatalog {
             catalog.fingerprints.set(key(profile.id, workspace.id, preset), { scope, binding })
             if (!profile.available) continue
             const availableTools = { ...initial.tools }
-            if (
+            const nativeEnabled =
               catalog.search.provider === 'native' &&
               initial.harness?.preset.tools !== 'no-external' &&
               allowsTool(runtime, 'web_search')
-            ) {
-              const native = nativeSearchTool(profile.config)
-              if (native) availableTools.web_search = native
-            }
+            const registration = nativeSearchRegistration(
+              profile.config,
+              initial.policy,
+              nativeEnabled
+            )
+            // Provider ask 不进入真实工具定义；仍可显示被禁止/禁用的诊断行。
+            if (registration?.allowed && registration.native)
+              addTools(availableTools, { web_search: registration.native })
             const discovered = discoveryTools(
               availableTools,
               initial.policy,
@@ -146,72 +156,57 @@ export class ExecutionCatalog {
                 ? runtime
                 : { ...runtime, AGENT_DEFER_TOOLS: 'off' }
             )
-            const tools: ToolInfo[] = Object.entries(discovered.tools).map(([name, def]) => {
-              const decision = permission(name, discovered.tools, initial.policy)
-              const providerSearch =
-                name === 'web_search' && def.type === 'provider' && def.isProviderExecuted
-              return {
-                name,
-                description:
-                  typeof def.description === 'string'
-                    ? def.description
-                    : providerSearch
-                      ? '模型供应商原生搜索（仅策略允许时注册）'
-                      : '动态工具说明',
-                permission: providerSearch && decision !== 'allow' ? 'deny' : decision,
-                deferred: !!def.deferLoading,
-              }
-            })
-            // 百炼兼容接口使用请求参数，不注册伪造的本地工具；目录只显示实际原生能力。
-            if (
-              catalog.search.provider === 'native' &&
-              initial.harness?.preset.tools !== 'no-external' &&
-              allowsTool(runtime, 'web_search') &&
-              dashScopeNativeSearch(profile.config)
-            ) {
-              const decision = registeredPermission('web_search', initial.policy, undefined, true)
-              tools.push({
-                name: 'web_search',
-                description: '百炼模型原生搜索（请求参数，仅策略允许时启用）',
-                permission: decision === 'allow' ? 'allow' : 'deny',
-                deferred: false,
+            const tools: ToolInfo[] = await Promise.all(
+              Object.entries(discovered.tools).map(async ([name, def]) => {
+                const source =
+                  name === 'web_search' && registration?.allowed && registration.native
+                    ? { sourceKind: 'provider' as const, sourceId: profile.id }
+                    : name === 'search_tools'
+                      ? { sourceKind: 'runtime' as const, sourceId: 'tool-discovery' }
+                      : initial.harness.toolSources[name]
+                if (!source) throw Error('工具来源不明：' + name)
+                const schema = initial.harness.toolSchemas[name] ?? (await toolSchemaSummary(def))
+                return toolInfo(name, def, initial.policy, source, schema)
               })
-            }
-            // 以下工具由 streamChat 在实际运行中绑定会话与 Run，并非启动时的静态工具。
-            const runtimeTools: Record<string, string> = {
-              ask_user: '暂停并等待用户回答',
-              update_plan: '更新当前 Run 任务计划',
-              read_context: '读取本会话归档内容',
-              search_memory: '查询同配置的用户显式记忆',
-              artifact_list: '列出当前会话产物',
-              artifact_read: '读取产物',
-              artifact_create: '经审批创建文本产物',
-              artifact_generate_document: '经审批生成并验证 PDF/DOCX/XLSX 文件',
-              artifact_update: '经审批更新产物版本',
-            }
-            if (
-              initial.jobs &&
-              permission('project_command', initial.tools, initial.policy) !== 'deny'
             )
-              Object.assign(runtimeTools, {
-                start_job: '启动已配置后台命令',
-                job_status: '读取后台任务状态',
-                cancel_job: '取消后台任务',
-              })
-            if (
-              initial.harness &&
-              runtime.AGENT_SUBAGENTS !== 'off' &&
-              initial.harness.preset.id !== 'planning'
-            )
-              runtimeTools.delegate = '经审批委派独立只读子任务'
-            for (const [name, description] of Object.entries(runtimeTools))
-              if (allowsTool(runtime, name))
+            if (registration && !tools.some((t) => t.name === 'web_search')) {
+              if (registration.native) {
+                tools.push(
+                  toolInfo(
+                    'web_search',
+                    registration.native,
+                    initial.policy,
+                    { sourceKind: 'provider', sourceId: profile.id },
+                    await toolSchemaSummary(registration.native),
+                    nativeEnabled
+                  )
+                )
+              } else {
+                // 参数不是工具定义，不伪造本地 execute 或 schema。
                 tools.push({
-                  name,
-                  description,
-                  permission: registeredPermission(name, initial.policy),
+                  name: 'web_search',
+                  description: '百炼模型原生搜索（请求参数，仅策略允许时启用）',
+                  sourceKind: 'provider',
+                  sourceId: profile.id,
+                  availability: nativeEnabled ? 'request-parameter' : 'disabled',
+                  enabled: registration.allowed,
+                  permission: registration.allowed ? 'allow' : 'deny',
                   deferred: false,
                 })
+              }
+            }
+            for (const item of initial.harness.disabledTools) tools.push(item)
+            for (const name of runToolNames({
+              jobs:
+                !!initial.jobs &&
+                permission('project_command', initial.tools, initial.policy) !== 'deny',
+              delegate:
+                runtime.AGENT_SUBAGENTS !== 'off' && initial.harness.preset.id !== 'planning',
+            }))
+              tools.push(runToolInfo(name, initial.policy, allowsTool(runtime, name)))
+            // API 的描述型名字不得重复；目录本身绝不成为新的执行权限来源。
+            if (new Set(tools.map((item) => item.name)).size !== tools.length)
+              throw Error('工具目录名称冲突')
             tools.sort((a, b) => a.name.localeCompare(b.name))
             catalog.entries.set(key(profile.id, workspace.id, preset), {
               preset,

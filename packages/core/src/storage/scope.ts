@@ -5,8 +5,8 @@ import { fingerprintTools, type ToolSet } from 'ai'
 import type { Config, ModelProfile } from '../config/index.ts'
 import { loadSearchSettings } from '../config/search.ts'
 import { resolvePreset, presetPolicy, allowsTool } from '../presets/index.ts'
-import { readPolicy, registeredPermission } from '../policy/index.ts'
-import { supportsNativeSearch } from '../providers/index.ts'
+import { readPolicy } from '../policy/index.ts'
+import { nativeSearchRegistration } from '../providers/index.ts'
 
 export async function sessionScope(
   config: Config,
@@ -77,11 +77,13 @@ export async function modelBinding(
   const preset = resolvePreset(env.AGENT_PRESET)
   const policy = presetPolicy(preset, readPolicy(env.AGENT_PERMISSIONS))
   const nativeAllowed =
-    loadSearchSettings(env).provider === 'native' &&
-    preset.tools !== 'no-external' &&
-    allowsTool(env, 'web_search') &&
-    registeredPermission('web_search', policy, undefined, true) === 'allow' &&
-    supportsNativeSearch(config)
+    nativeSearchRegistration(
+      config,
+      policy,
+      loadSearchSettings(env).provider === 'native' &&
+        preset.tools !== 'no-external' &&
+        allowsTool(env, 'web_search')
+    )?.allowed === true
   // Native provider-executed search is not part of the base local tool fingerprint.
   // Treat a change of that capability as a change of permissions, not just of model.
   const base = await sessionScope(

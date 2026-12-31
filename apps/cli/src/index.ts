@@ -164,15 +164,22 @@ async function main() {
       AbortSignal.timeout(runLimits(runtimeEnv).timeout),
     ])
     stdout.write('助手：')
+    let claimed = false
     try {
       await assertScope()
+      const context =
+        input !== undefined ? await contextForTurn(store, session, environment, signal) : undefined
+      if (input !== undefined) {
+        signal.throwIfAborted()
+        await assertScope()
+      }
       let run =
         input === undefined
           ? store.claim(session)
           : store.start(
               session,
               input,
-              await contextForTurn(store, session, environment),
+              context,
               environment.harness.search.mode,
               { chatMode: 'agent' },
               undefined,
@@ -183,6 +190,7 @@ async function main() {
                   }
                 : undefined
             )
+      claimed = true
       while (true) {
         const result = await streamChat(store, run, model, environment, budget, emit, signal, {
           modelConfig: config,
@@ -221,7 +229,9 @@ async function main() {
       stdout.write(
         '\n' +
           (signal.aborted
-            ? '已取消，可恢复或放弃。'
+            ? input !== undefined && !claimed
+              ? '准备阶段已中止，未创建新的 Run；请重试。'
+              : '已取消，可恢复或放弃。'
             : error instanceof Error
               ? error.message
               : '运行失败') +
@@ -440,6 +450,8 @@ async function main() {
         ) {
           const [command, ...args] = input.split(/\s+/)
           try {
+            await assertScope()
+            if (store.state(session).status !== 'idle') throw Error('请先处理当前未完成任务')
             console.log(
               await environment.harness.extensions.commands.get(command.slice(1))!(args.join(' '), {
                 session,

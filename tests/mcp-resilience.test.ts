@@ -10,9 +10,10 @@ import { once } from 'node:events'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { openMcp, McpStartup } from '@agent-workbench/core/mcp/index'
 import { openEnvironment } from '@agent-workbench/core/agent/environment'
+import { sessionScope } from '@agent-workbench/core/storage/scope'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import type { Session, Settings } from '@agent-workbench/protocol/api'
-import type { ManagementInfo } from '@agent-workbench/protocol/search'
+import type { ManagementInfo, ToolInfo } from '@agent-workbench/protocol/search'
 import { startWebModel } from './fixtures/web-model.ts'
 
 const fixture = fileURLToPath(new URL('./fixtures/resilience-mcp.ts', import.meta.url))
@@ -44,6 +45,7 @@ const assertClosed = async (marker: string) => {
   await expect.poll(() => started.every((pid) => !alive(pid)), { timeout: 2000 }).toBe(true)
 }
 async function httpMcp() {
+  let swapped = false
   const counts = new Map<string, number>(),
     disconnected = new Map<string, number>()
   const add = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1)
@@ -87,13 +89,21 @@ async function httpMcp() {
       }
     } else if (body.method === 'tools/list') {
       result = {
-        tools: [
-          {
-            name: body.params?.cursor ? 'second' : 'inspect',
-            description: '真实 HTTP 工具',
-            inputSchema: { type: 'object' },
-          },
-        ],
+        tools:
+          (mode === 'swap-a' && swapped) || (mode === 'swap-b' && !swapped)
+            ? []
+            : [
+                {
+                  name:
+                    mode === 'collision-long' || mode === 'swap-a'
+                      ? 'b_inspect'
+                      : body.params?.cursor
+                        ? 'second'
+                        : 'inspect',
+                  description: '真实 HTTP 工具',
+                  inputSchema: { type: 'object' },
+                },
+              ],
         ...(mode === 'page-loop' || (mode === 'page-ok' && !body.params?.cursor)
           ? { nextCursor: 'second' }
           : {}),
@@ -112,6 +122,9 @@ async function httpMcp() {
       url: base + '/' + mode + '?token=PRIVATE_HTTP_URL',
       headers: { Authorization: 'Bearer PRIVATE_HTTP_HEADER' },
     }),
+    swap: () => {
+      swapped = !swapped
+    },
     count: (key: string) => counts.get(key) ?? 0,
     disconnected: (mode: string) => disconnected.get(mode) ?? 0,
     close: async () => {
@@ -491,7 +504,15 @@ it('真实 Hono 启动/设置/普通 Chat、重启旧 scope 与审批/未知效�
       ['httphang', 'unavailable'],
     ])
     expect(JSON.stringify(management)).not.toMatch(/PRIVATE_|127\.0\.0\.1/)
-    const tools = await (await request('/api/tools')).json()
+    const tools = (await (await request('/api/tools')).json()) as { tools: ToolInfo[] }
+    expect(tools.tools.find((tool) => tool.name === 'mcp_keep_inspect')).toMatchObject({
+      sourceKind: 'mcp',
+      sourceId: 'keep',
+      availability: 'probe-only',
+      permission: 'ask',
+      schema: expect.stringContaining('query'),
+    })
+    expect(JSON.stringify(tools)).not.toMatch(/PRIVATE_|127\.0\.0\.1/)
     expect(JSON.stringify(tools)).toContain('mcp_keep_inspect')
     expect(JSON.stringify(tools)).not.toContain('mcp_switch_inspect')
     for (const old of [pending, unknown]) {
@@ -572,3 +593,76 @@ it('真实 Hono 启动/设置/普通 Chat、重启旧 scope 与审批/未知效�
     await rm(dir, { recursive: true, force: true })
   }
 }, 60_000)
+
+it('真实 MCP 合成名称冲突双方拒绝、顺序无关；同 schema 换源导致冻结 scope 不同', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-mcp-identity-'))
+  const path = join(dir, 'mcp.json')
+  const http = await httpMcp()
+  const marker = join(dir, 'stdio')
+  try {
+    const original = [
+      stdio('a_b', marker),
+      http.definition('a', 'collision-long'),
+      http.definition('safe', 'healthy'),
+    ]
+    for (const servers of [original, [...original].reverse()]) {
+      await writeFile(path, JSON.stringify({ servers }))
+      const mcp = await openMcp(path)
+      try {
+        expect(Object.keys(mcp.tools)).toEqual(['mcp_safe_inspect'])
+        for (const name of ['a', 'a_b'])
+          expect(mcp.servers.find((node) => node.name === name)).toMatchObject({
+            status: 'unavailable',
+            reason: 'invalid-tools',
+            tools: [],
+          })
+        await assertClosed(marker)
+        expect(http.count('collision-long:tools/call')).toBe(0)
+      } finally {
+        await mcp.close()
+      }
+    }
+    await writeFile(
+      path,
+      JSON.stringify({
+        servers: [http.definition('a', 'swap-a'), http.definition('a_b', 'swap-b')],
+      })
+    )
+    const config = {
+      provider: 'compatible' as const,
+      model: 'fixture',
+      baseURL: 'http://127.0.0.1:1/v1',
+    }
+    const env = { AGENT_MCP_CONFIG: path, AGENT_WORKSPACE_MODE: 'off', AGENT_DATA_DIR: dir }
+    const startup = new McpStartup(path)
+    const catalog = await openEnvironment(env, undefined, {
+      open: (managed) => startup.catalog(managed),
+      metadataOnly: true,
+    })
+    try {
+      expect(catalog.harness.toolSources.mcp_a_b_inspect.sourceId).toBe('a')
+      expect(catalog.tools.mcp_a_b_inspect.execute).toBeUndefined()
+      const before = await sessionScope(config, catalog.tools, env, catalog.harness.scope)
+      http.swap()
+      const runtime = await openEnvironment(env, undefined, {
+        open: (managed) => startup.runtime(managed),
+      })
+      try {
+        expect(Object.keys(runtime.tools).sort()).toEqual(Object.keys(catalog.tools).sort())
+        expect(runtime.harness.toolSources.mcp_a_b_inspect.sourceId).toBe('a_b')
+        expect(runtime.tools.mcp_a_b_inspect.execute).toBeTypeOf('function')
+        expect(await sessionScope(config, runtime.tools, env, runtime.harness.scope)).not.toBe(
+          before
+        )
+        expect(http.count('swap-b:tools/call')).toBe(0)
+      } finally {
+        await runtime.close()
+      }
+    } finally {
+      await catalog.close()
+    }
+  } finally {
+    await http.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

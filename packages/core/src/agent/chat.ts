@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cacheHistory } from './cache.ts'
 import { discoveryTools } from './deferred.ts'
+import { combineTools, runToolNames } from '../tools/catalog.ts'
 import { contextDelta, stableHash } from './prompt.ts'
 import type { WebSource } from '@agent-workbench/protocol/search'
 import {
@@ -51,7 +52,11 @@ import { runLimits } from './limits.ts'
 import { delegateTool } from './delegate.ts'
 import { createAgent } from './index.ts'
 import { providerTimeouts } from '../providers/timeouts.ts'
-import { nativeSearchTool, modelReasoning, dashScopeNativeSearch } from '../providers/index.ts'
+import {
+  nativeSearchRegistration,
+  nativeSearchPermitted,
+  modelReasoning,
+} from '../providers/index.ts'
 import type { Config } from '../config/index.ts'
 import { source } from '../tools/web-source.ts'
 import { artifactTools } from '../tools/artifacts.ts'
@@ -70,10 +75,15 @@ export type Environment = Omit<
   jobs?: Opened['jobs']
   allowedTools?: readonly string[]
 }
-export async function contextForTurn(store: AppStore, session: string, env: Environment) {
+export async function contextForTurn(
+  store: AppStore,
+  session: string,
+  env: Environment,
+  signal?: AbortSignal
+) {
   return env.harness
     ? contextDelta(store.contextHash(session), [
-        ...(await env.harness.extensions.collectContext(session)),
+        ...(await env.harness.extensions.collectContext(session, signal)),
         ...(await env.harness.projectContext()),
       ])
     : undefined
@@ -251,6 +261,7 @@ export async function streamChat(
   }
   try {
     store.attempt(run)
+    if (env.metadataOnly) throw Error('启动探测环境不能执行 Run')
     if (useGit) await captureGitBaseline(store, run, useGit, active)
     remaining()
     await env.harness?.extensions.emit(
@@ -272,10 +283,20 @@ export async function streamChat(
       const continuation = store.continuationMode(run.id)
       const continuing = continuation === 'answer'
       const replanning = continuation === 'replan'
-      const extra: ToolSet =
-        options.child || plain || continuing
-          ? {}
-          : {
+      const runtimeNames = runToolNames({
+        jobs: !!env.jobs && permission('project_command', env.tools, env.policy) !== 'deny',
+        delegate:
+          !!env.harness &&
+          env.harness.env.AGENT_SUBAGENTS !== 'off' &&
+          env.harness.preset.id !== 'planning',
+        child: options.child,
+        plain,
+        continuing,
+      })
+      const extra: ToolSet = !runtimeNames.includes('artifact_list')
+        ? {}
+        : combineTools(
+            {
               ...artifactTools(store, run, env.harness?.env),
               search_memory: memorySearchTool(store, run.session),
               ask_user: tool({
@@ -284,15 +305,12 @@ export async function streamChat(
                 inputSchema: questionSchema,
                 execute: (_, o) => store.userAnswer(run.id, o.toolCallId),
               }),
-              ...(permission('project_command', env.tools, env.policy) === 'deny'
-                ? {}
-                : (env.jobs?.tools(store, run) ?? {})),
-              ...(env.harness &&
-              env.harness.env.AGENT_SUBAGENTS !== 'off' &&
-              env.harness.preset.id !== 'planning'
-                ? { delegate: delegateTool(store, run, model, env, budget, limits) }
-                : {}),
-            }
+            },
+            runtimeNames.includes('start_job') ? (env.jobs?.tools(store, run) ?? {}) : {},
+            runtimeNames.includes('delegate')
+              ? { delegate: delegateTool(store, run, model, env, budget, limits) }
+              : {}
+          )
       const mode = store.searchMode(run.id)
       const selectedTools = continuing
         ? {}
@@ -308,19 +326,28 @@ export async function streamChat(
         delete selectedTools.web_fetch
       }
       // 官方 server-side 搜索无法逐次拦截审批；显式授权及 allow 缺一不可。
-      const nativeAllowed =
+      const nativeEnabled =
         !options.child &&
         !continuation &&
         mode !== 'off' &&
         (mode === 'on' || !hasSuppliedWebUrl(run)) &&
         env.harness?.search.provider === 'native' &&
         env.harness.preset.tools !== 'no-external' &&
-        (!allowedTools || allowedTools.includes('web_search')) &&
-        options.modelConfig &&
-        registeredPermission('web_search', env.policy, undefined, true) === 'allow'
-      const native = nativeAllowed ? nativeSearchTool(options.modelConfig!) : undefined
-      if (native) selectedTools.web_search = native
-      const dashScopeSearch = nativeAllowed && dashScopeNativeSearch(options.modelConfig)
+        (!allowedTools || allowedTools.includes('web_search'))
+      const registration = nativeSearchRegistration(
+        options.modelConfig,
+        env.policy,
+        !!nativeEnabled
+      )
+      // 保留既有续接与模型重试的保守门槛；供应商实际能力仅决定是否发送定义/参数。
+      const nativeAllowed =
+        !!options.modelConfig && nativeSearchPermitted(env.policy, !!nativeEnabled)
+      const native = registration?.allowed ? registration.native : undefined
+      if (native) {
+        if (Object.hasOwn(selectedTools, 'web_search')) throw Error('工具名称冲突：web_search')
+        selectedTools.web_search = native
+      }
+      const dashScopeSearch = registration?.allowed === true && registration.parameter
       // 百炼搜索参数只随本轮首次模型请求发送；工具循环/审批恢复不重复开启搜索。
       const searchFirstCall =
         dashScopeSearch && !store.modelCalls(run.session).some((c) => c.run === run.id)
@@ -328,10 +355,10 @@ export async function streamChat(
       const guarded = guardedTools(
         timedTools(
           filterPresetTools(
-            {
-              ...protectWebTurn(selectedTools, store, run),
-              ...extra,
-              ...(!plain && !continuing
+            combineTools(
+              protectWebTurn(selectedTools, store, run),
+              extra,
+              runtimeNames.includes('read_context')
                 ? {
                     read_context: contextArchiveTool(store, run.session),
                     update_plan: tool({
@@ -366,8 +393,8 @@ export async function streamChat(
                       },
                     }),
                   }
-                : {}),
-            },
+                : {}
+            ),
             allowedTools
           ),
           store,

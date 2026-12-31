@@ -28,7 +28,11 @@ export function parseSkillText(content: string) {
   return { ...metadata.parse(Object.fromEntries(entries)), digest: digest(content) }
 }
 type Skill = ReturnType<typeof parseSkillText> & { load: () => Promise<string> }
-function skillRegistry(skills: Skill[], invalid: { name: string; valid: false }[] = []) {
+function skillRegistry(
+  skills: Skill[],
+  invalid: { name: string; valid: false }[] = [],
+  source = 'managed'
+) {
   const load = async (name: string) => {
     const skill = skills.find((s) => s.name === name)
     if (!skill) throw Error('技能未注册')
@@ -43,7 +47,7 @@ function skillRegistry(skills: Skill[], invalid: { name: string; valid: false }[
     ],
     preview: load,
     metadata: skills.map(({ name, description }) => ({ name, description })),
-    fingerprints: skills.map(({ name, digest }) => ({ name, digest })),
+    fingerprints: skills.map(({ name, digest }) => ({ name, digest, source })),
     loadSkill: tool({
       description:
         '按需读取显式配置的技能正文。可用技能：' +
@@ -73,7 +77,7 @@ export async function discoverSkills(directory: string) {
       invalid.push({ name: entry.name, valid: false })
     }
   }
-  return skillRegistry(skills, invalid)
+  return skillRegistry(skills, invalid, digest(root))
 }
 
 /** 受管 SKILL.md 是已确认的不可变纯文本快照，不访问同目录其它文件。 */
