@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import type { ModelMessage } from 'ai'
+import { modelMessageSchema, type ModelMessage } from 'ai'
+import { z } from 'zod'
 import { AppStore } from '@agent-workbench/core/storage/index'
 import { prepareUserContent } from '@agent-workbench/core/agent/attachments'
 import {
@@ -547,6 +548,56 @@ it('内部 Run-start 前缀证明不进入公开事件；缺失/修改证明及�
       providerOptions: { fixture: { value: 'afters' } },
     })
     compare(store, 'proof-event')
+  } finally {
+    store.close()
+  }
+})
+
+it('start 返回的 ModelMessages 与实际持久化的规范原文一致', () => {
+  const store = new AppStore()
+  try {
+    store.ensureSession('start-canonical', 'fixture')
+    const first = store.start('start-canonical', '第一轮')
+    const raw: ModelMessage[] = [
+      ...first.messages,
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'canonical-call',
+            toolName: 'read_file',
+            input: { x: 0, text: '有逗号、引号和数组边界：],"' },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'canonical-call',
+            toolName: 'read_file',
+            output: { type: 'json', value: { nested: [1, 2] } },
+          },
+        ],
+      },
+      { role: 'assistant', content: '完成' },
+    ]
+    store.complete(first, raw)
+    const priorBytes = JSON.stringify(raw).replace('"x":0', '"x":-0')
+    store.db.prepare('UPDATE sessions SET messages=? WHERE id=?').run(priorBytes, 'start-canonical')
+    const next = store.start('start-canonical', '第二轮')
+    const persisted = String(
+      store.db.prepare('SELECT messages FROM chat_runs WHERE id=?').get(next.id)?.messages
+    )
+    expect(next.messages).toStrictEqual(z.array(modelMessageSchema).parse(JSON.parse(persisted)))
+    expect(persisted).toContain('"x":0')
+    expect(persisted).not.toContain('"x":-0')
+    expect(
+      store.db.prepare('SELECT messages FROM sessions WHERE id=?').get('start-canonical')?.messages
+    ).toBe(priorBytes)
+    compare(store, 'start-canonical', next.id)
   } finally {
     store.close()
   }
