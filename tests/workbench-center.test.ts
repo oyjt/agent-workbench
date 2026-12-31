@@ -12,7 +12,7 @@ import {
   editMemory,
   deleteMemory,
 } from '@agent-workbench/core/storage/memory'
-import { listTasks, taskPulse } from '@agent-workbench/core/storage/task-center'
+import { sessionActivity } from '@agent-workbench/core/storage/session-activity'
 import { streamChat } from '@agent-workbench/core/agent/chat'
 import { mountWorkbenchCenter } from '../apps/server/src/workbench-center.ts'
 
@@ -211,11 +211,19 @@ it('显式确认、来源/作用域、事务编辑、过期版本和 FTS 持久�
   }
 })
 
-it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重放', async () => {
+it('会话活动独立精确查询，不因历史样本上限遗漏审批或后台任务', async () => {
   const store = new AppStore()
   try {
-    for (const id of ['approval', 'paused', 'failed-job', 'running-job', 'completed'])
-      store.ensureSession(id, 'scope')
+    for (const id of [
+      'approval',
+      'paused',
+      'failed-job',
+      'running-job',
+      'completed',
+      'old',
+      'dead',
+    ])
+      store.ensureSession(id, id === 'old' ? 'frozen-scope' : 'scope')
     const pending = store.start('approval', '审批真实任务')
     store.waiting(pending, pending.messages, [
       {
@@ -227,60 +235,102 @@ it('服务端按实际 Run/Job 状态筛选，审批不被历史吞没且不重�
     ])
     const paused = store.start('paused', '暂停任务')
     store.pause(paused)
-    const running = store.start('failed-job', '失败命令任务')
-    const job = store.createJob(running, 'check')
+    const failed = store.start('failed-job', '失败命令任务')
+    const job = store.createJob(failed, 'check')
     store.finishJob(job, 'failed', { message: 'hidden-result' })
-    store.pause(running)
+    store.pause(failed)
     for (let i = 0; i < 105; i++) {
-      const completed = store.start('completed', '完成' + i)
+      const completed = store.start('completed', '完成' + i, undefined, 'off', { chatMode: 'chat' })
       store.complete(completed, completed.messages)
     }
     const activeRun = store.start('running-job', '后台运行')
     const activeJob = store.createJob(activeRun, 'lint')
+    store.createJob(activeRun, 'check')
+    store.claimEffect(activeRun.id, 'working', 'external_write', { value: 'hidden-input' })
+    const old = store.start('old', '冻结配置')
+    store.claimEffect(old.id, 'uncertain', 'external_write', { value: 1 })
+    store.pause(old)
+    store.abandon('old')
+    const dead = store.start('dead', '已退出')
+    store.claimEffect(dead.id, 'unresolved', 'external_write', { value: 2 })
+    store.db.prepare('UPDATE chat_runs SET pid=? WHERE id=?').run(2147483647, dead.id)
     const app = new Hono()
     app.onError((_, c) => c.json({ error: 'invalid' }, 400))
-    mountWorkbenchCenter(app, store, (id) => store.session(id))
-    const get = async (q: string) =>
-      (await (await app.request('/api/tasks?' + q)).json()) as ReturnType<typeof listTasks>
-    const approvals = await get('status=approval&kind=run')
-    expect(approvals).toEqual([
-      expect.objectContaining({ id: pending.id, status: 'awaiting', pendingApprovals: 1 }),
+    mountWorkbenchCenter(app, store, (id) => {
+      if (id === 'old') throw Error('只读')
+      return store.session(id)
+    })
+    const get = async (ids: string[]) =>
+      (await (
+        await app.request('/api/sessions/activity?' + new URLSearchParams({ ids: ids.join(',') }))
+      ).json()) as ReturnType<typeof sessionActivity>
+    const pulse = await get([
+      'approval',
+      'paused',
+      'failed-job',
+      'running-job',
+      'completed',
+      'old',
+      'dead',
+      'missing',
     ])
-    expect(await get('status=approval&kind=job')).toEqual([])
-    expect(await get('status=active&kind=job')).toEqual([
-      expect.objectContaining({ id: activeJob, session: 'running-job', status: 'running' }),
-    ])
-    expect(await get('status=attention&kind=job')).toEqual([
-      expect.objectContaining({ id: job, status: 'failed' }),
-    ])
-    expect(await get('status=attention&kind=run')).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: paused.id, status: 'paused' })])
-    )
-    const finished = await get('status=finished&kind=run')
-    expect(finished).toHaveLength(100)
-    expect(finished.every((item) => item.status === 'completed')).toBe(true)
-    expect(JSON.stringify(await get('status=all&kind=all'))).not.toMatch(
-      /not-visible|hidden-result/
-    )
-    expect(store.state('approval').status).toBe('awaiting')
-    expect(store.state('paused').status).toBe('paused')
-    const pulse = (await (await app.request('/api/tasks/pulse')).json()) as ReturnType<
-      typeof taskPulse
-    >
     expect(pulse.items).toHaveLength(100)
     expect(pulse.truncated).toBe(true)
-    expect(pulse.counts.approval).toBe(1)
+    expect(pulse.sessions).toEqual({
+      approval: { approval: 1, attention: 0, running: 0, historicalUnknown: 0 },
+      paused: { approval: 0, attention: 1, running: 0, historicalUnknown: 0 },
+      'failed-job': { approval: 0, attention: 2, running: 0, historicalUnknown: 0 },
+      'running-job': { approval: 0, attention: 0, running: 3, historicalUnknown: 0 },
+      completed: { approval: 0, attention: 0, running: 0, historicalUnknown: 0 },
+      old: { approval: 0, attention: 1, running: 0, historicalUnknown: 1 },
+      dead: { approval: 0, attention: 1, running: 0, historicalUnknown: 0 },
+    })
     expect(pulse.items.find((item) => item.id === pending.id)).toMatchObject({
+      session: 'approval',
+      run: pending.id,
       kind: 'run',
       status: 'awaiting',
       pendingApprovals: 1,
     })
-    expect(
-      pulse.items.every((item) => !('session' in item) && !('title' in item) && !('output' in item))
-    ).toBe(true)
-    expect(JSON.stringify(pulse)).not.toMatch(/not-visible|hidden-result|审批真实任务|失败命令任务/)
+    expect(pulse.items.find((item) => item.id === activeJob)).toMatchObject({
+      session: 'running-job',
+      run: activeRun.id,
+      kind: 'job',
+      status: 'running',
+    })
+    expect(pulse.items.find((item) => item.status === 'completed')?.chatMode).toBe('chat')
+    expect(JSON.stringify(pulse)).not.toMatch(
+      /not-visible|hidden-result|hidden-input|审批真实任务|失败命令任务|冻结配置|frozen-scope/
+    )
     expect(store.state('approval').status).toBe('awaiting')
-    expect((await app.request('/api/tasks?status=fiction')).status).toBe(400)
+    expect(store.state('paused').status).toBe('paused')
+    expect(store.db.prepare('SELECT status FROM chat_runs WHERE id=?').get(dead.id)?.status).toBe(
+      'running'
+    )
+    expect(store.db.prepare('SELECT status FROM effects WHERE run=?').get(dead.id)?.status).toBe(
+      'executing'
+    )
+    expect(store.db.prepare('SELECT status FROM effects WHERE run=?').get(old.id)?.status).toBe(
+      'unknown'
+    )
+    expect((await app.request('/api/tasks')).status).toBe(404)
+    expect((await app.request('/api/tasks/pulse')).status).toBe(404)
+    expect((await app.request('/api/sessions/activity?ids=%2F')).status).toBe(400)
+    expect(
+      (
+        await app.request(
+          '/api/sessions/activity?ids=' + Array.from({ length: 201 }, (_, i) => 'x' + i).join(',')
+        )
+      ).status
+    ).toBe(400)
+    expect((await get([])).sessions).toEqual({})
+    store.decide('approval', 'approval-id', true)
+    expect((await get(['approval'])).sessions.approval).toEqual({
+      approval: 0,
+      attention: 1,
+      running: 0,
+      historicalUnknown: 0,
+    })
   } finally {
     store.close()
   }
@@ -293,12 +343,12 @@ it('全局采样实际事件时间、后台失败和断进程不改变原账本'
     const run = store.start('pulse', '标题秘密')
     const job = store.createJob(run, '后台敏感名')
     store.complete(run, [...run.messages, { role: 'assistant', content: '敏感正文' }])
-    const first = taskPulse(store)
+    const first = sessionActivity(store, ['pulse'])
     const completion = first.items.find((i) => i.id === run.id)!
     expect(completion.status).toBe('completed')
     expect(completion.transitionAt).toBeGreaterThan(0)
     store.finishJob(job, 'failed', { secret: 'output-secret' })
-    const second = taskPulse(store)
+    const second = sessionActivity(store, ['pulse'])
     expect(second.items.find((i) => i.id === run.id)?.transitionAt).toBe(completion.transitionAt)
     expect(second.items.find((i) => i.id === job)).toMatchObject({ kind: 'job', status: 'failed' })
     expect(JSON.stringify(second)).not.toMatch(/秘密|敏感名|敏感正文|output-secret/)
@@ -308,10 +358,38 @@ it('全局采样实际事件时间、后台失败和断进程不改变原账本'
     const before = store.db
       .prepare('SELECT status FROM background_jobs WHERE id=?')
       .get(interrupted)
-    expect(taskPulse(store).items.find((i) => i.id === interrupted)?.status).toBe('interrupted')
+    expect(sessionActivity(store, ['pulse']).items.find((i) => i.id === interrupted)?.status).toBe(
+      'interrupted'
+    )
     expect(
       store.db.prepare('SELECT status FROM background_jobs WHERE id=?').get(interrupted)
     ).toEqual(before)
+  } finally {
+    store.close()
+  }
+})
+
+it('活动样本也被截断时，会话行仍有真实精确状态，不冒充空闲', () => {
+  const store = new AppStore()
+  try {
+    const ids = Array.from({ length: 101 }, (_, i) => 'active-' + i)
+    for (const id of ids) {
+      store.ensureSession(id, 'scope')
+      store.start(id, '待运行')
+    }
+    const sample = sessionActivity(store, ids)
+    expect(sample.items).toHaveLength(100)
+    expect(sample.truncated).toBe(true)
+    const visible = new Set(sample.items.map((item) => item.session))
+    const omitted = ids.find((id) => !visible.has(id))!
+    expect(omitted).toBeDefined()
+    expect(sample.sessions[omitted]).toEqual({
+      approval: 0,
+      attention: 0,
+      running: 1,
+      historicalUnknown: 0,
+    })
+    expect(Object.keys(sample.sessions)).toHaveLength(101)
   } finally {
     store.close()
   }

@@ -1,7 +1,7 @@
 import { SelectField, SelectOption } from '../ui/select-field.tsx'
 import { Textarea } from '../ui/textarea.tsx'
-import { useState, useEffect } from 'react'
-import { Download, Files, FileText, Pencil, RefreshCw, Maximize2 } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Download, FileText, Pencil, RefreshCw, Maximize2 } from 'lucide-react'
 import type {
   Artifact,
   ArtifactMeta,
@@ -18,21 +18,23 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dia
 export function ArtifactDialog({
   session,
   editable,
-  inline = false,
+  items,
+  request,
+  onRefresh,
   onDirtyChange,
   canReference = false,
   onReference,
 }: {
   session: string
   editable: boolean
-  inline?: boolean
+  items: ArtifactMeta[]
+  request?: { id: string; seq: number }
+  onRefresh: () => void
   onDirtyChange?: (dirty: boolean) => void
   canReference?: boolean
   onReference?: (file: Artifact) => boolean
 }) {
   const root = path(session) + '/artifacts'
-  const [open, setOpen] = useState(false)
-  const [items, setItems] = useState<ArtifactMeta[]>([])
   const [selected, setSelected] = useState<Artifact>()
   const [versions, setVersions] = useState<ArtifactVersionList>()
   const [view, setView] = useState<'preview' | 'source'>('preview')
@@ -40,6 +42,9 @@ export function ArtifactDialog({
   const [draft, setDraft] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [followLatest, setFollowLatest] = useState(true)
+  const operation = useRef(0)
+  const handledRequest = useRef<number | undefined>(undefined)
   const dirty = draft !== undefined && draft !== selected?.content
   useEffect(() => {
     onDirtyChange?.(dirty)
@@ -49,52 +54,93 @@ export function ArtifactDialog({
   function report(e: unknown) {
     setError(e instanceof Error ? e.message : '无法读取或保存产物')
   }
-  async function load(id?: string) {
-    setError('')
-    setBusy(true)
-    setDraft(undefined)
-    setSelected(undefined)
-    setVersions(undefined)
-    try {
-      const files = await api<ArtifactMeta[]>(root)
-      setItems(files)
-      const match = files.find((file) => file.id === id)
-      if (match) await readFile(match)
-    } catch (e) {
-      report(e)
-    } finally {
-      setBusy(false)
-    }
-  }
-  async function readFile(item: ArtifactMeta, version?: number) {
+  async function readFile(item: ArtifactMeta, version?: number, signal?: AbortSignal) {
     const endpoint = root + '/' + item.id
-    if (item.mediaType) {
-      setVersions(undefined)
-      setSelected(await api<Artifact>(endpoint))
-      return
-    }
-    const revision = await api<ArtifactVersionList>(endpoint + '/versions')
+    if (item.mediaType)
+      return { file: await api<Artifact>(endpoint, undefined, signal), revision: undefined }
+    const revision = await api<ArtifactVersionList>(endpoint + '/versions', undefined, signal)
     const exact = version ?? revision.currentVersion
-    const file = await api<Artifact>(endpoint + '/versions/' + exact)
-    setVersions(revision)
-    setSelected(file)
+    const file = await api<Artifact>(endpoint + '/versions/' + exact, undefined, signal)
+    return { file, revision }
   }
-  async function select(item: ArtifactMeta, version?: number) {
-    if (busy || !mayDiscard()) return
+  async function select(item: ArtifactMeta, version?: number, discardConfirmed = false) {
+    if (busy || (!discardConfirmed && !mayDiscard())) return
+    const token = ++operation.current
     setError('')
     setView('preview')
     setBusy(true)
+    setDraft(undefined)
     setSelected(undefined)
     setVersions(undefined)
-    setDraft(undefined)
     try {
-      await readFile(item, version)
+      const { file, revision } = await readFile(item, version)
+      if (token !== operation.current) return
+      setVersions(revision)
+      setSelected(file)
+      setFollowLatest(version === undefined || version === revision?.currentVersion)
     } catch (e) {
-      report(e)
+      if (token === operation.current) report(e)
     } finally {
-      setBusy(false)
+      if (token === operation.current) setBusy(false)
     }
   }
+  useEffect(() => {
+    if (!request || busy || handledRequest.current === request.seq) return
+    const item = items.find((item) => item.id === request.id)
+    if (!item) return
+    handledRequest.current = request.seq
+    void select(item, undefined, true)
+  }, [request, items, busy])
+  const catalogVersion = items.find((item) => item.id === selected?.id)?.version
+  const editing = draft !== undefined
+  // 只跟随确已保存的新版本；查看旧版本或编辑中仅更新版本目录，不覆盖正文。
+  useEffect(() => {
+    if (
+      !selected ||
+      selected.mediaType ||
+      busy ||
+      !catalogVersion ||
+      (catalogVersion <= (versions?.currentVersion ?? 0) &&
+        (!followLatest || editing || catalogVersion <= selected.version))
+    )
+      return
+    const abort = new AbortController()
+    const token = operation.current
+    const endpoint = root + '/' + selected.id
+    void (async () => {
+      try {
+        if (followLatest && !editing && catalogVersion > selected.version) {
+          const { file, revision } = await readFile(selected, undefined, abort.signal)
+          if (
+            !abort.signal.aborted &&
+            token === operation.current &&
+            file.version > selected.version
+          ) {
+            setSelected(file)
+            setVersions(revision)
+          }
+        } else {
+          const revision = await api<ArtifactVersionList>(
+            endpoint + '/versions',
+            undefined,
+            abort.signal
+          )
+          if (!abort.signal.aborted && token === operation.current) setVersions(revision)
+        }
+      } catch (e) {
+        if (!abort.signal.aborted && token === operation.current) report(e)
+      }
+    })()
+    return () => abort.abort()
+  }, [
+    selected?.id,
+    selected?.version,
+    versions?.currentVersion,
+    catalogVersion,
+    busy,
+    editing,
+    followLatest,
+  ])
   async function save() {
     if (
       !selected ||
@@ -108,6 +154,7 @@ export function ArtifactDialog({
       setError('产物限 32 KiB UTF-8 文本，禁止控制字符')
       return
     }
+    ++operation.current
     setBusy(true)
     setError('')
     try {
@@ -116,7 +163,8 @@ export function ArtifactDialog({
         content: draft,
       })
       setSelected(file)
-      setItems((old) => old.map((item) => (item.id === file.id ? file : item)))
+      setFollowLatest(true)
+      onRefresh()
       setDraft(undefined)
       // 保存 CAS 成功后以响应版本更新列表，不把后续读取失败误报成保存失败。
       setVersions((old) => ({
@@ -134,9 +182,6 @@ export function ArtifactDialog({
       setBusy(false)
     }
   }
-  useEffect(() => {
-    if (inline) void load()
-  }, [inline, session])
   const format = selected ? artifactFormat(selected.name) : 'text'
   const binary = !!selected?.mediaType
   const historical = !!selected && !binary && selected.version !== versions?.currentVersion
@@ -213,20 +258,14 @@ export function ArtifactDialog({
       </>
     )
   }
-  const content = (
+  return (
     <>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      <div
-        className={
-          inline
-            ? 'grid min-w-0 gap-3'
-            : 'grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]'
-        }
-      >
+      <div className="grid min-w-0 gap-3">
         <div className="min-w-0 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">文件 · {items.length}</span>
@@ -237,7 +276,10 @@ export function ArtifactDialog({
               aria-label="刷新产物"
               disabled={busy}
               onClick={() => {
-                if (mayDiscard()) void load(selected?.id)
+                if (!mayDiscard()) return
+                onRefresh()
+                if (selected)
+                  void select(selected, followLatest ? undefined : selected.version, true)
               }}
             >
               <RefreshCw size={14} />
@@ -282,7 +324,10 @@ export function ArtifactDialog({
                       variant="ghost"
                       size="sm"
                       disabled={!editable || busy || historical}
-                      onClick={() => setDraft(selected.content)}
+                      onClick={() => {
+                        ++operation.current
+                        setDraft(selected.content)
+                      }}
                     >
                       <Pencil size={14} /> 编辑
                     </Button>
@@ -350,6 +395,11 @@ export function ArtifactDialog({
                 </>
               ) : (
                 <>
+                  {historical && (
+                    <p role="alert" className="text-xs text-destructive">
+                      已有新版本，保留你的未保存正文；请复制或取消编辑后再选择最新版本。
+                    </p>
+                  )}
                   <Textarea
                     aria-label="编辑产物正文"
                     className="min-h-48 w-full resize-y font-mono text-xs"
@@ -372,7 +422,7 @@ export function ArtifactDialog({
                       </Button>
                       <Button
                         size="sm"
-                        disabled={!editable || busy || !dirty}
+                        disabled={!editable || busy || !dirty || historical}
                         onClick={() => void save()}
                       >
                         保存产物
@@ -407,38 +457,5 @@ export function ArtifactDialog({
         </Dialog>
       )}
     </>
-  )
-  return inline ? (
-    content
-  ) : (
-    <Dialog
-      open={open}
-      onOpenChange={(value) => {
-        if (busy || (!value && !mayDiscard())) return
-        setOpen(value)
-        if (value) void load()
-      }}
-    >
-      <Button
-        aria-label="会话产物"
-        title="会话产物"
-        size="icon-sm"
-        className="aw-action"
-        variant="ghost"
-        onClick={() => {
-          setOpen(true)
-          void load()
-        }}
-      >
-        <Files size={16} />
-      </Button>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
-        <DialogTitle>会话产物</DialogTitle>
-        <DialogDescription>
-          由 Agent 创建的文本文件。仅预览内容，不执行代码；文件更新需要保存。
-        </DialogDescription>
-        {content}
-      </DialogContent>
-    </Dialog>
   )
 }

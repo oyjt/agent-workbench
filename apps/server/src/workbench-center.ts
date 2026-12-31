@@ -9,8 +9,7 @@ import {
   listMemory,
   saveMemory,
 } from '@agent-workbench/core/storage/memory'
-import { listTasks, taskPulse } from '@agent-workbench/core/storage/task-center'
-import { taskFilterSchema } from '@agent-workbench/protocol/run'
+import { sessionActivity } from '@agent-workbench/core/storage/session-activity'
 
 /** 记忆修改只接受本地用户的显式请求；既有 Host/Origin/JSON 中间件继续生效。 */
 export function mountWorkbenchCenter(
@@ -18,8 +17,13 @@ export function mountWorkbenchCenter(
   store: AppStore,
   checkWritable: (session: string) => unknown
 ) {
-  app.get('/api/tasks', (c) => c.json(listTasks(store, taskFilterSchema.parse(c.req.query()))))
-  app.get('/api/tasks/pulse', (c) => c.json(taskPulse(store)))
+  app.get('/api/sessions/activity', (c) => {
+    const ids = z
+      .array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/))
+      .max(200)
+      .parse(c.req.query('ids') ? c.req.query('ids')!.split(',') : [])
+    return c.json(sessionActivity(store, [...new Set(ids)]))
+  })
   app.get('/api/sessions/:id/memory', (c) =>
     c.json(listMemory(store, c.req.param('id'), c.req.query('q')))
   )

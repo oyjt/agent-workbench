@@ -1,3 +1,4 @@
+import type { BrowserReminderState } from '../hooks/use-session-activity.ts'
 import { Label } from './ui/label.tsx'
 import { SelectField, SelectOption } from './ui/select-field.tsx'
 import { Textarea } from './ui/textarea.tsx'
@@ -69,12 +70,15 @@ const categories = [
   ['workspaces', '工作区与权限'],
   ['search', '工具与扩展'],
   ['presets', 'Agent 预设'],
+  ['context', '上下文'],
   ['appearance', '外观'],
   ['data', '会话数据'],
 ] as const
 type SettingsTab = (typeof categories)[number][0]
 export function SettingsDialog({
   onSaved,
+  browserReminder,
+  onToggleReminder,
   onImport,
   disabled,
   appearance,
@@ -83,8 +87,11 @@ export function SettingsDialog({
   onAppearanceStart,
   onArchive,
   request,
+  requestTab,
   onRequestHandled,
 }: {
+  browserReminder: BrowserReminderState
+  onToggleReminder: () => Promise<void>
   onSaved: () => Promise<void>
   onImport: (file: File) => Promise<void>
   disabled: boolean
@@ -94,6 +101,7 @@ export function SettingsDialog({
   onAppearanceStart: () => void
   onArchive: () => void
   request?: number
+  requestTab?: 'context' | 'models'
   onRequestHandled?: () => void
 }) {
   const [open, setOpen] = useState(false),
@@ -157,7 +165,7 @@ export function SettingsDialog({
     handledRequest.current = request
     onRequestHandled?.()
     if (!disabled) {
-      setTab('models')
+      setTab(requestTab ?? 'models')
       void show()
     }
   }, [request])
@@ -296,6 +304,29 @@ export function SettingsDialog({
                 <p role="alert" className="rounded-lg bg-muted p-3 text-sm text-error">
                   {error}
                 </p>
+              )}
+              {settings && tab === 'context' && (
+                <section className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-medium">新轮自动压缩</h3>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={settings.context.autoCompact}
+                      onCheckedChange={(value) =>
+                        setSettings({ ...settings, context: { autoCompact: value === true } })
+                      }
+                    />
+                    启用自动压缩（默认关闭）
+                  </label>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    新建运行时，当已提交历史及新输入接近本地字符预算（80%），仅在可安全减至预算以内时，
+                    自动投影已完成早期长助手回答。不是 LLM 摘要，不发模型请求、不删除原始聊天记录。
+                    用户原文、最新完整轮、工具、签名、证据、审批及执行账本保持不变。
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    普通对话没有归档读取工具，省略部分需查看原聊天或由用户重新提供。关闭仅停止新自动尝试；
+                    若要恢复已保存的派生投影，请在运行详情 → 上下文选择“使用完整历史”。
+                  </p>
+                </section>
               )}
               {settings && tab === 'presets' && (
                 <section className="space-y-3">
@@ -901,6 +932,35 @@ export function SettingsDialog({
               )}
               {tab === 'data' && (
                 <>
+                  <section className="rounded-lg border p-3 space-y-2">
+                    <h3 className="font-medium text-sm">浏览器提醒</h3>
+                    <p className="text-xs text-muted-foreground">
+                      页面打开时接收通用会话状态提醒，关闭后不保证送达。不会包含会话名称或内容。
+                    </p>
+                    {browserReminder === 'denied' && (
+                      <p className="text-xs text-muted-foreground">
+                        浏览器已拒绝，仍使用页面内提醒。
+                      </p>
+                    )}
+                    {browserReminder === 'unsupported' && (
+                      <p className="text-xs text-muted-foreground">
+                        当前浏览器不支持，仍使用页面内提醒。
+                      </p>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={browserReminder === 'unsupported'}
+                      onClick={() => void onToggleReminder()}
+                    >
+                      {browserReminder === 'enabled'
+                        ? '关闭浏览器提醒'
+                        : browserReminder === 'denied'
+                          ? '检查浏览器权限'
+                          : '启用浏览器提醒'}
+                    </Button>
+                  </section>
+
                   <Button
                     variant="outline"
                     onClick={() => {

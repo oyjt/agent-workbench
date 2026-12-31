@@ -104,7 +104,7 @@ export function AttachmentPicker({
   disabled: boolean
   supportsImages: boolean
   onFiles: (files: File[]) => void
-  onExtension?: (kind: 'tasks' | 'memory' | 'tools') => void
+  onExtension?: (kind: 'memory' | 'tools') => void
   onWorkspace?: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
@@ -153,7 +153,6 @@ export function AttachmentPicker({
             (
               [
                 ['memory', '记忆'],
-                ['tasks', '任务中心'],
                 ['tools', '工具管理'],
               ] as const
             ).map(([kind, label]) => (

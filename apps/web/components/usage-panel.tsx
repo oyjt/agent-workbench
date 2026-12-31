@@ -13,6 +13,9 @@ export function UsagePanel({
   sessionStatus,
   projectionKey,
   onCompact,
+  onReset,
+  onContextSettings,
+  chatMode,
   disabled,
   section,
   compactRequest,
@@ -23,12 +26,16 @@ export function UsagePanel({
   sessionStatus: Session['state']['status']
   projectionKey?: string
   onCompact: () => Promise<boolean>
+  onReset: () => Promise<boolean>
+  onContextSettings: () => void
+  chatMode: 'agent' | 'chat'
   disabled: boolean
   section?: 'usage' | 'context'
   compactRequest?: number
   onCompactRequestHandled?: () => void
 }) {
   const [confirmCompact, setConfirmCompact] = useState(false)
+  const [confirmReset, setConfirmReset] = useState(false)
   const handledRequest = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (compactRequest === undefined || handledRequest.current === compactRequest) return
@@ -48,7 +55,11 @@ export function UsagePanel({
     const controller = new AbortController()
     setProjection(undefined)
     setProjectionUnavailable(false)
-    void api<Usage>(path(sessionId) + '/usage?context=projection', undefined, controller.signal)
+    void api<Usage>(
+      path(sessionId) + '/usage?context=projection&chatMode=' + chatMode,
+      undefined,
+      controller.signal
+    )
       .then((v) => {
         if (!controller.signal.aborted) {
           setProjection(v.projection)
@@ -61,6 +72,7 @@ export function UsagePanel({
     return () => controller.abort()
   }, [
     section,
+    chatMode,
     sessionId,
     sessionStatus,
     projectionKey,
@@ -77,6 +89,19 @@ export function UsagePanel({
       {section === 'context' && (
         <div className="space-y-4">
           <ContextProjectionOverview projection={projection} unavailable={projectionUnavailable} />
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span>
+              自动压缩：
+              {projection?.autoCompact === undefined
+                ? '未知'
+                : projection.autoCompact
+                  ? '已开启'
+                  : '已关闭'}
+            </span>
+            <Button size="sm" variant="outline" onClick={onContextSettings}>
+              上下文设置
+            </Button>
+          </div>
           <ContextOverview usage={usage} />
         </div>
       )}
@@ -157,14 +182,15 @@ export function UsagePanel({
         </Button>
       </div>
       <p className={section === 'usage' ? 'hidden' : 'mb-3 text-xs text-muted-foreground'}>
-        仅归档符合条件的长工具输出，纯文本对话不会压缩。原始历史、用户约束、关键决策及执行记录保持不变；不会自动摘要或发起模型请求。
+        仅归档符合条件的长工具输出和早期已完成长助手回答。原始历史、用户原文、最近完整轮及执行记录保持不变；不是语义摘要，不发模型请求。
       </p>
       <Dialog open={confirmCompact} onOpenChange={setConfirmCompact}>
         <DialogContent>
           <DialogTitle>压缩上下文？</DialogTitle>
           <DialogDescription>
-            只归档较长的已完成工具输出，不压缩纯文本对话，不删除聊天记录或修改原始
-            Run、审批及副作用记录。无法安全压缩时保留原投影。下列压缩统计是本地估算，不代表已计费
+            仅归档符合条件的长工具输出与早期已完成的长助手回答，保留明确省略标记与原文。不是 LLM
+            摘要，不删除聊天记录或修改原始
+            Run、审批及副作用记录。无法安全压缩时保留原投影。普通对话没有归档读取工具，省略部分需查看原聊天或重新提供。压缩统计是本地估算，不代表已计费
             Token。
           </DialogDescription>
           <div className="flex justify-end gap-2">
@@ -189,12 +215,56 @@ export function UsagePanel({
           </div>
         </DialogContent>
       </Dialog>
+      {section === 'context' && projection?.hasSnapshot && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled || compacting}
+          onClick={() => setConfirmReset(true)}
+        >
+          使用完整历史
+        </Button>
+      )}
+      <Dialog open={confirmReset} onOpenChange={setConfirmReset}>
+        <DialogContent>
+          <DialogTitle>使用完整历史？</DialogTitle>
+          <DialogDescription>
+            仅撤销已保存的派生投影，原始历史、归档与审计记录保留。后续请求可能超过预算；自动压缩开关不改变，开启时新轮仍可能重新压缩。
+          </DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmReset(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={disabled || compacting}
+              onClick={async () => {
+                setConfirmReset(false)
+                setCompacting(true)
+                try {
+                  await onReset()
+                  setRevision((v) => v + 1)
+                } finally {
+                  setCompacting(false)
+                }
+              }}
+            >
+              确认使用完整历史
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <div aria-live="polite" className={section === 'usage' ? 'hidden' : 'space-y-2'}>
         {usage?.compactions.length ? (
           usage.compactions.map((c) => (
             <div className="rounded-lg border p-3 text-xs" key={c.id}>
               <p className="mb-2 font-medium">
-                {c.trigger === 'manual' ? '压缩成功 · 手动' : '历史压缩记录'}
+                {c.trigger === 'restore'
+                  ? '已撤销投影 · 完整历史'
+                  : c.trigger === 'manual'
+                    ? '压缩成功 · 手动'
+                    : c.trigger === 'auto'
+                      ? '压缩成功 · 自动'
+                      : '历史压缩记录'}
               </p>
               <div className="text-base font-semibold">
                 {n(c.estimatedBeforeTokens)} → {n(c.estimatedAfterTokens)}{' '}
@@ -203,7 +273,10 @@ export function UsagePanel({
               <p className="mt-1 text-muted-foreground">
                 字符数 {n(c.beforeChars)} → {n(c.afterChars)}
               </p>
-              <p className="text-muted-foreground">原始历史及执行记录保持不变。</p>
+              <p className="text-muted-foreground">
+                原始历史及执行记录保持不变。
+                {c.coldTextArchived ? `本次归档早期长回答 ${c.coldTextArchived} 条。` : ''}
+              </p>
               <div className="text-muted-foreground">
                 {c.trigger} · {new Date(c.createdAt).toLocaleTimeString()}
               </div>

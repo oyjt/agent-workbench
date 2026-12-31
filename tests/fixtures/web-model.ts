@@ -240,13 +240,17 @@ export async function startWebModel() {
         : Array.isArray(latestUser?.content)
           ? latestUser.content.map((part: { text?: string }) => part.text ?? '').join('\n')
           : ''
-    const referencedId = userText.match(/产物引用更新验收 ([a-f0-9-]{36})/)?.[1]
+    const webUpdate = userText.includes('网页产物更新验收')
+    const referencedId = userText.match(
+      /(?:产物引用更新验收|网页产物更新验收) ([a-f0-9-]{36})/
+    )?.[1]
     const wantsArtifactReadForUpdate =
       last?.role === 'user' &&
       !!referencedId &&
-      userText.includes('artifactReference') &&
-      userText.includes('# 交付报告') &&
-      userText.includes('"version":1')
+      (webUpdate ||
+        (userText.includes('artifactReference') &&
+          userText.includes('# 交付报告') &&
+          userText.includes('"version":1')))
     const called =
       last?.role === 'tool'
         ? body.messages.findLast(
@@ -393,7 +397,9 @@ export async function startWebModel() {
                               ? {
                                   id: currentArtifact!.id,
                                   expectedVersion: currentArtifact!.version,
-                                  content: '# 经人工审批的更新',
+                                  content: webUpdate
+                                    ? '<h1>网页更新第二版</h1><script>fetch("https://artifact-probe.example/update")</script>'
+                                    : '# 经人工审批的更新',
                                 }
                               : wantsArtifact
                                 ? artifactFixture
@@ -529,39 +535,43 @@ export async function startWebModel() {
             ? '后半部分已继续'
             : wantsTruncated
               ? '前半部分'
-              : wantsVersion
-                ? '回答版本 ' + requests
-                : wantsMarkdown
-                  ? [
-                      '## Markdown 验证',
-                      '**重点文字** 与中文。',
-                      '',
-                      '- 第一项真实增量',
-                      '- 第二项真实增量',
-                      '',
-                      '| 项目 | 状态 |',
-                      '| --- | --- |',
-                      '| 渲染 | 完成 |',
-                      '',
-                      '`inline`',
-                      '',
-                      '```typescript',
-                      'const result = 42',
-                      '```',
-                      '',
-                      '$x^2+y^2$',
-                      '',
-                      '```mermaid',
-                      'graph TD',
-                      'A[开始] --> B[完成]',
-                      '```',
-                      '',
-                      '![远程图片](https://evil.example/pixel.png)',
-                      '<img src="https://evil.example/raw.png" onerror="alert(1)">',
-                    ].join('\n')
-                  : last?.role === 'tool' && String(last.content).includes('方案 B')
-                    ? '已选择：方案 B'
-                    : '任务完成：已处理'
+              : last?.role === 'user' && String(last.content).includes('确定性短窗测试')
+                ? '合成短窗回答 ' + requests + '：' + '长'.repeat(1800)
+                : last?.role === 'user' && String(last.content).includes('确定性长回答测试')
+                  ? '合成长回答 ' + requests + '：' + '长'.repeat(7900)
+                  : wantsVersion
+                    ? '回答版本 ' + requests
+                    : wantsMarkdown
+                      ? [
+                          '## Markdown 验证',
+                          '**重点文字** 与中文。',
+                          '',
+                          '- 第一项真实增量',
+                          '- 第二项真实增量',
+                          '',
+                          '| 项目 | 状态 |',
+                          '| --- | --- |',
+                          '| 渲染 | 完成 |',
+                          '',
+                          '`inline`',
+                          '',
+                          '```typescript',
+                          'const result = 42',
+                          '```',
+                          '',
+                          '$x^2+y^2$',
+                          '',
+                          '```mermaid',
+                          'graph TD',
+                          'A[开始] --> B[完成]',
+                          '```',
+                          '',
+                          '![远程图片](https://evil.example/pixel.png)',
+                          '<img src="https://evil.example/raw.png" onerror="alert(1)">',
+                        ].join('\n')
+                      : last?.role === 'tool' && String(last.content).includes('方案 B')
+                        ? '已选择：方案 B'
+                        : '任务完成：已处理'
     if (body.stream) {
       const stagedFlow = last?.role === 'user' && String(last.content).includes('流式阶段验证')
       if (stagedFlow) await delay(1200)

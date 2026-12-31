@@ -24,7 +24,6 @@ export function removeComposerToken(text: string, token: ComposerToken) {
 export const shortcutCommands = [
   { id: 'new', title: '新对话', description: '打开空白会话，不自动发送' },
   { id: 'files', title: '工作区文件', description: '打开当前工作区的文件面板' },
-  { id: 'tasks', title: '任务中心', description: '查看当前任务' },
   { id: 'compact', title: '压缩上下文', description: '打开确认界面，不直接执行' },
   { id: 'settings', title: '设置', description: '打开工作台设置' },
   { id: 'memory', title: '记忆', description: '打开已保存记忆' },

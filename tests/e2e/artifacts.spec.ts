@@ -1,3 +1,4 @@
+import { chooseOption } from '../fixtures/select-field.ts'
 import { test, expect } from '@playwright/test'
 import { freshBrowserSession } from '../fixtures/browser-session.ts'
 import { readFile } from 'node:fs/promises'
@@ -155,7 +156,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
       await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/' + name + '.png' })
     }
   }
-  await page.getByRole('button', { name: '交付报告.html' }).click()
+  await page.getByRole('button', { name: '交付报告.html', exact: true }).click()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toHaveCSS(
     'color',
@@ -203,7 +204,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
   expect(file.suggestedFilename()).toBe(htmlArtifact.name)
   expect(await readFile(await file.path(), 'utf8')).toBe(htmlArtifact.content)
   await modal.getByRole('button', { name: '关闭', exact: true }).click()
-  await page.getByRole('button', { name: '指标图.svg' }).click()
+  await page.getByRole('button', { name: '指标图.svg', exact: true }).click()
   await expect(frame.getByText('指标趋势')).toBeVisible()
   await expect(frame.locator('svg rect')).toHaveCount(4)
   await expect(frame.locator('image,use,a,foreignObject,animate,script,iframe')).toHaveCount(0)
@@ -220,7 +221,7 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
   await expect(iframe).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
   // 移动端复用同一文件面板和 Radix 全屏对话框。
-  const htmlButton = page.getByRole('button', { name: '交付报告.html' })
+  const htmlButton = page.getByRole('button', { name: '交付报告.html', exact: true })
   await expect(htmlButton).toBeVisible()
   await htmlButton.click()
   await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
@@ -237,4 +238,94 @@ test('隔离 HTML/SVG 静态产物与全屏预览：无宿主访问、外网请�
   expect(popups).toEqual([])
   await page.getByRole('button', { name: '关闭运行详情', exact: true }).click()
   await expect(prompt).toBeVisible()
+})
+
+test('真实网页交付卡片打开右侧面板，按审批更新最新版本且历史与编辑不被覆盖', async ({ page }) => {
+  await page.goto('/')
+  await freshBrowserSession(page)
+  const prompt = page.getByRole('textbox', { name: '输入消息' })
+  await prompt.fill('生成文本产物HTML')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  const approval = page.getByRole('region', { name: '工具审批：artifact_create' })
+  await expect(approval).toBeVisible()
+  const card = page.getByRole('button', { name: '预览网页产物：交付报告.html' })
+  await expect(card).toHaveCount(0)
+  await approval.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  await expect(card).toBeVisible()
+  const session = await page.evaluate(() => localStorage.getItem('aw-session'))
+  const root = '/api/sessions/' + session + '/artifacts'
+  const [item] = await (await page.request.get(root)).json()
+  const endpoint = root + '/' + item.id
+  const hostile: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('artifact-probe')) hostile.push(r.url())
+  })
+  const frame = page.frameLocator('iframe[title="隔离产物预览"]')
+  const versions = page.getByLabel('产物版本历史')
+  await card.click()
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  await expect(versions).toHaveAttribute('data-value', '1')
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/web-artifact-card.png' })
+  await prompt.fill('网页产物更新验收 ' + item.id)
+  await page.getByRole('button', { name: '发送消息' }).click()
+  const update = page.getByRole('region', { name: '工具审批：artifact_update' })
+  await expect(update).toBeVisible({ timeout: 15000 })
+  await expect(versions).toHaveAttribute('data-value', '1')
+  await update.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(page.locator('#send')).toHaveAccessibleName('发送消息')
+  await expect(versions).toHaveAttribute('data-value', '2')
+  await expect(frame.getByRole('heading', { name: '网页更新第二版' })).toBeVisible()
+  await expect(frame.locator('script')).toHaveCount(0)
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/web-artifact-live-v2.png' })
+  await chooseOption(versions, '1')
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  expect(
+    (
+      await page.request.post(endpoint, {
+        data: { expectedVersion: 2, content: '<h1>第三版</h1>' },
+      })
+    ).ok()
+  ).toBe(true)
+  await expect(page.getByText(/当前 v3/)).toBeVisible({ timeout: 15000 })
+  await expect(versions).toHaveAttribute('data-value', '1')
+  await expect(frame.getByRole('heading', { name: '项目交付报告' })).toBeVisible()
+  await chooseOption(versions, '3')
+  await expect(frame.getByRole('heading', { name: '第三版' })).toBeVisible()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const draft = page.getByRole('textbox', { name: '编辑产物正文' })
+  await draft.fill('<h1>未保存的用户草稿</h1>')
+  expect(
+    (
+      await page.request.post(endpoint, {
+        data: { expectedVersion: 3, content: '<h1>第四版</h1>' },
+      })
+    ).ok()
+  ).toBe(true)
+  await expect(page.getByText(/已有新版本，保留/)).toBeVisible({ timeout: 15000 })
+  await expect(draft).toHaveValue('<h1>未保存的用户草稿</h1>')
+  await expect(page.getByRole('button', { name: '保存产物' })).toBeDisabled()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(frame.getByRole('heading', { name: '第四版' })).toBeVisible()
+  await expect(versions).toHaveAttribute('data-value', '4')
+  await expect(page.locator('iframe[title="隔离产物预览"]')).toHaveAttribute('sandbox', '')
+  expect(hostile).toEqual([])
+  await page.reload()
+  await expect(card.first()).toBeVisible()
+  await card.first().click()
+  await expect(frame.getByRole('heading', { name: '第四版' })).toBeVisible()
+  await page.getByRole('button', { name: '关闭运行详情', exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await card.first().click()
+  await expect(frame.getByRole('heading', { name: '第四版' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  if (process.env.AW_SCREENSHOTS)
+    await page.screenshot({ path: process.env.AW_SCREENSHOTS + '/web-artifact-mobile.png' })
+  await page.getByRole('button', { name: '关闭运行详情', exact: true }).click()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.locator('#new-chat').click()
+  await expect(card).toHaveCount(0)
+  await expect(page.locator('iframe[title="隔离产物预览"]')).toHaveCount(0)
 })

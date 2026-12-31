@@ -4,7 +4,7 @@
 
 - [配置](guides/configuration.md) · [使用：CLI、附件、工作区引用和快捷指令](guides/usage.md) · [Web 对话](guides/chat-experience.md)
 - [产物与版本](guides/artifacts.md) · [联网工具](guides/web-tools.md) · [浏览器 MCP](guides/browser.md) · [受管 MCP/Skills](guides/managed-tools.md)
-- [跨会话记忆、任务中心与观测](agent-memory-task-center.md)
+- [跨会话记忆、会话状态与观测](agent-memory-observability.md)
 - [架构](architecture.md) · [安全](security.md) · [设计规范](../DESIGN.md) · [开发约定](../AGENTS.md)
 - [开发测试](development/README.md) · [扩展](development/extensions.md) · [Node/SQLite 兼容性](runtime/node-compatibility.md)
 - [缓存与上下文](performance/cache-optimization.md) · [可复现缓存实验](performance/cache-benchmark.md)

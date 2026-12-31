@@ -291,37 +291,28 @@ export type JobSummary = {
   output?: unknown
 }
 
-export type TaskCenterItem = {
+/** 状态采样仅公开导航标识，不包含标题、配置、输入输出。 */
+export type SessionActivityItem = {
   id: string
   session: string
   run: string
-  kind: 'run' | 'job'
-  title: string
-  status: string
-  updatedAt: number
-  pendingApprovals: number
-}
-
-/** 全局轮询仅含实际状态，不含会话标题、工作区、工具输入输出。 */
-export type TaskPulseItem = {
-  id: string
   kind: 'run' | 'job'
   status: string
   pendingApprovals: number
   updatedAt: number
   transitionAt: number | null
+  chatMode?: 'agent' | 'chat'
 }
-export type TaskPulse = {
+export type SessionActivitySummary = {
+  approval: number
+  attention: number
+  running: number
+  historicalUnknown: number
+}
+export type SessionActivity = {
   observedAt: number
   truncated: boolean
-  items: TaskPulseItem[]
-  counts: { running: number; approval: number; attention: number; finished: number }
+  items: SessionActivityItem[]
+  /** 请求的存在会话精确计数，与全局样本上限无关。 */
+  sessions: Record<string, SessionActivitySummary>
 }
-
-export const taskFilterSchema = z
-  .object({
-    status: z.enum(['all', 'active', 'approval', 'attention', 'finished']).default('all'),
-    kind: z.enum(['all', 'run', 'job']).default('all'),
-  })
-  .strict()
-export type TaskFilter = z.infer<typeof taskFilterSchema>

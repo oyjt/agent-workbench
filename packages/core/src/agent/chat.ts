@@ -400,7 +400,7 @@ export async function streamChat(
         !!guarded.read_context?.execute &&
         canReadContext(env.policy, env.harness?.env, allowedTools)
       const initial = cacheHistory(
-        prepareContext(store, run, archiveAvailable),
+        prepareContext(store, run, archiveAvailable, !options.child),
         model,
         env.harness?.env
       )
@@ -945,7 +945,8 @@ export async function streamChat(
             prepared.mode === 'replan' &&
               !plain &&
               !options.child &&
-              canReadContext(env.policy, env.harness?.env, allowedTools)
+              canReadContext(env.policy, env.harness?.env, allowedTools),
+            !options.child
           )
           // 仅预判明确不可发送的续接，真正的完整 SDK 输入仍在 admission 处复核。
           if (contextChars(projected) > budget) throw new ContextLimitError()
@@ -1103,7 +1104,8 @@ export async function streamChat(
             const projected = prepareContext(
               store,
               { ...run, messages },
-              canReadContext(env.policy, env.harness?.env, allowedTools)
+              canReadContext(env.policy, env.harness?.env, allowedTools),
+              !options.child
             )
             if (contextChars(projected) > budget) throw new ContextLimitError()
             const input = estimatedContextTokens(projected) + promptOverhead

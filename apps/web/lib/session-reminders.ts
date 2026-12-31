@@ -1,30 +1,40 @@
-import type { TaskPulse, TaskPulseItem } from '@agent-workbench/protocol/run'
+import type { SessionActivity, SessionActivityItem } from '@agent-workbench/protocol/run'
 
 export type ReminderKind = 'approval' | 'completed' | 'attention'
-export type TaskReminder = { kind: ReminderKind; key: string }
+export type SessionReminder = {
+  kind: ReminderKind
+  key: string
+  session: string
+  run: string
+  job?: string
+}
 const active = (status: string) =>
   ['running', 'awaiting', 'paused', 'reconcile', 'interrupted'].includes(status)
-function category(item: TaskPulseItem): ReminderKind | undefined {
+function category(item: SessionActivityItem): ReminderKind | undefined {
   if (item.status === 'awaiting' && item.pendingApprovals > 0) return 'approval'
-  if (item.status === 'completed' || item.status === 'succeeded') return 'completed'
+  if (
+    (item.kind === 'run' && item.chatMode === 'agent' && item.status === 'completed') ||
+    (item.kind === 'job' && item.status === 'succeeded')
+  )
+    return 'completed'
   if (['failed', 'paused', 'reconcile', 'interrupted'].includes(item.status)) return 'attention'
 }
-const identity = (item: TaskPulseItem) => item.kind + ':' + item.id
-const keyFor = (item: TaskPulseItem) =>
+const identity = (item: SessionActivityItem) => item.kind + ':' + item.id
+const keyFor = (item: SessionActivityItem) =>
   identity(item) + ':' + item.status + ':' + (item.transitionAt ?? 'observed')
 function remember(seen: Set<string>, key: string) {
   seen.add(key)
   if (seen.size > 300) seen.delete(seen.values().next().value!)
 }
-const syntheticInterruptedJob = (item: TaskPulseItem) =>
+const syntheticInterruptedJob = (item: SessionActivityItem) =>
   item.kind === 'job' && item.status === 'interrupted' && item.transitionAt === null
 /** Seed without replay; only observed transitions or genuine recent state events may notify. */
-export function observeTaskPulse(
-  previous: TaskPulse | undefined,
-  next: TaskPulse,
+export function observeSessionActivity(
+  previous: SessionActivity | undefined,
+  next: SessionActivity,
   seen: Set<string>,
   visibleRun?: string
-): TaskReminder[] {
+): SessionReminder[] {
   if (!previous) {
     // 首次观察到的进程中断已经是当前状态；后续持久化同一状态不是新事件。
     for (const item of next.items) if (syntheticInterruptedJob(item)) remember(seen, keyFor(item))
@@ -32,7 +42,7 @@ export function observeTaskPulse(
   }
   if (next.observedAt < previous.observedAt) return []
   const old = new Map(previous.items.map((item) => [identity(item), item]))
-  const reminders: TaskReminder[] = []
+  const reminders: SessionReminder[] = []
   for (const item of next.items) {
     const kind = category(item)
     if (!kind) continue
@@ -46,7 +56,7 @@ export function observeTaskPulse(
     }
     if (prior && prior.status === item.status && prior.transitionAt === item.transitionAt) continue
     const key = keyFor(item)
-    // 全局轮询只读检测死进程，任务中心之后可能写入 interrupted 及时间戳。
+    // 全局轮询只读检测死进程，会话详情之后可能写入 interrupted 及时间戳。
     // 这是同一个后台 Job 的一次状态变化，不能产生第二条提醒；即使被采样暂时挤出也去重。
     if (
       item.kind === 'job' &&
@@ -63,12 +73,18 @@ export function observeTaskPulse(
     // 当前可见对话的普通完成已由自身 Run 展示，不重复提醒；切换后也不重放。
     // 后台 Job、其他 Run、审批及异常均继续提醒，即使当前页面正显示该会话。
     if (kind === 'completed' && item.kind === 'run' && item.id === visibleRun) continue
-    reminders.push({ kind, key })
+    reminders.push({
+      kind,
+      key,
+      session: item.session,
+      run: item.run,
+      ...(item.kind === 'job' ? { job: item.id } : {}),
+    })
   }
   return reminders
 }
 export const reminderText: Record<ReminderKind, string> = {
-  approval: '有任务等待审批',
-  completed: '有任务已完成',
-  attention: '有任务需要核实',
+  approval: '有会话等待审批',
+  completed: '有运行已完成',
+  attention: '有会话需要核实',
 }

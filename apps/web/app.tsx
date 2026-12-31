@@ -52,15 +52,14 @@ import { SessionLineageDialog } from './components/chat/session-lineage.tsx'
 import { SessionSearch } from './components/chat/session-search.tsx'
 import { ModelPicker } from './components/chat/model-picker.tsx'
 import { ModelSwitch } from './components/chat/model-switch.tsx'
-import { useTaskPulse } from './hooks/use-task-pulse.ts'
-import { reminderText } from './lib/task-reminders.ts'
+import { useSessionActivity } from './hooks/use-session-activity.ts'
+import { reminderText, type SessionReminder } from './lib/session-reminders.ts'
 import {
   continuationMetadataSchema,
   runActivitySchema,
   type RunActivity,
-  type TaskFilter,
 } from '@agent-workbench/protocol/run'
-import { WorkbenchCenter } from './components/workbench-center.tsx'
+import { MemoryDialog } from './components/memory-dialog.tsx'
 import { Message, liveEntries } from './components/chat/message.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog.tsx'
@@ -80,7 +79,8 @@ import { useComposerShortcuts } from './components/chat/composer-shortcuts.tsx'
 import type { ShortcutCommand } from './lib/composer-shortcuts.ts'
 import { WorkspaceBrowser } from './components/chat/workspace-browser.tsx'
 import { ArtifactDialog } from './components/chat/artifact-dialog.tsx'
-import type { Artifact } from '@agent-workbench/protocol/artifacts'
+import type { Artifact, ArtifactMeta } from '@agent-workbench/protocol/artifacts'
+import { savedWebArtifact, verifiedWebArtifact } from './lib/artifact-preview.ts'
 import { SettingsDialog } from './components/settings-dialog.tsx'
 import { ThemeManager } from './components/theme-manager.tsx'
 import { ContextRing } from './components/context-usage.tsx'
@@ -236,12 +236,13 @@ function App() {
     ),
     [panel, setPanelState] = useState<'run' | 'usage' | 'context' | 'plan' | 'files' | null>(null),
     [extension, setExtension] = useState<{
-      kind: 'tasks' | 'memory' | 'tools'
+      kind: 'memory' | 'tools'
       seq: number
-      status?: TaskFilter['status']
     }>(),
     [panelWidth, setPanelWidth] = useState(380),
-    [hasArtifacts, setHasArtifacts] = useState(false),
+    [artifactCatalog, setArtifactCatalog] = useState<{ session: string; items: ArtifactMeta[] }>(),
+    [artifactRefresh, setArtifactRefresh] = useState(0),
+    [artifactTarget, setArtifactTarget] = useState<{ session: string; id: string; seq: number }>(),
     [usage, setUsage] = useState<Usage | undefined>(undefined),
     [approvalBusy, setApprovalBusy] = useState(false),
     [approvalTarget, setApprovalTarget] = useState<{ session: string; run: string }>(),
@@ -275,7 +276,7 @@ function App() {
     | undefined
   >(undefined)
   const [composing, setComposing] = useState(false)
-  const [settingsRequest, setSettingsRequest] = useState<number>()
+  const [settingsRequest, setSettingsRequest] = useState<{ seq: number; tab?: 'context' }>()
   const [compactRequest, setCompactRequest] = useState<{ session: string; seq: number }>()
   const [filesTab, setFilesTab] = useState<'artifacts' | 'workspace'>('artifacts')
   const [queued, setQueued] = useState<QueuedMessage[]>([])
@@ -292,20 +293,34 @@ function App() {
       items.map((item) => (item.session === id ? { ...item, auto: false } : item))
     )
   const [lineageSession, setLineageSession] = useState<string>()
-  const openTasks = (status: TaskFilter['status'] = 'active') => {
-    setExtension({ kind: 'tasks', seq: Date.now(), status })
-  }
-  const taskPulse = useTaskPulse(
-    (status) => openTasks(status),
+  const [runTarget, setRunTarget] = useState<{
+    session: string
+    run: string
+    job?: string
+    seq: number
+  }>()
+  const sessionActivity = useSessionActivity(
+    (target) => navigateReminder(target),
+    (listing?.sessions ?? []).map((session) => session.id),
     () => {
       const session = currentRef.current
-      // 仅当前真实 Run ID，绝不从会话标题、列表位置或其它任务推测归属。
       return busyRef.current && streamRun.current
         ? streamRun.current
         : (session?.state.id ?? session?.runs?.[0]?.id)
     }
   )
   const artifactDirty = useRef(false)
+  const artifactItems =
+    artifactCatalog?.session === current?.id ? (artifactCatalog?.items ?? []) : []
+  const hasArtifacts = artifactItems.length > 0
+  function openWebArtifact(session: string, item: ArtifactMeta) {
+    if (currentRef.current?.id !== session || !confirmArtifact()) return
+    artifactDirty.current = false
+    setFilesTab('artifacts')
+    setPanelState('files')
+    setArtifactTarget((previous) => ({ session, id: item.id, seq: (previous?.seq ?? 0) + 1 }))
+    setArtifactRefresh((value) => value + 1)
+  }
   const confirmArtifact = () => !artifactDirty.current || window.confirm('放弃未保存的产物修改？')
   const [mobileDetails, setMobileDetails] = useState(() => matchMedia('(max-width:1023px)').matches)
   useEffect(() => {
@@ -319,6 +334,7 @@ function App() {
     if (target === panel) return
     if (panel === 'files' && !confirmArtifact()) return
     artifactDirty.current = false
+    if (target !== 'files') setArtifactTarget(undefined)
     setPanelState(target)
     if (!target)
       requestAnimationFrame(() =>
@@ -547,6 +563,7 @@ function App() {
       cancelComposerSelection.current()
       artifactDirty.current = false
       setApprovalTarget(undefined)
+      setRunTarget(undefined)
       const generation = ++selectionGeneration.current
       const old = currentRef.current?.id
       if (old && old !== id) {
@@ -616,9 +633,50 @@ function App() {
         setAttachments(draftRef.current.files)
       }
       await list()
+      return true
     },
     [list, update, scrollRef, scrollToBottom]
   )
+  async function navigateReminder(target: SessionReminder): Promise<boolean> {
+    if (busyRef.current || approvalBusy || controlBusy || attachmentBusy || creating) {
+      setNotice('当前操作进行中，请稍后查看会话提醒。')
+      return false
+    }
+    try {
+      if (
+        !(await select(
+          target.session,
+          undefined,
+          target.kind === 'approval' ? target.run : undefined
+        ))
+      )
+        return false
+      const session = currentRef.current
+      if (!session || session.id !== target.session) return false
+      if (target.kind === 'approval') {
+        return (
+          !session.archived &&
+          !session.readOnly &&
+          session.state.id === target.run &&
+          session.state.status === 'awaiting' &&
+          !!session.state.approvals?.some((a) => a.decision === undefined)
+        )
+      }
+      if (
+        !session.runs?.some((r) => r.id === target.run) ||
+        (target.job && !session.jobs?.some((j) => j.id === target.job && j.run === target.run))
+      ) {
+        setNotice('该运行记录已超出当前可见范围或状态变化，请查看会话记录。')
+        return false
+      }
+      setRunTarget({ session: target.session, run: target.run, job: target.job, seq: Date.now() })
+      setPanel('run')
+      return true
+    } catch (error) {
+      fail(error)
+      return false
+    }
+  }
   const resetFilter = () => {
     filters.current = { query: '', archived: false }
     setQuery('')
@@ -1305,7 +1363,7 @@ function App() {
         openWorkspace()
         break
       case 'settings':
-        setSettingsRequest(Date.now())
+        setSettingsRequest({ seq: Date.now() })
         break
       case 'compact': {
         if (!current || (panel === 'files' && !confirmArtifact())) return
@@ -1314,7 +1372,6 @@ function App() {
         setCompactRequest({ session: current.id, seq: Date.now() })
         break
       }
-      case 'tasks':
       case 'memory':
       case 'tools':
         setExtension({ kind: id, seq: Date.now() })
@@ -1400,19 +1457,37 @@ function App() {
   useEffect(() => {
     artifactDirty.current = false
     setPanelState(null)
-    setHasArtifacts(false)
+    setArtifactTarget(undefined)
     setFilesTab('artifacts')
   }, [current?.id])
+  const streamingEntries = live ? liveEntries(live) : []
+  const liveArtifactSignal = streamingEntries
+    .flatMap((entry) => {
+      const artifact = savedWebArtifact(entry)
+      return artifact ? [artifact.id + ':' + artifact.version] : []
+    })
+    .join(',')
+  const artifactPulse =
+    panel === 'files' && filesTab === 'artifacts' ? sessionActivity.pulse?.observedAt : undefined
   useEffect(() => {
     if (!current?.id) return
+    const session = current.id
     const abort = new AbortController()
-    void api<unknown[]>(path(current.id) + '/artifacts', undefined, abort.signal)
+    void api<ArtifactMeta[]>(path(session) + '/artifacts', undefined, abort.signal)
       .then((items) => {
-        if (!abort.signal.aborted) setHasArtifacts(items.length > 0)
+        if (!abort.signal.aborted) setArtifactCatalog({ session, items })
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [current?.id, current?.history.length, busy])
+  }, [
+    current?.id,
+    current?.history.length,
+    current?.historyPage?.total,
+    busy,
+    liveArtifactSignal,
+    artifactRefresh,
+    artifactPulse,
+  ])
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) setPanel(null)
@@ -1582,7 +1657,6 @@ function App() {
     : current?.state.activity?.run === current?.state.id
       ? current?.state.activity
       : undefined
-  const streamingEntries = live ? liveEntries(live) : []
   const currentTurnStart =
     (current?.history.findLastIndex((entry) => entry.role === 'user') ?? -1) +
     (current?.historyPage?.start ?? 0)
@@ -1791,6 +1865,7 @@ function App() {
                     onClick={() => {
                       if (confirmArtifact()) {
                         artifactDirty.current = false
+                        setArtifactTarget(undefined)
                         setFilesTab('workspace')
                       }
                     }}
@@ -1864,7 +1939,9 @@ function App() {
                         !current.archived &&
                         current.state.status === 'idle'
                       }
-                      inline
+                      items={artifactItems}
+                      request={artifactTarget?.session === current.id ? artifactTarget : undefined}
+                      onRefresh={() => setArtifactRefresh((value) => value + 1)}
                       onDirtyChange={(v) => {
                         artifactDirty.current = v
                       }}
@@ -1889,7 +1966,11 @@ function App() {
               ))}
             </div>
           ) : panel === 'run' ? (
-            <RunInspector session={current} onChild={(id) => void select(id).catch(fail)} />
+            <RunInspector
+              session={current}
+              target={runTarget?.session === current.id ? runTarget : undefined}
+              onChild={(id) => void select(id).catch(fail)}
+            />
           ) : (
             <UsagePanel
               key={current.id}
@@ -1911,13 +1992,38 @@ function App() {
                 compactRequest?.session === current.id ? compactRequest.seq : undefined
               }
               onCompactRequestHandled={() => setCompactRequest(undefined)}
+              chatMode={chatMode}
+              onContextSettings={() => {
+                setPanel(null)
+                setSettingsRequest({ seq: Date.now(), tab: 'context' })
+              }}
+              onReset={async () => {
+                const id = currentRef.current?.id
+                if (!id || busyRef.current) return false
+                try {
+                  const result = await api<Session & { change: unknown }>(
+                    paged(path(id) + '/context/reset'),
+                    { confirmed: true }
+                  )
+                  if (currentRef.current?.id === id) {
+                    update(result)
+                    setNotice(
+                      result.change ? '已撤销派生投影，原始历史和归档保留' : '没有已保存的投影'
+                    )
+                  }
+                  return !!result.change
+                } catch (error) {
+                  if (currentRef.current?.id === id) fail(error)
+                  return false
+                }
+              }}
               onCompact={async () => {
                 const id = currentRef.current?.id
                 if (!id || busyRef.current) return false
                 try {
                   const result = await api<Session & { change: unknown }>(
                     paged(path(id) + '/compact'),
-                    {}
+                    { chatMode }
                   )
                   if (currentRef.current?.id === id) {
                     update(result)
@@ -1938,20 +2044,6 @@ function App() {
         </div>
       </>
     ) : null
-  // 只为真实活动、未完成处理或更新失败保留侧栏入口；手动查看仍走 Composer 工具菜单。
-  const counts = taskPulse.pulse?.counts
-  const taskFilter = counts?.approval ? 'approval' : counts?.attention ? 'attention' : 'active'
-  const taskCount = counts?.approval || counts?.attention || counts?.running
-  const taskBadge = [
-    taskCount
-      ? (taskPulse.pulse?.truncated ? '≥' : '') +
-        taskCount +
-        (taskFilter === 'approval' ? ' 待审批' : taskFilter === 'attention' ? ' 需核实' : ' 运行中')
-      : '',
-    taskPulse.stale ? '待更新' : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <SessionSidebar
@@ -1964,8 +2056,13 @@ function App() {
           setSearchArchived(false)
           setSearchOpen(true)
         }}
-        onTasks={() => openTasks(taskFilter)}
-        taskBadge={taskBadge}
+        activity={sessionActivity.pulse?.sessions}
+        activityStale={
+          sessionActivity.stale ||
+          !!listing?.sessions.some(
+            (s) => !Object.hasOwn(sessionActivity.pulse?.sessions ?? {}, s.id)
+          )
+        }
         footer={
           <ThemeManager
             extensionThemes={listing?.harness?.themes}
@@ -1973,7 +2070,10 @@ function App() {
               <SettingsDialog
                 {...theme}
                 disabled={busy || approvalBusy}
-                request={settingsRequest}
+                request={settingsRequest?.seq}
+                requestTab={settingsRequest?.tab}
+                browserReminder={sessionActivity.browserState}
+                onToggleReminder={sessionActivity.toggleBrowser}
                 onRequestHandled={() => setSettingsRequest(undefined)}
                 onImport={importSession}
                 onArchive={() => {
@@ -2019,20 +2119,13 @@ function App() {
         busy={busy}
         onRestore={(session) => sessionAction(session, 'archive')}
       />
-      <WorkbenchCenter
-        pulseView={taskPulse}
+      <MemoryDialog
         current={current}
-        busy={busy}
-        onSelect={(id, approvalRun) => void select(id, undefined, approvalRun).catch(fail)}
-        requested={
-          extension && extension.kind !== 'tools'
-            ? { kind: extension.kind, seq: extension.seq, status: extension.status }
-            : undefined
-        }
+        requested={extension?.kind === 'memory' ? extension.seq : undefined}
       />
-      {taskPulse.reminders.length > 0 && (
+      {sessionActivity.reminders.length > 0 && (
         <div
-          aria-label="任务提醒"
+          aria-label="会话提醒"
           role="status"
           aria-live="polite"
           className={
@@ -2040,38 +2133,34 @@ function App() {
             (desktopCollapsed ? 'md:left-4' : 'md:left-[272px]')
           }
         >
-          {taskPulse.reminders.map((item, i) => (
-            <p className="text-sm font-medium" key={i}>
-              {reminderText[item.kind]}
-              {item.count > 1 ? '（' + item.count + ' 项）' : ''}
-            </p>
+          {sessionActivity.reminders.slice(0, 3).map((item) => (
+            <div key={item.key} className="flex items-center justify-between gap-2">
+              <p className="text-sm font-medium">{reminderText[item.kind]}</p>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || creating || controlBusy || approvalBusy || attachmentBusy}
+                onClick={async () => {
+                  if (await navigateReminder(item)) sessionActivity.dismiss(item.key)
+                }}
+              >
+                {item.kind === 'approval' ? '处理审批' : '查看会话'}
+              </Button>
+            </div>
           ))}
-          <div className="flex justify-between gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                openTasks(
-                  taskPulse.reminders.some((item) => item.kind === 'approval')
-                    ? 'approval'
-                    : taskPulse.reminders.some((item) => item.kind === 'attention')
-                      ? 'attention'
-                      : 'finished'
-                )
-                taskPulse.clearReminders()
-              }}
-            >
-              查看任务中心
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label="关闭任务提醒"
-              onClick={taskPulse.clearReminders}
-            >
-              关闭
-            </Button>
-          </div>
+          {sessionActivity.reminders.length > 3 && (
+            <p className="text-xs text-muted-foreground">
+              另有 {sessionActivity.reminders.length - 3} 项会话提醒
+            </p>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="关闭会话提醒"
+            onClick={sessionActivity.clearReminders}
+          >
+            关闭
+          </Button>
         </div>
       )}
       <ToolManager
@@ -2321,6 +2410,8 @@ function App() {
                           historyId={'history-' + (historyStart + index)}
                           searchTarget={visibleWindow?.matchIndex === historyStart + index}
                           sessionId={current.id}
+                          webArtifact={verifiedWebArtifact(entry, artifactItems)}
+                          onPreviewArtifact={(item) => openWebArtifact(current.id, item)}
                           key={current.id + ':' + (historyStart + index)}
                           onBranch={
                             !busy &&
@@ -2403,7 +2494,16 @@ function App() {
                     />
                   )}
                   {streamingEntries.map((e, i) => (
-                    <Message entry={e} key={'live-' + i} streaming />
+                    <Message
+                      entry={e}
+                      key={'live-' + i}
+                      streaming
+                      sessionId={current?.id}
+                      webArtifact={verifiedWebArtifact(e, artifactItems)}
+                      onPreviewArtifact={
+                        current ? (item) => openWebArtifact(current.id, item) : undefined
+                      }
+                    />
                   ))}
                   {displayedApprovals.length > 0 && (
                     <div
@@ -2706,7 +2806,7 @@ function App() {
                     读取附件…
                   </p>
                 )}
-                <div className="mt-1 flex items-center justify-between gap-2 px-1">
+                <div className="mt-auto flex items-center justify-between gap-2 px-1 pt-1">
                   <div className="aw-composer-toolbar flex min-w-0 flex-wrap items-center gap-1">
                     <AttachmentPicker
                       disabled={inputDisabled || attachmentBusy}

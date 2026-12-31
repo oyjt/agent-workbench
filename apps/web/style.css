@@ -75,7 +75,7 @@
   .aw-message-list > .aw-trace + .aw-message { margin-block-start: 1rem; }
   .aw-composer {
     min-height: 118px; border-radius: 18px;
-    @apply border bg-background p-3 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
+    @apply flex flex-col border bg-background p-2.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/10;
   }
   .aw-surface {
     @apply rounded-xl border bg-card;

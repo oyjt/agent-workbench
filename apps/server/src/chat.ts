@@ -1,8 +1,10 @@
+import { loadContextSettings, saveContextSettings } from '@agent-workbench/core/config/context'
 import { metricConfig } from '@agent-workbench/core/agent/metrics'
 import { safeWebErrorText } from '@agent-workbench/core/tools/public-web-read'
 import {
   compactSession,
   inspectContextProjection,
+  resetContextProjection,
 } from '@agent-workbench/core/agent/context-snapshot'
 import type { Hono } from 'hono'
 import { randomUUID } from 'node:crypto'
@@ -387,7 +389,11 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   mountWorkbenchCenter(app, store, check)
   app.get('/api/models', (c) => c.json(catalog.public()))
   let diagnosticRevision = randomUUID()
-  const currentSettings = () => ({ ...catalog.settings(), diagnosticRevision })
+  const currentSettings = () => ({
+    ...catalog.settings(),
+    context: loadContextSettings(),
+    diagnosticRevision,
+  })
   app.get('/api/settings', (c) => c.json(currentSettings()))
   let diagnostic: { controller: AbortController; done: Promise<unknown> } | undefined
   app.post('/api/settings/models/:id/diagnose', async (c) => {
@@ -598,6 +604,13 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
   app.post('/api/settings/presets', async (c) =>
     c.json(await reconfigure('presets', await c.req.json()))
   )
+  app.post('/api/settings/context', async (c) => {
+    const value = await c.req.json()
+    if (diagnostic || configuring || closing || starting.size || running.size)
+      throw Error('请先结束当前执行，再修改后续新轮压缩设置')
+    saveContextSettings(process.env, value)
+    return c.json(currentSettings())
+  })
   app.get('/api/sessions', (c) => {
     const { q, archived } = filters.parse(c.req.query())
     const sessions = store.listSessionOverview(
@@ -884,19 +897,27 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
           : undefined
     return c.json({
       ...usage,
-      projection: inspectContextProjection(
-        store,
-        id,
-        profile.budget,
-        metricConfig(profile.env).window,
-        profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow'),
-        blocked
-      ),
+      projection: {
+        ...inspectContextProjection(
+          store,
+          id,
+          profile.budget,
+          metricConfig(profile.env).window,
+          chatModeSchema.parse(c.req.query('chatMode') ?? 'agent') === 'agent' &&
+            profile.tools.some(
+              (tool) => tool.name === 'read_context' && tool.permission === 'allow'
+            ),
+          blocked,
+          true
+        ),
+        autoCompact: loadContextSettings().autoCompact,
+      },
     })
   })
   app.post('/api/sessions/:id/compact', async (c) => {
     const id = check(c.req.param('id'))
-    z.object({})
+    const { chatMode } = z
+      .object({ chatMode: chatModeSchema.default('agent') })
       .strict()
       .parse(await c.req.json())
     if (starting.has(id) || running.has(id)) return c.json({ error: '当前会话正在执行' }, 409)
@@ -909,8 +930,22 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
         id,
         profile.budget,
         'manual',
-        profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow')
+        chatMode === 'agent' &&
+          profile.tools.some((tool) => tool.name === 'read_context' && tool.permission === 'allow'),
+        true
       ),
+      ...detail(id, false, c.req.query('view') === 'page'),
+    })
+  })
+  app.post('/api/sessions/:id/context/reset', async (c) => {
+    const id = check(c.req.param('id'))
+    z.object({ confirmed: z.literal(true) })
+      .strict()
+      .parse(await c.req.json())
+    if (starting.has(id) || running.has(id) || configuring || closing)
+      return c.json({ error: '当前无法安全撤销投影' }, 409)
+    return c.json({
+      change: resetContextProjection(store, id),
       ...detail(id, false, c.req.query('view') === 'page'),
     })
   })
@@ -1058,7 +1093,17 @@ export async function mountChat(app: Hono, store: AppStore = openStore()) {
               prepared!.context,
               body.searchMode ?? catalog.search.mode,
               { chatMode: body.chatMode, reasoning: body.reasoning },
-              body.expectedCompletedRun
+              body.expectedCompletedRun,
+              loadContextSettings().autoCompact
+                ? {
+                    budget: profile.budget,
+                    archiveAvailable:
+                      body.chatMode === 'agent' &&
+                      profile.tools.some(
+                        (t) => t.name === 'read_context' && t.permission === 'allow'
+                      ),
+                  }
+                : undefined
             )
           : store.claim(id)
       if (run.status !== 'running') return c.json({ error: '请检查待审批或待核实状态' }, 409)
